@@ -27,7 +27,6 @@ PenguinDS/
 │   ├── src/Emulator.cpp               # hilo de emulación, JIT, SoftRenderer, savestates y guardado
 │   ├── src/Platform.cpp               # implementa melonDS::Platform (archivos, hilos, logs, mic)
 │   └── tests/headless_main.cpp        # runner headless para pruebas en PC (Linux/WSL)
-├── third_party/                       # solo dependencias externas, cada una con su licencia (si las hay)
 ├── docs/
 │   ├── ARQUITECTURA.md               # capas y flujo del proyecto
 │   ├── ORIGEN.md                      # procedencia del motor, commit base y cambios locales

@@ -1,28 +1,63 @@
 cmake_minimum_required(VERSION 3.22)
 
 # ---------------------------------------------------------------------------
-# penguinds_core: capa propia (C++17) encima del nucleo de melonDS.
+# penguinds_core: capa propia (C++17) encima del motor de melonDS.
+# El motor vive en core/engine (GPLv3, ver core/engine/LICENSE).
 # No depende de Android: se puede compilar y probar en PC.
 # ---------------------------------------------------------------------------
 
-set(MELONDS_DIR "${CMAKE_CURRENT_LIST_DIR}/../third_party/melonDS")
+set(MELONDS_DIR "${CMAKE_CURRENT_LIST_DIR}/engine")
 if(NOT EXISTS "${MELONDS_DIR}/CMakeLists.txt")
     message(FATAL_ERROR
-        "No se encontro melonDS en ${MELONDS_DIR}.\n"
-        "Ejecuta scripts/setup.ps1 (Windows) o: git submodule update --init --recursive")
+        "No se encontro el motor en ${MELONDS_DIR}.\n"
+        "El arbol del repo debe incluir core/engine/ completo.")
 endif()
 
-# --- Opciones de melonDS que nos interesan -----------------------------------
-# Solo queremos la libreria 'core' (sin Qt/SDL). Android usa el backend GLES de melonDS.
-set(BUILD_QT_SDL        OFF CACHE BOOL "" FORCE)
+# --- Configuracion que el motor esperaba del CMakeLists raiz de melonDS -----
+# Al importar solo src/, replicamos aqui lo necesario para el target 'core'.
+include(CheckSymbolExists)
+include(CheckLibraryExists)
+include(CMakeDependentOption)
+include(CheckIPOSupported)
+
+set(CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/cmake" ${CMAKE_MODULE_PATH})
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+function(detect_architecture symbol arch)
+    if (NOT DEFINED ARCHITECTURE)
+        set(CMAKE_REQUIRED_QUIET 1)
+        check_symbol_exists("${symbol}" "" ARCHITECTURE_${arch})
+        unset(CMAKE_REQUIRED_QUIET)
+
+        if (ARCHITECTURE_${arch})
+            set(ARCHITECTURE "${arch}" PARENT_SCOPE)
+            set(ARCHITECTURE_${arch} 1 PARENT_SCOPE)
+            add_definitions(-DARCHITECTURE_${arch}=1)
+        endif()
+    endif()
+endfunction()
+
+detect_architecture("__x86_64__" x86_64)
+detect_architecture("__i386__" x86)
+detect_architecture("__arm__" ARM)
+detect_architecture("__aarch64__" ARM64)
+
+# --- Opciones del motor ------------------------------------------------------
+# Solo queremos la libreria 'core' (sin Qt/SDL). Android usa el backend GLES.
 if(ANDROID)
     set(ENABLE_OGLRENDERER ON CACHE BOOL "" FORCE)
 else()
     set(ENABLE_OGLRENDERER OFF CACHE BOOL "" FORCE)
 endif()
 set(ENABLE_GDBSTUB      OFF CACHE BOOL "" FORCE)
+set(ENABLE_JIT_PROFILING OFF CACHE BOOL "" FORCE)
 
 cmake_policy(SET CMP0069 NEW)
+set(CMAKE_POLICY_DEFAULT_CMP0069 NEW)
 if(ANDROID)
     # NDK r22+ usa ld.lld; CMake 3.22 CheckIPOSupported falla intentando -fuse-ld=gold.
     set(CMAKE_C_LINK_OPTIONS_IPO "")
@@ -44,7 +79,7 @@ endif()
 option(PENGUINDS_ENABLE_JIT "Compilar el JIT de melonDS (arm64)" ON)
 set(ENABLE_JIT ${PENGUINDS_ENABLE_JIT} CACHE BOOL "" FORCE)
 
-add_subdirectory("${MELONDS_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/melonDS" EXCLUDE_FROM_ALL)
+add_subdirectory("${MELONDS_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/engine" EXCLUDE_FROM_ALL)
 
 if(ANDROID)
     target_compile_definitions(core PUBLIC MELONDS_GL_HEADER=<GLES3/gl32.h>)
@@ -57,7 +92,7 @@ add_library(penguinds_core STATIC
 )
 target_include_directories(penguinds_core PUBLIC include)
 target_compile_features(penguinds_core PUBLIC cxx_std_17)
-target_link_libraries(penguinds_core PUBLIC core)   # 'core' = libreria de melonDS
+target_link_libraries(penguinds_core PUBLIC core)   # 'core' = motor en core/engine
 set_target_properties(penguinds_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 if(ANDROID)

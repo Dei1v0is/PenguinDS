@@ -16,10 +16,9 @@
 - Renderer 3D por software en hilo aparte: `Config.threadedRender = true` (util con 4+ nucleos).
 - Frameskip y limitador adaptativo; modo "fast forward" ya soportado (`SetFastForward`).
 - LTO/`-O3`: poner `ENABLE_LTO_RELEASE ON` en `core/CMakeLists.txt` una vez estable.
-- No habilitar aun los renderers OpenGL de melonDS en Android: el renderer compute actual genera
-  shaders GLSL `#version 430 core` y requiere OpenGL de escritorio 4.3; no es compatible directamente
-  con GLES 3.2. Portar los shaders y el ciclo de vida del contexto antes de exponerlo. El renderer por
-  software sigue siendo la base segura hasta validar esa ruta.
+- Renderer OpenGL ES 3.2: el port GLES de `core/engine/` presenta la textura final de melonDS mediante
+  fences y comparte el contexto EGL con el hilo de emulacion. Si la inicializacion falla, se conserva el
+  `SoftRenderer` como respaldo. El detalle esta en `docs/ANALISIS_RENDIMIENTO.md`, seccion 26.
 - Pintado con OpenGL ES (texturas) para filtros, layouts horizontales y rotacion.
 
 ## Fase 3 - Funciones
@@ -30,14 +29,14 @@
 ## Fase 4 - Wi-Fi local (multijugador)
 melonDS emula el Wi-Fi de la DS y delega el transporte en las funciones `MP_*` de `Platform.h`
 (hoy son stubs en `core/src/Platform.cpp`).
-- Codigo reutilizable en `third_party/melonDS/src/net/`: `LAN.cpp/.h` (UDP con ENet, interfaz `MPInterface`).
+- Codigo reutilizable en `core/engine/net/`: `LAN.cpp/.h` (UDP con ENet, interfaz `MPInterface`).
 - Trabajo: añadir ENet al build de Android (CMake `FetchContent`), reenviar `MP_*` a una instancia de `LAN`,
   UI para crear/unirse a una sala, y permiso `INTERNET`/`ACCESS_WIFI_STATE` + `MulticastLock` si se usa descubrimiento por broadcast.
 
 ## Fase 5 - Online
 Dos enfoques, se pueden hacer por separado:
 - **A. Netplay entre usuarios de PenguinDS**: sincroniza entradas entre jugadores; base en
-  `third_party/melonDS/src/net/Netplay.cpp` (ENet). Para jugar por Internet hace falta un
+  `core/engine/net/Netplay.cpp` (ENet). Para jugar por Internet hace falta un
   **servidor relay/matchmaking** (carpeta `server/`, por ejemplo Go o Node) porque la mayoria de moviles
   estan detras de CGNAT. Ojo: con sincronizacion por turnos el dispositivo mas lento marca el ritmo del resto.
 - **B. Wi-Fi a Internet (WFC)**: `net/Net_Slirp.cpp` (libslirp) da acceso a red a la DS emulada

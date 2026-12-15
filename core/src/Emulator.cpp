@@ -23,7 +23,7 @@
 #include <unistd.h>
 #endif
 
-// --- Cabeceras de melonDS (vienen de third_party/melonDS/src) ---
+// --- Cabeceras del motor melonDS (viven en core/engine) ---
 #include "Args.h"
 #include "ARMJIT.h"
 #include "ARMJIT_Memory.h"

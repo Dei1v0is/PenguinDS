@@ -14,7 +14,7 @@ El motor se deriva de **melonDS** (https://github.com/melonDS-emu/melonDS), lice
 
 ## Historia de la incorporación
 
-Hasta la reestructuración, el motor estaba en el submódulo `third_party/melonDS`. Esa configuración queda registrada así:
+Hasta la reestructuración, el motor estaba en un submódulo Git de melonDS. Esa configuración queda registrada así:
 
 - Commit integrado del submódulo: `065aad70`, derivado del snapshot local `618b376d` sobre la base upstream.
 - El estado inicial del repositorio raíz se preservó en `bcd2b2e`; `cb811ce` registra el snapshot local del submódulo y los cambios originales conservados sobre melonDS.
