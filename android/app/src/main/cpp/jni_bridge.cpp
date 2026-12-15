@@ -326,7 +326,6 @@ Java_com_snods_emu_NativeBridge_configureEngine(
     jboolean useJit,
     jboolean threadedRender,
     jstring rendererId,
-    jint renderScale,
     jint fastForwardMultiplier,
     jboolean audioEnabled,
     jint audioInterpolation,
@@ -349,7 +348,6 @@ Java_com_snods_emu_NativeBridge_configureEngine(
     g_lastConfig.threadedRender = (threadedRender == JNI_TRUE);
     const std::string requestedRenderer = ToStd(env, rendererId);
     g_lastConfig.rendererId = requestedRenderer == "opengl" ? "opengl" : "software";
-    g_lastConfig.renderScale = std::clamp<int>(renderScale, 1, 4);
     g_lastConfig.fastForwardMultiplier = fastForwardMultiplier;
     g_lastConfig.audioInterpolation = std::clamp<int>(audioInterpolation, 0, 3);
     g_lastConfig.audioBitDepth = std::clamp<int>(audioBitDepth, 0, 2);
@@ -393,11 +391,6 @@ Java_com_snods_emu_NativeBridge_setFirmwareUsername(JNIEnv* env, jobject, jstrin
 JNIEXPORT void JNICALL
 Java_com_snods_emu_NativeBridge_setVideoFilterLinear(JNIEnv*, jobject, jboolean linear) {
     g_glRenderer.SetFilterLinear(linear == JNI_TRUE);
-}
-
-JNIEXPORT void JNICALL
-Java_com_snods_emu_NativeBridge_setPresentationScale(JNIEnv*, jobject, jfloat scale) {
-    g_glRenderer.SetPresentationScale(scale);
 }
 
 JNIEXPORT void JNICALL

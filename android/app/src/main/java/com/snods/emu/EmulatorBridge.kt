@@ -85,7 +85,6 @@ object NativeEmulatorBridge : EmulatorBridge {
             useJit = config.useJit,
             threadedRender = config.threadedRender,
             rendererId = config.rendererId,
-            renderScale = config.internalResolution.coreScale,
             fastForwardMultiplier = config.fastForwardMultiplier,
             audioEnabled = config.audioEnabled,
             audioInterpolation = config.audioInterpolation.nativeCode,
@@ -103,7 +102,6 @@ object NativeEmulatorBridge : EmulatorBridge {
             arm7BiosPath = biosManager.getArm7PathOrNull(config.useCustomBios).orEmpty(),
             firmwarePath = biosManager.getFirmwarePathOrNull(config.useCustomBios).orEmpty(),
         )
-        NativeBridge.setPresentationScale(config.internalResolution.presentationScale)
         NativeBridge.setVideoFilterLinear(config.videoFilter == VideoFilterMode.LINEAR)
     }
 

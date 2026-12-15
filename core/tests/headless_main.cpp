@@ -267,10 +267,9 @@ int main(int argc, char** argv) {
     if (!emu.Begin()) { std::fprintf(stderr, "No se pudo iniciar la consola\n"); return 1; }
 
     std::printf(
-        "Config: jit=%d threadedRender=%d renderScale=%d syncRtc=0 replayFrames=%zu\n",
+        "Config: jit=%d threadedRender=%d syncRtc=0 replayFrames=%zu\n",
         cfg.useJit ? 1 : 0,
         cfg.threadedRender ? 1 : 0,
-        cfg.renderScale,
         inputs.size());
 
     int count = 0;

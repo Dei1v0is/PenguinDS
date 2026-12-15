@@ -300,7 +300,7 @@ class ResponsiveScreenshotTest {
             )
         }
         composeRule.onNodeWithText("General").assertIsDisplayed()
-        composeRule.onNodeWithText("Resolución interna").assertIsDisplayed()
+        composeRule.onNodeWithText("Resolución interna").assertDoesNotExist()
         composeRule.onRoot().captureRoboImage()
     }
 
@@ -332,7 +332,6 @@ class ResponsiveScreenshotTest {
                 VideoSettingsPane(
                     config = PenguinDSConfig(),
                     onSetRenderer = {},
-                    onSetInternalResolution = {},
                     onSetThreadedRender = {},
                     onSetVideoFilter = {},
                     onSetShowFpsCounter = {},
@@ -341,7 +340,7 @@ class ResponsiveScreenshotTest {
                 )
             }
         }
-        composeRule.onNodeWithText("Resolución interna").assertIsDisplayed()
+        composeRule.onNodeWithText("Resolución interna").assertDoesNotExist()
         composeRule.onRoot().captureRoboImage()
     }
 
@@ -666,13 +665,12 @@ class ResponsiveScreenshotTest {
 
     @Test
     @Config(qualifiers = "es-w360dp-h780dp-port-xhdpi")
-    fun accessibility_resolutionSelectorAndSwitchesTouchTargets_360dp() {
+    fun accessibility_videoSettingsHideResolutionSelector_360dp() {
         setPenguinDSContent {
             SettingsScaffold(title = "Video", onNavigateBack = {}) { innerPadding ->
                 VideoSettingsPane(
                     config = PenguinDSConfig(rendererId = "software"),
                     onSetRenderer = {},
-                    onSetInternalResolution = {},
                     onSetThreadedRender = {},
                     onSetVideoFilter = {},
                     onSetShowFpsCounter = {},
@@ -681,12 +679,7 @@ class ResponsiveScreenshotTest {
                 )
             }
         }
-        val resolutionSelector = composeRule.onNodeWithText("Resolución interna")
-        resolutionSelector.assertIsDisplayed().assertHeightIsAtLeast(48.dp)
-        resolutionSelector.performClick()
-        composeRule.onNodeWithText("2x").assertIsDisplayed()
-        composeRule.onNodeWithText("2x").assertIsNotEnabled()
-        composeRule.onNodeWithText("0,75x").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("Resolución interna").assertDoesNotExist()
         composeRule.onNodeWithText("Contador de FPS")
             .performScrollTo()
             .assertIsToggleable()

@@ -21,7 +21,6 @@ set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
 
 add_library(snods_android SHARED
     jni_bridge.cpp
-    renderer_capabilities.cpp
     audio_oboe.cpp
     gl_renderer.cpp
     ScreenLayout.cpp

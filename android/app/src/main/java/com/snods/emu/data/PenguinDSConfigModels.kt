@@ -54,28 +54,10 @@ object VideoRendererRegistry {
             description = "Renderizado 3D por OpenGL ES.",
             available = true,
         ),
-        VideoRendererOption(
-            id = "vulkan",
-            name = "Vulkan",
-            description = "Renderizado por Vulkan.",
-            available = false,
-        ),
     )
-}
 
-enum class InternalResolution(val preferenceValue: Int, val coreScale: Int, val presentationScale: Float) {
-    THREE_QUARTER(75, 1, 0.75f),
-    NATIVE(1, 1, 1f),
-    DOUBLE(2, 2, 1f),
-    ;
-
-    companion object {
-        fun fromPreference(value: Int?): InternalResolution = when (value) {
-            75 -> THREE_QUARTER
-            2 -> DOUBLE
-            else -> NATIVE
-        }
-    }
+    fun normalizeId(id: String?): String =
+        options.firstOrNull { it.id == id && it.available }?.id ?: "opengl"
 }
 
 enum class VideoFilterMode {
@@ -282,7 +264,6 @@ data class PenguinDSConfig(
 
     // Video
     val rendererId: String = "opengl",
-    val internalResolution: InternalResolution = InternalResolution.NATIVE,
     val threadedRender: Boolean = true,
     val videoFilter: VideoFilterMode = VideoFilterMode.LINEAR,
     val showFpsCounter: Boolean = false,
