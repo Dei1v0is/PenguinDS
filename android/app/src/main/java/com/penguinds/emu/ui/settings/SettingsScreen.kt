@@ -64,7 +64,6 @@ import com.penguinds.emu.data.BiosFileKind
 import com.penguinds.emu.data.CustomBiosStatus
 import com.penguinds.emu.data.FpsCounterPosition
 import com.penguinds.emu.data.MicSourceMode
-import com.penguinds.emu.data.VideoRendererRegistry
 import com.penguinds.emu.data.PenguinDSConfig
 import com.penguinds.emu.data.ThemeMode
 import com.penguinds.emu.data.VideoFilterMode
@@ -241,7 +240,6 @@ fun SettingsScreen(
         onClearBiosFile = viewModel::clearBiosFile,
         onSetUseJit = viewModel::setUseJit,
         onSetSyncRtc = viewModel::setSyncRtc,
-        onSetRenderer = viewModel::setRenderer,
         onSetThreadedRender = viewModel::setThreadedRender,
         onSetVideoFilter = viewModel::setVideoFilter,
         onSetShowFpsCounter = viewModel::setShowFpsCounter,
@@ -322,7 +320,6 @@ fun SettingsScreenContent(
     onClearBiosFile: (BiosFileKind) -> Unit = {},
     onSetUseJit: (Boolean) -> Unit = {},
     onSetSyncRtc: (Boolean) -> Unit = {},
-    onSetRenderer: (String) -> Unit = {},
     onSetThreadedRender: (Boolean) -> Unit = {},
     onSetVideoFilter: (VideoFilterMode) -> Unit = {},
     onSetShowFpsCounter: (Boolean) -> Unit = {},
@@ -463,7 +460,6 @@ fun SettingsScreenContent(
                             )
                             SettingsPane.VIDEO -> VideoSettingsPane(
                                 config = config,
-                                onSetRenderer = onSetRenderer,
                                 onSetThreadedRender = onSetThreadedRender,
                                 onSetVideoFilter = onSetVideoFilter,
                                 onSetShowFpsCounter = onSetShowFpsCounter,
@@ -1021,7 +1017,6 @@ fun VideoSettingsScreen(
     ) { innerPadding ->
         VideoSettingsPane(
             config = config,
-            onSetRenderer = viewModel::setRenderer,
             onSetThreadedRender = viewModel::setThreadedRender,
             onSetVideoFilter = viewModel::setVideoFilter,
             onSetShowFpsCounter = viewModel::setShowFpsCounter,
@@ -1036,7 +1031,6 @@ fun VideoSettingsScreen(
 @Composable
 fun VideoSettingsPane(
     config: PenguinDSConfig,
-    onSetRenderer: (String) -> Unit,
     onSetThreadedRender: (Boolean) -> Unit,
     onSetVideoFilter: (VideoFilterMode) -> Unit,
     onSetShowFpsCounter: (Boolean) -> Unit,
@@ -1044,7 +1038,6 @@ fun VideoSettingsPane(
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier,
 ) {
-    var showRendererDialog by remember { mutableStateOf(false) }
     var showFilterDialog by remember { mutableStateOf(false) }
     var showFpsPosDialog by remember { mutableStateOf(false) }
 
@@ -1088,20 +1081,11 @@ fun VideoSettingsPane(
                     subtitle = stringResource(id = R.string.settings_video_advanced_sub),
                     iconPainter = painterResource(id = R.drawable.ic_tune),
                 ) {
-                    SettingsClickItem(
-                        title = stringResource(id = R.string.settings_video_renderer_title),
-                        subtitle = VideoRendererRegistry.options
-                            .firstOrNull { it.id == config.rendererId && it.available }
-                            ?.let { "${it.name} · ${it.description}" }.orEmpty(),
-                        iconPainter = painterResource(id = R.drawable.ic_display),
-                        onClick = { showRendererDialog = true },
-                    )
                     SettingsSwitchItem(
                         title = stringResource(id = R.string.settings_video_threaded_title),
                         subtitle = stringResource(id = R.string.settings_video_threaded_sub),
                         iconPainter = painterResource(id = R.drawable.ic_chip),
                         checked = config.threadedRender,
-                        enabled = config.rendererId == "software",
                         badges = {
                             PenguinDSBadge(
                                 text = stringResource(id = R.string.badge_recommended),
@@ -1126,20 +1110,6 @@ fun VideoSettingsPane(
         }
     }
 
-    if (showRendererDialog) {
-        val allRenderers = VideoRendererRegistry.options
-        SingleChoiceDialog(
-            title = stringResource(id = R.string.settings_video_renderer_title),
-            options = allRenderers.map { it.id to it.name },
-            selected = config.rendererId,
-            onDismiss = { showRendererDialog = false },
-            onSelect = onSetRenderer,
-            disabledOptions = allRenderers
-                .filterNot { it.available }
-                .map { it.id }
-                .toSet(),
-        )
-    }
 
     if (showFilterDialog) {
         SingleChoiceDialog(
@@ -1447,7 +1417,6 @@ private fun VideoSettingsPreview() {
         SettingsScaffold(title = "Video", onNavigateBack = {}) { innerPadding ->
             VideoSettingsPane(
                 config = PenguinDSConfig(),
-                onSetRenderer = {},
                 onSetThreadedRender = {},
                 onSetVideoFilter = {},
                 onSetShowFpsCounter = {},

@@ -325,7 +325,6 @@ Java_com_penguinds_emu_NativeBridge_configureEngine(
     jobject,
     jboolean useJit,
     jboolean threadedRender,
-    jstring rendererId,
     jint fastForwardMultiplier,
     jboolean audioEnabled,
     jint audioInterpolation,
@@ -346,8 +345,6 @@ Java_com_penguinds_emu_NativeBridge_configureEngine(
     const std::string username = ToStd(env, firmwareUsername);
     g_lastConfig.useJit = (useJit == JNI_TRUE);
     g_lastConfig.threadedRender = (threadedRender == JNI_TRUE);
-    const std::string requestedRenderer = ToStd(env, rendererId);
-    g_lastConfig.rendererId = requestedRenderer == "opengl" ? "opengl" : "software";
     g_lastConfig.fastForwardMultiplier = fastForwardMultiplier;
     g_lastConfig.audioInterpolation = std::clamp<int>(audioInterpolation, 0, 3);
     g_lastConfig.audioBitDepth = std::clamp<int>(audioBitDepth, 0, 2);

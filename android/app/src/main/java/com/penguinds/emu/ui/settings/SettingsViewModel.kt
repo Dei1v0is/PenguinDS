@@ -218,10 +218,6 @@ class SettingsViewModel(
         preferences.setSyncRtc(enabled)
     }
 
-    fun setRenderer(id: String) = launchUpdate {
-        preferences.setRenderer(id)
-    }
-
     fun setThreadedRender(enabled: Boolean) = launchUpdate {
         preferences.setThreadedRender(enabled)
     }

@@ -182,7 +182,6 @@
     <string name="settings_rtc_sub">Mantiene la fecha y hora de la consola sincronizadas con el teléfono.</string>
 
     <!-- Video -->
-    <string name="settings_video_renderer_title">Renderizador</string>
     <string name="settings_video_threaded_title">Renderizado con hilos</string>
     <string name="settings_video_threaded_sub">Ejecuta el renderizado 3D por software en un hilo dedicado.</string>
     <string name="settings_video_filter_title">Filtro de pantalla</string>
