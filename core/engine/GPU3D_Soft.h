@@ -14,6 +14,8 @@
 
     You should have received a copy of the GNU General Public License along
     with melonDS. If not, see http://www.gnu.org/licenses/.
+
+    Modified by PenguinDS (2026-12-14): exact reciprocal-based linear interpolation fast path.
 */
 
 #pragma once
@@ -95,6 +97,12 @@ private:
             else
                 this->xrecip_z = 0;
 
+#if defined(__SIZEOF_INT128__)
+            this->xrecip_interp = this->xdiff > 0
+                ? static_cast<u64>(-1) / static_cast<u64>(this->xdiff)
+                : 0;
+#endif
+
             // linear mode is used if both W values are equal and have
             // low-order bits cleared (0-6 along X, 1-6 along Y)
             u32 mask = dir ? 0x7E : 0x7F;
@@ -157,9 +165,9 @@ private:
             {
                 // linear interpolation
                 if (y0 < y1)
-                    return y0 + (s64)(y1-y0) * x / xdiff;
+                    return y0 + DivideLinear((s64)(y1-y0) * x);
                 else
-                    return y1 + (s64)(y0-y1) * (xdiff - x) / xdiff;
+                    return y1 + DivideLinear((s64)(y0-y1) * (xdiff - x));
             }
         }
 
@@ -213,6 +221,22 @@ private:
             }
         }
 
+        constexpr s64 DivideLinear(s64 numerator) const noexcept
+        {
+#if defined(__SIZEOF_INT128__)
+            if (numerator >= 0 && xdiff > 0)
+            {
+                const u64 value = static_cast<u64>(numerator);
+                u64 quotient = static_cast<u64>(
+                    (static_cast<unsigned __int128>(value) * xrecip_interp) >> 64);
+                if ((quotient + 1) * static_cast<u64>(xdiff) <= value)
+                    quotient++;
+                return static_cast<s64>(quotient);
+            }
+#endif
+            return numerator / xdiff;
+        }
+
     private:
         s32 x0, x1, xdiff, x;
 
@@ -221,6 +245,9 @@ private:
         bool wbuffer;
 
         s32 xrecip_z;
+#if defined(__SIZEOF_INT128__)
+        u64 xrecip_interp;
+#endif
         s32 w0n, w0d, w1d;
 
         u32 yfactor;

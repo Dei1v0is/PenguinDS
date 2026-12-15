@@ -15,6 +15,7 @@
     You should have received a copy of the GNU General Public License along
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
+// Modified by PenguinDS (2026-12-15): Android GLES 3.2 port and shared-frame presentation path.
 
 #ifndef GPU_OPENGL_H
 #define GPU_OPENGL_H
@@ -24,6 +25,9 @@
 #include "GPU2D_OpenGL.h"
 #include "GPU3D_OpenGL.h"
 #include "GPU3D_Compute.h"
+#include <condition_variable>
+#include <mutex>
+#include <vector>
 
 namespace melonDS
 {
@@ -51,6 +55,10 @@ public:
     void SyncVRAMCapture(u32 bank, u32 start, u32 len, bool complete) override;
 
     bool GetFramebuffers(void** top, void** bottom) override;
+    bool GetSharedFrame(GLuint* texture, int* width, int* height, GLsync* producerFence);
+    void DiscardSharedFrame(GLuint texture, GLsync producerFence);
+    void SetPresentationFence(GLuint texture, GLsync fence);
+    void CancelPresentationFrames();
 
     bool NeedsShaderCompile() override;
     void ShaderCompileStep(int& current, int& count) override;
@@ -100,6 +108,15 @@ private:
 
     GLuint FPOutputTex[2] {};               // final output
     GLuint FPOutputFB[2] {};
+    GLsync PresentationFences[2] {};
+    GLsync ProducerFences[2] {};
+    bool PresentationPending[2] {};
+    std::mutex PresentationMutex;
+    std::condition_variable PresentationCV;
+    GLuint FrameReadbackFB {};
+    bool FrameReadbackComplete {};
+    std::vector<u8> FrameReadbackPixels;
+    u32 FrameReadback[2][256 * 192] {};
 
     struct sCaptureConfig
     {
@@ -132,6 +149,7 @@ private:
     GLuint CaptureSyncTex {};
 
     u16* AuxInputBuffer[2] {};
+    u8* AuxInputRGBA[2] {};
     u8 AuxUsageMask {};
 
     u32 DispCntA {}, DispCntB {};
@@ -144,6 +162,7 @@ private:
     int Aux0VRAMCap {};
 
     void SetScaleFactor(int scale);
+    void WaitForPresentationFence(int buffer);
 
     void RenderScreen(int ystart, int yend);
     void DoCapture(int ystart, int yend);

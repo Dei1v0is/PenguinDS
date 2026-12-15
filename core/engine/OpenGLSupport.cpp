@@ -15,11 +15,13 @@
     You should have received a copy of the GNU General Public License along
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
+// Modified by PenguinDS (2026-12-15): Android GLES 3.2 port and shared-frame presentation path.
 
 #include "OpenGLSupport.h"
 
 #include <unordered_map>
 #include <vector>
+#include <string>
 
 #include <assert.h>
 
@@ -34,6 +36,116 @@ using Platform::LogLevel;
 
 namespace OpenGL
 {
+
+namespace
+{
+
+bool PrepareGLESShader(std::string& source, bool fragment,
+                       const std::initializer_list<AttributeTarget>& outputs)
+{
+#ifdef __ANDROID__
+    const size_t versionStart = source.find("#version");
+    if (versionStart == std::string::npos)
+        return false;
+
+    const size_t versionEnd = source.find('\n', versionStart);
+    if (versionEnd == std::string::npos)
+        return false;
+
+    source.replace(versionStart, versionEnd - versionStart, "#version 320 es");
+    const size_t newVersionEnd = source.find('\n', versionStart);
+    if (newVersionEnd == std::string::npos)
+        return false;
+    source.insert(newVersionEnd + 1,
+        "precision highp float;\n"
+        "precision highp int;\n"
+        "precision highp sampler2D;\n"
+        "precision highp sampler2DArray;\n"
+        "precision highp isampler2D;\n"
+        "precision highp usampler2D;\n"
+        "precision highp usampler2DArray;\n");
+
+    if (fragment)
+    {
+        for (const AttributeTarget& output : outputs)
+        {
+            const size_t namePosition = source.find(output.Name, newVersionEnd + 1);
+            if (namePosition == std::string::npos)
+                return false;
+
+            const size_t lineStart = source.rfind('\n', namePosition);
+            const size_t outputPosition = source.rfind("out ", namePosition);
+            const size_t declarationStart = lineStart == std::string::npos ? 0 : lineStart + 1;
+            if (outputPosition == std::string::npos || outputPosition < declarationStart)
+                return false;
+
+            source.insert(declarationStart,
+                "layout(location = " + std::to_string(output.Location) + ") ");
+        }
+    }
+#else
+    (void)source;
+    (void)fragment;
+    (void)outputs;
+#endif
+    return true;
+}
+
+}
+
+void SetDrawBuffer(GLenum buffer)
+{
+#ifdef __ANDROID__
+    glDrawBuffers(1, &buffer);
+#else
+    glDrawBuffer(buffer);
+#endif
+}
+
+void SetDepthRange(double nearValue, double farValue)
+{
+#ifdef __ANDROID__
+    glDepthRangef(static_cast<GLfloat>(nearValue), static_cast<GLfloat>(farValue));
+#else
+    glDepthRange(nearValue, farValue);
+#endif
+}
+
+void SetClearDepth(double depth)
+{
+#ifdef __ANDROID__
+    glClearDepthf(static_cast<GLfloat>(depth));
+#else
+    glClearDepth(depth);
+#endif
+}
+
+void ConvertDS5551ToRGBA8(const u16* source, size_t count, u8* destination) noexcept
+{
+    for (size_t i = 0; i < count; ++i)
+    {
+        const u16 pixel = source[i];
+        const u8 red = pixel & 0x1F;
+        const u8 green = (pixel >> 5) & 0x1F;
+        const u8 blue = (pixel >> 10) & 0x1F;
+        destination[i * 4] = (red << 3) | (red >> 2);
+        destination[i * 4 + 1] = (green << 3) | (green >> 2);
+        destination[i * 4 + 2] = (blue << 3) | (blue >> 2);
+        destination[i * 4 + 3] = (pixel & 0x8000) ? 0xFF : 0;
+    }
+}
+
+void ConvertRGBA8ToDS5551(const u8* source, size_t count, u16* destination) noexcept
+{
+    for (size_t i = 0; i < count; ++i)
+    {
+        const u16 red = (source[i * 4] * 31 + 127) / 255;
+        const u16 green = (source[i * 4 + 1] * 31 + 127) / 255;
+        const u16 blue = (source[i * 4 + 2] * 31 + 127) / 255;
+        const u16 alpha = source[i * 4 + 3] >= 128 ? 0x8000 : 0;
+        destination[i] = red | (green << 5) | (blue << 10) | alpha;
+    }
+}
 
 struct ShaderCacheEntry
 {
@@ -321,6 +433,15 @@ bool CompileVertexFragmentProgram(GLuint& result,
     const std::initializer_list<AttributeTarget>& vertexInAttrs,
     const std::initializer_list<AttributeTarget>& fragmentOutAttrs)
 {
+    std::string vertexSource = vs;
+    std::string fragmentSource = fs;
+    if (!PrepareGLESShader(vertexSource, false, {}) ||
+        !PrepareGLESShader(fragmentSource, true, fragmentOutAttrs))
+    {
+        Log(LogLevel::Error, "OpenGL: could not adapt shader %s to GLES\n", name.c_str());
+        return false;
+    }
+
     GLuint shaders[2] =
     {
         glCreateShader(GL_VERTEX_SHADER),
@@ -330,10 +451,10 @@ bool CompileVertexFragmentProgram(GLuint& result,
 
     bool linkingSucess = false;
 
-    if (!CompilerShader(shaders[0], vs, name, "vertex"))
+    if (!CompilerShader(shaders[0], vertexSource, name, "vertex"))
         goto error;
 
-    if (!CompilerShader(shaders[1], fs, name, "fragment"))
+    if (!CompilerShader(shaders[1], fragmentSource, name, "fragment"))
         goto error;
 
 
@@ -343,7 +464,9 @@ bool CompileVertexFragmentProgram(GLuint& result,
     }
     for (const AttributeTarget& target : fragmentOutAttrs)
     {
+#ifndef __ANDROID__
         glBindFragDataLocation(result, target.Location, target.Name);
+#endif
     }
 
     linkingSucess = LinkProgram(result, shaders, 2);

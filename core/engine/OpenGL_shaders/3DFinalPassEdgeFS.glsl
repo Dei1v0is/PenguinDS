@@ -1,3 +1,4 @@
+// Modified by PenguinDS (2026-12-15): GLSL ES 3.20 compatibility for the Android renderer.
 #version 140
 
 uniform sampler2D DepthBuffer;
@@ -42,13 +43,13 @@ void main()
     ivec2 coord = ivec2(gl_FragCoord.xy);
     int scale = 1;//int(uScreenSize.x / 256);
 
-    vec4 ret = vec4(0,0,0,0);
+    vec4 ret = vec4(0.0, 0.0, 0.0, 0.0);
     vec4 depth = texelFetch(DepthBuffer, coord, 0);
     vec4 attr = texelFetch(AttrBuffer, coord, 0);
 
     int polyid = int(attr.r * 63.0);
 
-    if (attr.g != 0)
+    if (attr.g != 0.0)
     {
         vec4 depthU = texelFetch(DepthBuffer, coord + ivec2(0,-scale), 0);
         vec4 attrU = texelFetch(AttrBuffer, coord + ivec2(0,-scale), 0);
@@ -72,7 +73,7 @@ void main()
             if ((uDispCnt & (1<<4)) != 0)
             ret.a = 0.5;
             else
-            ret.a = 1;
+            ret.a = 1.0;
         }
     }
 
