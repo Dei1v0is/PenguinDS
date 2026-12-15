@@ -1,7 +1,7 @@
 // Runner de prueba sin pantalla (Linux/WSL):
-//   ./snods_headless                -> consola sin cartucho, 120 frames (humo)
-//   ./snods_headless juego.nds 600  -> carga la ROM y corre 600 frames
-//   ./snods_headless juego.nds --state antes.state --replay entrada.csv
+//   ./penguinds_headless                -> consola sin cartucho, 120 frames (humo)
+//   ./penguinds_headless juego.nds 600  -> carga la ROM y corre 600 frames
+//   ./penguinds_headless juego.nds --state antes.state --replay entrada.csv
 #include <chrono>
 #include <algorithm>
 #include <array>
@@ -17,12 +17,12 @@
 #include <string_view>
 #include <vector>
 
-#include "snods/Emulator.h"
+#include "penguinds/Emulator.h"
 
 static uint64_t HashPixels(const uint32_t* pixels) {
     uint64_t hash = 14695981039346656037ULL;
     const auto* bytes = reinterpret_cast<const uint8_t*>(pixels);
-    constexpr size_t byteCount = snods::kScreenW * snods::kScreenH * sizeof(uint32_t);
+    constexpr size_t byteCount = penguinds::kScreenW * penguinds::kScreenH * sizeof(uint32_t);
     for (size_t i = 0; i < byteCount; i++) {
         hash ^= bytes[i];
         hash *= 1099511628211ULL;
@@ -42,10 +42,10 @@ static double Percentile(std::vector<double>& sortedValues, double percentile) {
 static void DumpPPM(const char* path, const uint32_t* top, const uint32_t* bottom) {
     FILE* f = std::fopen(path, "wb");
     if (!f) return;
-    std::fprintf(f, "P6\n%d %d\n255\n", snods::kScreenW, snods::kScreenH * 2);
+    std::fprintf(f, "P6\n%d %d\n255\n", penguinds::kScreenW, penguinds::kScreenH * 2);
     for (int s = 0; s < 2; s++) {
         const uint32_t* p = s == 0 ? top : bottom;
-        for (int i = 0; i < snods::kScreenW * snods::kScreenH; i++) {
+        for (int i = 0; i < penguinds::kScreenW * penguinds::kScreenH; i++) {
             unsigned char rgb[3] = {(unsigned char)(p[i] >> 16), (unsigned char)(p[i] >> 8), (unsigned char)p[i]};
             std::fwrite(rgb, 1, 3, f);
         }
@@ -128,8 +128,8 @@ static bool LoadReplay(const std::string& path, std::vector<FrameInput>& inputs,
             return false;
         }
         if (frame != inputs.size() || (buttons & ~0xFFFu) != 0 ||
-            touchX < 0 || touchX >= snods::kScreenW ||
-            touchY < 0 || touchY >= snods::kScreenH ||
+            touchX < 0 || touchX >= penguinds::kScreenW ||
+            touchY < 0 || touchY >= penguinds::kScreenH ||
             (touching != 0 && touching != 1)) {
             error = "Valor fuera de rango o frame no consecutivo en replay, linea " +
                     std::to_string(lineNumber);
@@ -165,7 +165,7 @@ int main(int argc, char** argv) {
     int frames = 120;
     bool framesSpecified = false;
 
-    snods::Config cfg;
+    penguinds::Config cfg;
     cfg.dataDir = ".";
     cfg.syncRtc = false;
     for (int i = 1; i < argc; ++i) {
@@ -241,7 +241,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    snods::Emulator emu(cfg);
+    penguinds::Emulator emu(cfg);
     std::string err;
 
     if (!romPath.empty()) {

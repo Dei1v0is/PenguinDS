@@ -1,10 +1,10 @@
 // Implementacion de melonDS::Platform para Android/Linux.
 // melonDS declara estas funciones en src/Platform.h y cada "frontend" debe implementarlas.
-// Modificado por SNODS (2026-12-12): prioridad y nombre de hilo en Android.
+// Modificado por PenguinDS (2026-12-12): prioridad y nombre de hilo en Android.
 // Aqui usamos solo C++ estandar + POSIX, asi el mismo archivo compila en PC y en Android.
 
 #include "Platform.h"
-#include "snods/Emulator.h"
+#include "penguinds/Emulator.h"
 
 #include <chrono>
 #include <condition_variable>
@@ -25,7 +25,7 @@
 #include <sys/resource.h>
 #endif
 
-namespace snods {
+namespace penguinds {
 static std::string g_dataDir = ".";
 void SetLocalDataDir(const std::string& dir) { g_dataDir = dir.empty() ? "." : dir; }
 }
@@ -42,7 +42,7 @@ void SignalStop(StopReason reason, void* /*userdata*/) {
 // -------------------------------------------------------------- Archivos ---
 std::string GetLocalFilePath(const std::string& filename) {
     if (!filename.empty() && filename[0] == '/') return filename;
-    return snods::g_dataDir + "/" + filename;
+    return penguinds::g_dataDir + "/" + filename;
 }
 
 static std::string ModeString(FileMode mode, bool exists) {
@@ -145,7 +145,7 @@ void Log(LogLevel level, const char* fmt, ...) {
         case LogLevel::Warn:  prio = ANDROID_LOG_WARN;  break;
         case LogLevel::Error: prio = ANDROID_LOG_ERROR; break;
     }
-    __android_log_vprint(prio, "SNODS", fmt, args);
+    __android_log_vprint(prio, "PenguinDS", fmt, args);
 #else
     if (level != LogLevel::Debug) std::vfprintf(stderr, fmt, args);
 #endif
@@ -159,9 +159,9 @@ Thread* Thread_Create(std::function<void()> func) {
     auto* th = new Thread();
     th->t = std::thread([fn = std::move(func)]() mutable {
 #ifdef __ANDROID__
-        ::pthread_setname_np(::pthread_self(), "snods-3d");
+        ::pthread_setname_np(::pthread_self(), "penguinds-3d");
         if (::setpriority(PRIO_PROCESS, 0, -8) != 0) {
-            __android_log_print(ANDROID_LOG_WARN, "SNODS",
+            __android_log_print(ANDROID_LOG_WARN, "PenguinDS",
                 "3D render thread priority request (-8) failed: errno=%d", errno);
         }
 #endif
@@ -228,7 +228,7 @@ u64 GetUSCount() { return (u64)duration_cast<microseconds>(steady_clock::now() -
 
 // --------------------------------------------------------------- Guardado ---
 void WriteNDSSave(const u8* savedata, u32 savelen, u32 writeoffset, u32 writelen, void* userdata) {
-    if (auto* emu = static_cast<snods::Emulator*>(userdata))
+    if (auto* emu = static_cast<penguinds::Emulator*>(userdata))
         emu->OnNdsSaveWrite(savedata, savelen, writeoffset, writelen);
 }
 void WriteGBASave(const u8*, u32, u32, u32, void*) {}                    // TODO: slot GBA
@@ -257,17 +257,17 @@ void Camera_Stop(int, void*) {}
 void Camera_CaptureFrame(int, u32*, int, int, bool, void*) {}
 
 void Mic_Start(void* userdata) {
-    if (auto* emu = static_cast<snods::Emulator*>(userdata)) {
+    if (auto* emu = static_cast<penguinds::Emulator*>(userdata)) {
         emu->OnMicStart();
     }
 }
 void Mic_Stop(void* userdata) {
-    if (auto* emu = static_cast<snods::Emulator*>(userdata)) {
+    if (auto* emu = static_cast<penguinds::Emulator*>(userdata)) {
         emu->OnMicStop();
     }
 }
 int Mic_ReadInput(s16* data, int maxlength, void* userdata) {
-    if (auto* emu = static_cast<snods::Emulator*>(userdata)) {
+    if (auto* emu = static_cast<penguinds::Emulator*>(userdata)) {
         return emu->ReadMicInput(data, maxlength);
     }
     return 0;

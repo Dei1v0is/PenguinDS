@@ -1,4 +1,4 @@
-// Puente JNI: Kotlin (NativeBridge) <-> C++ (snods::Emulator + GlRenderer + Oboe)
+// Puente JNI: Kotlin (NativeBridge) <-> C++ (penguinds::Emulator + GlRenderer + Oboe)
 // Modificado por PenguinDS (2026-12-12): configuracion completa, filtros GL, audio/mic y FPS.
 #include <android/log.h>
 #include <EGL/egl.h>
@@ -19,7 +19,7 @@
 #include "audio_oboe.h"
 #include "gl_renderer.h"
 #include "ScreenLayout.h"
-#include "snods/Emulator.h"
+#include "penguinds/Emulator.h"
 
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "PenguinDS", __VA_ARGS__)
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  "PenguinDS", __VA_ARGS__)
@@ -27,7 +27,7 @@
 namespace {
 
 JavaVM*                          g_jvm = nullptr;
-std::unique_ptr<snods::Emulator> g_emu;
+std::unique_ptr<penguinds::Emulator> g_emu;
 std::unique_ptr<AudioOutput>     g_audio;
 std::unique_ptr<MicInput>        g_mic;
 GlRenderer                       g_glRenderer;
@@ -37,7 +37,7 @@ bool                             g_screenLayoutReady = false;
 bool                             g_romLoaded = false;
 std::atomic<bool>                g_audioEnabled{true};
 std::atomic<bool>                g_emulationActive{false};
-snods::Config                    g_lastConfig;
+penguinds::Config                    g_lastConfig;
 
 std::mutex g_renderTargetMutex;
 jobject    g_renderTarget = nullptr;
@@ -214,7 +214,7 @@ void InstallEmulationEglCallbacks() {
     }
 }
 
-void BindMicCallbacks(snods::Emulator* emu) {
+void BindMicCallbacks(penguinds::Emulator* emu) {
     if (!emu) return;
     emu->SetMicCallbacks(
         [](int16_t* out, int maxSamples) -> int {
@@ -222,7 +222,7 @@ void BindMicCallbacks(snods::Emulator* emu) {
         },
         [](bool active) {
             if (!g_mic) return;
-            if (active && g_lastConfig.micSource == snods::MicSource::kDevice) {
+            if (active && g_lastConfig.micSource == penguinds::MicSource::kDevice) {
                 g_mic->Start();
             } else {
                 g_mic->Stop();
@@ -298,7 +298,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
 }
 
 JNIEXPORT jboolean JNICALL
-Java_com_snods_emu_NativeBridge_init(JNIEnv* env, jobject, jstring dataDir, jboolean useJit, jstring firmwareUsername) {
+Java_com_penguinds_emu_NativeBridge_init(JNIEnv* env, jobject, jstring dataDir, jboolean useJit, jstring firmwareUsername) {
 #ifdef JIT_ENABLED
     LOGI("Startup: JIT_ENABLED=1 (requested useJit=%d)", useJit ? 1 : 0);
 #else
@@ -310,7 +310,7 @@ Java_com_snods_emu_NativeBridge_init(JNIEnv* env, jobject, jstring dataDir, jboo
     g_lastConfig.firmwareUsername = username.empty() ? "PenguinDS" : username;
     g_lastConfig.useJit = (useJit == JNI_TRUE);
     g_lastConfig.threadedRender = true;
-    g_emu = std::make_unique<snods::Emulator>(g_lastConfig);
+    g_emu = std::make_unique<penguinds::Emulator>(g_lastConfig);
     InstallEmulationEglCallbacks();
     g_audio = std::make_unique<AudioOutput>();
     g_mic = std::make_unique<MicInput>();
@@ -320,7 +320,7 @@ Java_com_snods_emu_NativeBridge_init(JNIEnv* env, jobject, jstring dataDir, jboo
 }
 
 JNIEXPORT void JNICALL
-Java_com_snods_emu_NativeBridge_configureEngine(
+Java_com_penguinds_emu_NativeBridge_configureEngine(
     JNIEnv* env,
     jobject,
     jboolean useJit,
@@ -361,7 +361,7 @@ Java_com_snods_emu_NativeBridge_configureEngine(
     g_lastConfig.arm9BiosPath = ToStd(env, arm9BiosPath);
     g_lastConfig.arm7BiosPath = ToStd(env, arm7BiosPath);
     g_lastConfig.firmwarePath = ToStd(env, firmwarePath);
-    g_lastConfig.micSource = static_cast<snods::MicSource>(std::clamp<int>(micSource, 0, 2));
+    g_lastConfig.micSource = static_cast<penguinds::MicSource>(std::clamp<int>(micSource, 0, 2));
 
     if (g_emu) {
         g_emu->ApplyConfig(g_lastConfig);
@@ -374,13 +374,13 @@ Java_com_snods_emu_NativeBridge_configureEngine(
             else g_audio->Stop();
         }
     }
-    if (g_mic && g_lastConfig.micSource != snods::MicSource::kDevice) {
+    if (g_mic && g_lastConfig.micSource != penguinds::MicSource::kDevice) {
         g_mic->Stop();
     }
 }
 
 JNIEXPORT void JNICALL
-Java_com_snods_emu_NativeBridge_setFirmwareUsername(JNIEnv* env, jobject, jstring username) {
+Java_com_penguinds_emu_NativeBridge_setFirmwareUsername(JNIEnv* env, jobject, jstring username) {
     const std::string name = ToStd(env, username);
     g_lastConfig.firmwareUsername = name.empty() ? "PenguinDS" : name;
     if (g_emu) {
@@ -389,12 +389,12 @@ Java_com_snods_emu_NativeBridge_setFirmwareUsername(JNIEnv* env, jobject, jstrin
 }
 
 JNIEXPORT void JNICALL
-Java_com_snods_emu_NativeBridge_setVideoFilterLinear(JNIEnv*, jobject, jboolean linear) {
+Java_com_penguinds_emu_NativeBridge_setVideoFilterLinear(JNIEnv*, jobject, jboolean linear) {
     g_glRenderer.SetFilterLinear(linear == JNI_TRUE);
 }
 
 JNIEXPORT void JNICALL
-Java_com_snods_emu_NativeBridge_setScreenRects(
+Java_com_penguinds_emu_NativeBridge_setScreenRects(
     JNIEnv*,
     jobject,
     jfloat topL, jfloat topT, jfloat topR, jfloat topB,
@@ -404,7 +404,7 @@ Java_com_snods_emu_NativeBridge_setScreenRects(
 }
 
 JNIEXPORT void JNICALL
-Java_com_snods_emu_NativeBridge_setupScreenLayout(
+Java_com_penguinds_emu_NativeBridge_setupScreenLayout(
     JNIEnv*, jobject,
     jint width, jint height, jint layout, jint rotation, jint sizing, jint gapPx,
     jboolean integerScale, jboolean swapScreens, jfloat topAspect, jfloat bottomAspect
@@ -424,7 +424,7 @@ Java_com_snods_emu_NativeBridge_setupScreenLayout(
 }
 
 JNIEXPORT jfloatArray JNICALL
-Java_com_snods_emu_NativeBridge_getScreenTransforms(JNIEnv* env, jobject) {
+Java_com_penguinds_emu_NativeBridge_getScreenTransforms(JNIEnv* env, jobject) {
     float matrices[kMaxScreenTransforms * 6]{};
     int kinds[kMaxScreenTransforms]{};
     std::lock_guard<std::mutex> lock(g_screenLayoutMutex);
@@ -445,7 +445,7 @@ Java_com_snods_emu_NativeBridge_getScreenTransforms(JNIEnv* env, jobject) {
 }
 
 JNIEXPORT jboolean JNICALL
-Java_com_snods_emu_NativeBridge_getTouchCoords(
+Java_com_penguinds_emu_NativeBridge_getTouchCoords(
     JNIEnv* env, jobject, jfloat x, jfloat y, jboolean clamp, jfloatArray out
 ) {
     if (!out || env->GetArrayLength(out) < 2) return JNI_FALSE;
@@ -457,7 +457,7 @@ Java_com_snods_emu_NativeBridge_getTouchCoords(
 }
 
 JNIEXPORT void JNICALL
-Java_com_snods_emu_NativeBridge_setScreenTransforms(JNIEnv* env, jobject, jfloatArray transforms) {
+Java_com_penguinds_emu_NativeBridge_setScreenTransforms(JNIEnv* env, jobject, jfloatArray transforms) {
     if (!transforms) return;
     const jsize length = env->GetArrayLength(transforms);
     if (length < 1 || length > 22) return;
@@ -468,37 +468,37 @@ Java_com_snods_emu_NativeBridge_setScreenTransforms(JNIEnv* env, jobject, jfloat
 }
 
 JNIEXPORT void JNICALL
-Java_com_snods_emu_NativeBridge_setAudioVolume(JNIEnv*, jobject, jint volumePercent) {
+Java_com_penguinds_emu_NativeBridge_setAudioVolume(JNIEnv*, jobject, jint volumePercent) {
     if (g_audio) g_audio->SetVolume(volumePercent);
 }
 
 JNIEXPORT void JNICALL
-Java_com_snods_emu_NativeBridge_setAudioLatency(JNIEnv*, jobject, jint latencyMode) {
+Java_com_penguinds_emu_NativeBridge_setAudioLatency(JNIEnv*, jobject, jint latencyMode) {
     if (g_audio) g_audio->SetLatencyMode(latencyMode);
 }
 
 JNIEXPORT void JNICALL
-Java_com_snods_emu_NativeBridge_setMicSource(JNIEnv*, jobject, jint micSource) {
-    g_lastConfig.micSource = static_cast<snods::MicSource>(std::clamp<int>(micSource, 0, 2));
+Java_com_penguinds_emu_NativeBridge_setMicSource(JNIEnv*, jobject, jint micSource) {
+    g_lastConfig.micSource = static_cast<penguinds::MicSource>(std::clamp<int>(micSource, 0, 2));
     if (g_emu) g_emu->SetMicSource(g_lastConfig.micSource);
-    if (g_mic && g_lastConfig.micSource != snods::MicSource::kDevice) {
+    if (g_mic && g_lastConfig.micSource != penguinds::MicSource::kDevice) {
         g_mic->Stop();
     }
 }
 
 JNIEXPORT jfloat JNICALL
-Java_com_snods_emu_NativeBridge_getEmuFps(JNIEnv*, jobject) {
+Java_com_penguinds_emu_NativeBridge_getEmuFps(JNIEnv*, jobject) {
     return g_emu ? g_emu->GetCurrentEmuFps() : 0.0f;
 }
 
 JNIEXPORT jfloat JNICALL
-Java_com_snods_emu_NativeBridge_getPresentFps(JNIEnv*, jobject) {
+Java_com_penguinds_emu_NativeBridge_getPresentFps(JNIEnv*, jobject) {
     return g_emu ? g_emu->GetCurrentPresentFps() : 0.0f;
 }
 
 // Devuelve null si todo va bien, o un mensaje de error.
 JNIEXPORT jstring JNICALL
-Java_com_snods_emu_NativeBridge_loadRom(JNIEnv* env, jobject, jint fd, jstring romName, jstring savePath) {
+Java_com_penguinds_emu_NativeBridge_loadRom(JNIEnv* env, jobject, jint fd, jstring romName, jstring savePath) {
     if (!g_emu) { close(fd); return env->NewStringUTF("Emulador no inicializado"); }
 
     if (g_audio) g_audio->Stop();
@@ -520,7 +520,7 @@ Java_com_snods_emu_NativeBridge_loadRom(JNIEnv* env, jobject, jint fd, jstring r
 }
 
 JNIEXPORT void JNICALL
-Java_com_snods_emu_NativeBridge_setRenderTarget(JNIEnv* env, jobject, jobject target) {
+Java_com_penguinds_emu_NativeBridge_setRenderTarget(JNIEnv* env, jobject, jobject target) {
     std::lock_guard<std::mutex> lk(g_renderTargetMutex);
     if (g_renderTarget) {
         env->DeleteGlobalRef(g_renderTarget);
@@ -528,7 +528,7 @@ Java_com_snods_emu_NativeBridge_setRenderTarget(JNIEnv* env, jobject, jobject ta
         g_requestRenderMid = nullptr;
     }
     if (target) {
-        jclass cls = env->FindClass("com/snods/emu/GameLayout");
+        jclass cls = env->FindClass("com/penguinds/emu/GameLayout");
         if (cls) {
             g_requestRenderMid = env->GetMethodID(cls, "requestRender", "()V");
             g_captureScreenshotMid = env->GetMethodID(cls, "captureScreenshotSync", "()[I");
@@ -542,19 +542,19 @@ Java_com_snods_emu_NativeBridge_setRenderTarget(JNIEnv* env, jobject, jobject ta
 }
 
 JNIEXPORT void JNICALL
-Java_com_snods_emu_NativeBridge_onGlSurfaceCreated(JNIEnv*, jobject) {
+Java_com_penguinds_emu_NativeBridge_onGlSurfaceCreated(JNIEnv*, jobject) {
     g_glRenderer.OnSurfaceCreated();
     CreateEmulationEglContext();
     InstallEmulationEglCallbacks();
 }
 
 JNIEXPORT void JNICALL
-Java_com_snods_emu_NativeBridge_onGlSurfaceChanged(JNIEnv*, jobject, jint width, jint height) {
+Java_com_penguinds_emu_NativeBridge_onGlSurfaceChanged(JNIEnv*, jobject, jint width, jint height) {
     g_glRenderer.OnSurfaceChanged(width, height);
 }
 
 JNIEXPORT void JNICALL
-Java_com_snods_emu_NativeBridge_onGlDrawFrame(JNIEnv* env, jobject) {
+Java_com_penguinds_emu_NativeBridge_onGlDrawFrame(JNIEnv* env, jobject) {
     const int64_t drawNs = g_glRenderer.OnDrawFrame(!g_emulationActive.load());
     if (drawNs > 0 && g_emu) {
         g_emu->RecordPresentFrame(drawNs);
@@ -586,7 +586,7 @@ Java_com_snods_emu_NativeBridge_onGlDrawFrame(JNIEnv* env, jobject) {
 }
 
 JNIEXPORT void JNICALL
-Java_com_snods_emu_NativeBridge_start(JNIEnv*, jobject) {
+Java_com_penguinds_emu_NativeBridge_start(JNIEnv*, jobject) {
     if (!g_emu || !g_romLoaded) return;
     g_emu->SetFrameCallback(OnFrameReady);
     g_emu->SetSharedFrameCallback(OnSharedFrameReady);
@@ -596,7 +596,7 @@ Java_com_snods_emu_NativeBridge_start(JNIEnv*, jobject) {
 }
 
 JNIEXPORT void JNICALL
-Java_com_snods_emu_NativeBridge_pause(JNIEnv*, jobject) {
+Java_com_penguinds_emu_NativeBridge_pause(JNIEnv*, jobject) {
     if (!g_emu) return;
     g_emu->Pause();
     g_emulationActive = false;
@@ -605,7 +605,7 @@ Java_com_snods_emu_NativeBridge_pause(JNIEnv*, jobject) {
 }
 
 JNIEXPORT void JNICALL
-Java_com_snods_emu_NativeBridge_resume(JNIEnv*, jobject) {
+Java_com_penguinds_emu_NativeBridge_resume(JNIEnv*, jobject) {
     if (!g_emu || !g_romLoaded) return;
     g_emulationActive = true;
     if (g_audio && g_audioEnabled) g_audio->Start(g_emu.get());
@@ -613,36 +613,36 @@ Java_com_snods_emu_NativeBridge_resume(JNIEnv*, jobject) {
 }
 
 JNIEXPORT void JNICALL
-Java_com_snods_emu_NativeBridge_reset(JNIEnv*, jobject) {
+Java_com_penguinds_emu_NativeBridge_reset(JNIEnv*, jobject) {
     if (!g_emu || !g_romLoaded) return;
     g_emu->Reset();
 }
 
 JNIEXPORT jboolean JNICALL
-Java_com_snods_emu_NativeBridge_flushSave(JNIEnv*, jobject) {
+Java_com_penguinds_emu_NativeBridge_flushSave(JNIEnv*, jobject) {
     if (!g_emu || !g_romLoaded) return JNI_FALSE;
     return g_emu->FlushSave() ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jboolean JNICALL
-Java_com_snods_emu_NativeBridge_saveStateToFile(JNIEnv* env, jobject, jstring path) {
+Java_com_penguinds_emu_NativeBridge_saveStateToFile(JNIEnv* env, jobject, jstring path) {
     if (!g_emu || !g_romLoaded) return JNI_FALSE;
     return g_emu->SaveStateToFile(ToStd(env, path)) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jboolean JNICALL
-Java_com_snods_emu_NativeBridge_loadStateFromFile(JNIEnv* env, jobject, jstring path) {
+Java_com_penguinds_emu_NativeBridge_loadStateFromFile(JNIEnv* env, jobject, jstring path) {
     if (!g_emu || !g_romLoaded) return JNI_FALSE;
     return g_emu->LoadStateFromFile(ToStd(env, path)) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL
-Java_com_snods_emu_NativeBridge_requestScreenshotCapture(JNIEnv*, jobject) {
+Java_com_penguinds_emu_NativeBridge_requestScreenshotCapture(JNIEnv*, jobject) {
     g_glRenderer.RequestScreenshotCapture();
 }
 
 JNIEXPORT jintArray JNICALL
-Java_com_snods_emu_NativeBridge_captureScreenshot(JNIEnv* env, jobject) {
+Java_com_penguinds_emu_NativeBridge_captureScreenshot(JNIEnv* env, jobject) {
     std::vector<int32_t> pixels;
     if (g_glRenderer.CaptureStackedArgb(pixels) && !pixels.empty()) {
         jintArray out = env->NewIntArray(static_cast<jsize>(pixels.size()));
@@ -671,23 +671,23 @@ Java_com_snods_emu_NativeBridge_captureScreenshot(JNIEnv* env, jobject) {
 }
 
 JNIEXPORT void JNICALL
-Java_com_snods_emu_NativeBridge_setButtons(JNIEnv*, jobject, jint mask) {
+Java_com_penguinds_emu_NativeBridge_setButtons(JNIEnv*, jobject, jint mask) {
     if (g_emu) g_emu->SetButtons((uint32_t)mask);
 }
 
 JNIEXPORT void JNICALL
-Java_com_snods_emu_NativeBridge_touch(JNIEnv*, jobject, jint x, jint y, jboolean down) {
+Java_com_penguinds_emu_NativeBridge_touch(JNIEnv*, jobject, jint x, jint y, jboolean down) {
     if (!g_emu) return;
     if (down) g_emu->TouchDown(x, y); else g_emu->TouchUp();
 }
 
 JNIEXPORT void JNICALL
-Java_com_snods_emu_NativeBridge_setFastForward(JNIEnv*, jobject, jboolean on) {
+Java_com_penguinds_emu_NativeBridge_setFastForward(JNIEnv*, jobject, jboolean on) {
     if (g_emu) g_emu->SetFastForward(on);
 }
 
 JNIEXPORT void JNICALL
-Java_com_snods_emu_NativeBridge_destroy(JNIEnv* env, jobject) {
+Java_com_penguinds_emu_NativeBridge_destroy(JNIEnv* env, jobject) {
     g_emulationActive = false;
     {
         std::lock_guard<std::mutex> lk(g_renderTargetMutex);

@@ -6,7 +6,7 @@
 #include <algorithm>
 #include <thread>
 
-#include "snods/Emulator.h"
+#include "penguinds/Emulator.h"
 
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "PenguinDS-audio", __VA_ARGS__)
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  "PenguinDS-audio", __VA_ARGS__)
@@ -19,7 +19,7 @@ public:
     oboe::DataCallbackResult onAudioReady(oboe::AudioStream*, void* audioData,
                                           int32_t numFrames) override {
         auto* out = static_cast<int16_t*>(audioData);
-        snods::Emulator* emu = owner_->emu_.load(std::memory_order_acquire);
+        penguinds::Emulator* emu = owner_->emu_.load(std::memory_order_acquire);
         if (emu) {
             emu->ReadAudio(out, numFrames);
             const int scale = owner_->volumeScaleQ12_.load(std::memory_order_relaxed);
@@ -60,7 +60,7 @@ void AudioOutput::SetVolume(int volumePercent) {
 void AudioOutput::SetLatencyMode(int latencyMode) {
     const int normalized = std::clamp(latencyMode, 0, 2);
     std::shared_ptr<oboe::AudioStream> oldStream;
-    snods::Emulator* activeEmu = nullptr;
+    penguinds::Emulator* activeEmu = nullptr;
     {
         std::lock_guard<std::mutex> lk(mutex_);
         if (latencyMode_ == normalized) return;
@@ -141,7 +141,7 @@ bool AudioOutput::Open() {
     return true;
 }
 
-bool AudioOutput::Start(snods::Emulator* emu) {
+bool AudioOutput::Start(penguinds::Emulator* emu) {
     std::lock_guard<std::mutex> lk(mutex_);
     emu_.store(emu, std::memory_order_release);
     if (stream_) return true;

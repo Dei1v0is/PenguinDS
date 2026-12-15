@@ -1,8 +1,10 @@
 # Build
 build/
+build-headless/
 cmake-build-*/
 .cxx/
 .gradle/
+.kotlin/
 *.iml
 local.properties
 /android/build/
