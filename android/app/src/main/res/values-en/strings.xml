@@ -307,19 +307,20 @@
 
     <!-- About -->
     <string name="about_title">About PenguinDS</string>
-    <string name="about_subtitle">GPLv3 license, source code and attribution</string>
+    <string name="about_subtitle">License, source code and notices</string>
     <string name="about_version">Version %1$s</string>
     <string name="about_arch_badge">ARM64 · JIT · SoftRenderer</string>
-    <string name="about_license_section">License and attribution</string>
-    <string name="about_attribution">PenguinDS is based on melonDS (https://github.com/melonDS-emu/melonDS) and melonDS Android (https://github.com/rafaelvcaetano/melonDS-android), both licensed under GPLv3.</string>
-    <string name="about_source_note">This project is distributed under GNU GPL v3 or later. Proprietary Nintendo files (ROMs, BIOS and firmware) are not included in the app.</string>
-    <string name="about_source_local_note">Source code is included in the PenguinDS repository root (core/ and android/ directories).</string>
+    <string name="about_description">PenguinDS is a Nintendo DS emulator for Android, designed to be simple, fast and lightweight on low-end devices.</string>
+    <string name="about_engine_note">Its emulation engine is derived from melonDS, a free and open-source project, and is distributed under the GNU GPL v3 or later. We thank the melonDS authors and contributors for their work.</string>
+    <string name="about_disclaimer">PenguinDS is an independent project: it is not affiliated with or endorsed by melonDS or Nintendo. It does not include Nintendo ROMs, BIOS or firmware; you need your own games.</string>
+    <string name="about_legal_section">License and notices</string>
+    <string name="about_open_source">Source code and license</string>
+    <string name="about_open_third_party">Third-party notices</string>
+    <string name="about_source_pending">The repository does not have a public URL yet. Until then, these buttons open the GPLv3 license and the third-party notices included in the app.</string>
+    <string name="about_notices_title">Third-party notices</string>
+    <string name="about_document_error">Could not open the document.</string>
     <string name="penguinds_source_url" translatable="false" />
-    <string name="about_view_license">View GPLv3 license</string>
-    <string name="about_open_penguinds_source">PenguinDS source code</string>
-    <string name="about_open_gpl_web">Official GPLv3 text (gnu.org)</string>
-    <string name="about_open_upstream">View melonDS (GitHub)</string>
-    <string name="about_open_melonds_android">View melonDS Android (GitHub)</string>
+    <string name="penguinds_notices_url" translatable="false" />
     <string name="license_title">GNU GPLv3 License</string>
 
     <!-- Accessibility -->

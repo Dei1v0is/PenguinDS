@@ -5,6 +5,17 @@ plugins {
     id("io.github.takahirom.roborazzi")
 }
 
+// Los documentos legales del repositorio se empaquetan como assets para que la
+// pantalla "Acerca de" pueda mostrarlos aunque el repositorio aún no tenga URL pública.
+val legalDocumentsDir = layout.buildDirectory.dir("generated/legalDocuments").get().asFile
+
+val syncLegalDocuments = tasks.register<Copy>("syncLegalDocuments") {
+    from(rootProject.projectDir.parentFile) {
+        include("THIRD_PARTY_NOTICES.md")
+    }
+    into(legalDocumentsDir)
+}
+
 android {
     namespace = "com.penguinds.emu"
     compileSdk = 35
@@ -81,6 +92,14 @@ android {
             isIncludeAndroidResources = true
         }
     }
+
+    sourceSets {
+        getByName("main").assets.srcDir(legalDocumentsDir)
+    }
+}
+
+tasks.named("preBuild") {
+    dependsOn(syncLegalDocuments)
 }
 
 roborazzi {

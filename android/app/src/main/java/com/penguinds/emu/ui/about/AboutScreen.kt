@@ -65,16 +65,13 @@ import com.penguinds.emu.ui.theme.PenguinDSTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private const val MELONDS_URL = "https://github.com/melonDS-emu/melonDS"
-private const val MELONDS_ANDROID_URL = "https://github.com/rafaelvcaetano/melonDS-android"
-private const val GPLV3_WEB_URL = "https://www.gnu.org/licenses/gpl-3.0.html"
-
 @Composable
 fun AboutScreen(
     onNavigateBack: () -> Unit,
 ) {
     val context = LocalContext.current
     var showLicenseDialog by remember { mutableStateOf(false) }
+    var showNoticesDialog by remember { mutableStateOf(false) }
 
     fun openUrl(url: String) {
         runCatching {
@@ -106,6 +103,7 @@ fun AboutScreen(
         AboutContent(
             contentPadding = contentPadding,
             onViewLicense = { showLicenseDialog = true },
+            onViewNotices = { showNoticesDialog = true },
             onOpenUrl = ::openUrl,
             modifier = Modifier.consumeWindowInsets(innerPadding),
         )
@@ -114,6 +112,9 @@ fun AboutScreen(
     if (showLicenseDialog) {
         GplLicenseDialog(onDismiss = { showLicenseDialog = false })
     }
+    if (showNoticesDialog) {
+        ThirdPartyNoticesDialog(onDismiss = { showNoticesDialog = false })
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -121,6 +122,7 @@ fun AboutScreen(
 fun AboutContent(
     contentPadding: PaddingValues,
     onViewLicense: () -> Unit,
+    onViewNotices: () -> Unit,
     onOpenUrl: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -132,6 +134,7 @@ fun AboutContent(
         }.getOrDefault("0.1.0")
     }
     val sourceRepoUrl = stringResource(id = R.string.penguinds_source_url).trim()
+    val noticesUrl = stringResource(id = R.string.penguinds_notices_url).trim()
     val archBadges = stringResource(id = R.string.about_arch_badge)
         .split("·")
         .map { it.trim() }
@@ -206,7 +209,7 @@ fun AboutContent(
 
                 PenguinDSCard {
                     PenguinDSListRow(
-                        title = stringResource(id = R.string.about_license_section),
+                        title = stringResource(id = R.string.about_legal_section),
                         subtitle = stringResource(id = R.string.about_subtitle),
                         iconPainter = painterResource(id = R.drawable.ic_info),
                         showDivider = true,
@@ -218,61 +221,55 @@ fun AboutContent(
                         verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.md),
                     ) {
                         Text(
-                            text = stringResource(id = R.string.about_attribution),
+                            text = stringResource(id = R.string.about_description),
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
 
                         Text(
-                            text = stringResource(id = R.string.about_source_note),
+                            text = stringResource(id = R.string.about_engine_note),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
 
-                        if (sourceRepoUrl.isEmpty()) {
-                            Text(
-                                text = stringResource(id = R.string.about_source_local_note),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
+                        Text(
+                            text = stringResource(id = R.string.about_disclaimer),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
 
                         Spacer(modifier = Modifier.height(PenguinDSSpacing.xs))
 
-                        Column(verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm)) {
-                            PenguinDSPrimaryButton(
-                                text = stringResource(id = R.string.about_view_license),
-                                onClick = onViewLicense,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                        PenguinDSPrimaryButton(
+                            text = stringResource(id = R.string.about_open_source),
+                            onClick = {
+                                if (sourceRepoUrl.isNotEmpty()) {
+                                    onOpenUrl(sourceRepoUrl)
+                                } else {
+                                    onViewLicense()
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
 
-                            if (sourceRepoUrl.isNotEmpty()) {
-                                PenguinDSSecondaryButton(
-                                    text = stringResource(id = R.string.about_open_penguinds_source),
-                                    onClick = { onOpenUrl(sourceRepoUrl) },
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
+                        PenguinDSSecondaryButton(
+                            text = stringResource(id = R.string.about_open_third_party),
+                            onClick = {
+                                if (noticesUrl.isNotEmpty()) {
+                                    onOpenUrl(noticesUrl)
+                                } else {
+                                    onViewNotices()
+                                }
+                            },
+                            outlined = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
 
-                            PenguinDSSecondaryButton(
-                                text = stringResource(id = R.string.about_open_gpl_web),
-                                onClick = { onOpenUrl(GPLV3_WEB_URL) },
-                                outlined = true,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-
-                            PenguinDSSecondaryButton(
-                                text = stringResource(id = R.string.about_open_upstream),
-                                onClick = { onOpenUrl(MELONDS_URL) },
-                                outlined = true,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-
-                            PenguinDSSecondaryButton(
-                                text = stringResource(id = R.string.about_open_melonds_android),
-                                onClick = { onOpenUrl(MELONDS_ANDROID_URL) },
-                                outlined = true,
-                                modifier = Modifier.fillMaxWidth(),
+                        if (sourceRepoUrl.isEmpty() || noticesUrl.isEmpty()) {
+                            Text(
+                                text = stringResource(id = R.string.about_source_pending),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
@@ -282,30 +279,58 @@ fun AboutContent(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GplLicenseDialog(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    var licenseText by remember { mutableStateOf("") }
+    LegalDocumentDialog(
+        title = stringResource(id = R.string.license_title),
+        loadText = {
+            context.resources.openRawResource(R.raw.gplv3_license)
+                .bufferedReader()
+                .use { it.readText() }
+        },
+        onDismiss = onDismiss,
+    )
+}
+
+@Composable
+fun ThirdPartyNoticesDialog(
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    LegalDocumentDialog(
+        title = stringResource(id = R.string.about_notices_title),
+        loadText = {
+            context.assets.open("THIRD_PARTY_NOTICES.md")
+                .bufferedReader()
+                .use { it.readText() }
+        },
+        onDismiss = onDismiss,
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LegalDocumentDialog(
+    title: String,
+    loadText: () -> String,
+    onDismiss: () -> Unit,
+) {
+    val fallbackText = stringResource(id = R.string.about_document_error)
+    var documentText by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
-        licenseText = withContext(Dispatchers.IO) {
-            runCatching {
-                context.resources.openRawResource(R.raw.gplv3_license)
-                    .bufferedReader()
-                    .use { it.readText() }
-            }.getOrElse {
-                context.getString(R.string.about_source_note)
-            }
+        documentText = withContext(Dispatchers.IO) {
+            runCatching { loadText() }.getOrDefault(fallbackText)
         }
     }
 
     PenguinDSModalDialog(onDismissRequest = onDismiss) {
         Column(verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.md)) {
             Text(
-                text = stringResource(id = R.string.license_title),
+                text = title,
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSurface,
             )
@@ -316,7 +341,7 @@ fun GplLicenseDialog(
                     .verticalScroll(rememberScrollState()),
             ) {
                 Text(
-                    text = licenseText.ifEmpty { stringResource(id = R.string.about_source_note) },
+                    text = documentText.ifEmpty { fallbackText },
                     style = MaterialTheme.typography.bodySmall.copy(
                         fontFamily = FontFamily.Monospace,
                     ),

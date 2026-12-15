@@ -70,6 +70,7 @@ import com.penguinds.emu.data.ThemeMode
 import com.penguinds.emu.data.VideoFilterMode
 import com.penguinds.emu.ui.about.AboutContent
 import com.penguinds.emu.ui.about.GplLicenseDialog
+import com.penguinds.emu.ui.about.ThirdPartyNoticesDialog
 import com.penguinds.emu.ui.theme.PenguinDSAccordionSection
 import com.penguinds.emu.ui.theme.PenguinDSBadge
 import com.penguinds.emu.ui.theme.PenguinDSBadgeTone
@@ -133,6 +134,7 @@ fun SettingsScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val biosStatus by viewModel.biosStatus.collectAsStateWithLifecycle()
     var showLicenseDialog by remember { mutableStateOf(false) }
+    var showNoticesDialog by remember { mutableStateOf(false) }
 
     val romDirPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
@@ -271,6 +273,7 @@ fun SettingsScreen(
         onOpenControlLayout = onOpenControlLayout,
         onOpenKeyMapping = onOpenKeyMapping,
         onViewLicense = { showLicenseDialog = true },
+        onViewNotices = { showNoticesDialog = true },
         onOpenUrl = { url ->
             runCatching {
                 context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
@@ -280,6 +283,9 @@ fun SettingsScreen(
 
     if (showLicenseDialog) {
         GplLicenseDialog(onDismiss = { showLicenseDialog = false })
+    }
+    if (showNoticesDialog) {
+        ThirdPartyNoticesDialog(onDismiss = { showNoticesDialog = false })
     }
 }
 
@@ -334,6 +340,7 @@ fun SettingsScreenContent(
     onOpenControlLayout: () -> Unit = {},
     onOpenKeyMapping: () -> Unit = {},
     onViewLicense: () -> Unit = {},
+    onViewNotices: () -> Unit = {},
     onOpenUrl: (String) -> Unit = {},
 ) {
     var selectedPane by rememberSaveable { mutableStateOf(initialPane) }
@@ -486,6 +493,7 @@ fun SettingsScreenContent(
                             SettingsPane.ABOUT -> AboutContent(
                                 contentPadding = rightPadding,
                                 onViewLicense = onViewLicense,
+                                onViewNotices = onViewNotices,
                                 onOpenUrl = onOpenUrl,
                             )
                         }
