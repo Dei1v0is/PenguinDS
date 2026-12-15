@@ -6,7 +6,7 @@ plugins {
 }
 
 android {
-    namespace = "com.snods.emu"
+    namespace = "com.penguinds.emu"
     compileSdk = 35
 
     defaultConfig {

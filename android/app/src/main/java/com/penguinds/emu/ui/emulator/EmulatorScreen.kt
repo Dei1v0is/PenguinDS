@@ -1,0 +1,701 @@
+package com.penguinds.emu.ui.emulator
+
+import android.Manifest
+import android.app.Activity
+import android.content.pm.PackageManager
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.penguinds.emu.EmulatorBridge
+import com.penguinds.emu.GameLayout
+import com.penguinds.emu.NativeEmulatorBridge
+import com.penguinds.emu.R
+import com.penguinds.emu.data.BiosManager
+import com.penguinds.emu.data.ControlsScreenMode
+import com.penguinds.emu.data.FpsCounterPosition
+import com.penguinds.emu.data.MicSourceMode
+import com.penguinds.emu.data.SaveCoordinator
+import com.penguinds.emu.data.SavestateRepository
+import com.penguinds.emu.data.SavestateSlotInfo
+import com.penguinds.emu.data.PenguinDSConfig
+import com.penguinds.emu.data.VideoFilterMode
+import com.penguinds.emu.ui.emulator.layout.ControlId
+import com.penguinds.emu.ui.theme.PenguinDSChipShape
+import com.penguinds.emu.ui.theme.PenguinDSPrimaryButton
+import com.penguinds.emu.ui.theme.PenguinDSSpacing
+import com.penguinds.emu.ui.theme.PenguinDSTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
+
+private enum class PauseOverlayState {
+    NONE,
+    MAIN_MENU,
+    SAVE_SLOTS,
+    LOAD_SLOTS,
+    QUICK_SETTINGS,
+    RESET_CONFIRM,
+}
+
+@Composable
+private fun FpsCounterOverlay(
+    bridge: EmulatorBridge,
+    isActive: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    var emuFps by remember { mutableFloatStateOf(0f) }
+
+    // Mantiene el sondeo local para evitar recomponer toda la pantalla al actualizar FPS.
+    LaunchedEffect(bridge, isActive) {
+        if (isActive) {
+            while (true) {
+                emuFps = bridge.getEmuFps()
+                delay(500)
+            }
+        } else {
+            emuFps = 0f
+        }
+    }
+
+    Box(modifier = modifier) {
+        Text(
+            text = "${(emuFps * 10f).roundToInt() / 10f} FPS",
+            color = PenguinDSTheme.colors.accent,
+            style = MaterialTheme.typography.labelLarge.copy(fontFamily = FontFamily.Monospace),
+        )
+    }
+}
+
+/**
+ * Pantalla de emulación (Fase 3):
+ * - GameLayout con SurfaceView (GLSurfaceView) persistente en vertical/horizontal/plegables.
+ * - ControlsView integrado con botones rápidos (Pausa, Avance rápido, Intercambiar pantallas).
+ * - Menú de pausa, 5 ranuras de savestates, ajustes rápidos y volcado forzado de .sav.
+ */
+@Composable
+fun EmulatorScreen(
+    romUriString: String,
+    romFileName: String,
+    config: PenguinDSConfig,
+    biosManager: BiosManager,
+    onThreadedRenderChange: (Boolean) -> Unit,
+    onVideoFilterChange: (VideoFilterMode) -> Unit,
+    onShowFpsChange: (Boolean) -> Unit,
+    onFpsPositionChange: (FpsCounterPosition) -> Unit,
+    onExit: () -> Unit,
+    bridge: EmulatorBridge = NativeEmulatorBridge,
+) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+
+    DisposableEffect(view) {
+        val window = (view.context as? Activity)?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+        val previousLightNavigationBars = controller?.isAppearanceLightNavigationBars
+        if (window != null) {
+            window.navigationBarColor = android.graphics.Color.TRANSPARENT
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                window.isNavigationBarContrastEnforced = false
+            }
+            controller?.isAppearanceLightNavigationBars = false
+        }
+        onDispose {
+            if (previousLightNavigationBars != null) {
+                controller?.isAppearanceLightNavigationBars = previousLightNavigationBars
+            }
+        }
+    }
+
+    val saveCoordinator = remember(context) { SaveCoordinator(context) }
+    val savestateRepo = remember(context) { SavestateRepository(context) }
+    val gameKey = remember(romUriString, romFileName) {
+        savestateRepo.gameKeyFor(romUriString, romFileName)
+    }
+
+    val focusRequester = remember { FocusRequester() }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    var isLoading by remember(romUriString) { mutableStateOf(true) }
+    var loadError by remember(romUriString) { mutableStateOf<String?>(null) }
+    var started by remember(romUriString) { mutableStateOf(false) }
+    var exiting by remember(romUriString) { mutableStateOf(false) }
+    var fastForward by remember(romUriString) { mutableStateOf(false) }
+    var swapScreens by remember(romUriString) { mutableStateOf(false) }
+    var pauseOverlay by remember { mutableStateOf(PauseOverlayState.NONE) }
+    var slots by remember { mutableStateOf<List<SavestateSlotInfo>>(emptyList()) }
+    var activeSaveBinding by remember(romUriString) {
+        mutableStateOf<SaveCoordinator.ActiveSaveBinding?>(null)
+    }
+    val gameLayout = remember {
+        GameLayout(context).apply {
+            setGameActive(true)
+        }
+    }
+
+    fun flushSaveAsync(binding: SaveCoordinator.ActiveSaveBinding?) {
+        if (!started) return
+        scope.launch(Dispatchers.IO) {
+            bridge.flushSave()
+            saveCoordinator.syncBackToSaf(binding)
+        }
+    }
+
+    fun openPauseMenu() {
+        if (!started || isLoading || loadError != null) return
+        gameLayout.releaseAllInputs()
+        bridge.pause()
+        flushSaveAsync(activeSaveBinding)
+        pauseOverlay = PauseOverlayState.MAIN_MENU
+    }
+
+    fun resumeEmulation() {
+        gameLayout.releaseAllInputs()
+        pauseOverlay = PauseOverlayState.NONE
+        if (started) {
+            bridge.resume()
+            focusRequester.requestFocus()
+        }
+    }
+
+    fun toggleFastForward() {
+        fastForward = !fastForward
+        bridge.setFastForward(fastForward)
+        gameLayout.setFastForwardActive(fastForward)
+    }
+
+    fun toggleSwapScreens() {
+        swapScreens = !swapScreens
+    }
+
+    LaunchedEffect(config.touchHiddenControls) {
+        if (ControlId.BTN_FAST_FORWARD in config.touchHiddenControls) {
+            if (fastForward) bridge.setFastForward(false)
+            fastForward = false
+            gameLayout.setFastForwardActive(false)
+        }
+        if (ControlId.BTN_SWAP_SCREENS in config.touchHiddenControls) {
+            swapScreens = false
+        }
+    }
+
+    fun exitGame() {
+        if (exiting) return
+        exiting = true
+        gameLayout.releaseAllInputs()
+        pauseOverlay = PauseOverlayState.NONE
+        if (started) {
+            bridge.pause()
+            bridge.flushSave()
+        }
+        val binding = activeSaveBinding
+        scope.launch(Dispatchers.IO) {
+            saveCoordinator.syncBackToSaf(binding)
+            withContext(Dispatchers.Main) {
+                onExit()
+            }
+        }
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            bridge.applySettings(config, biosManager)
+        }
+    }
+
+    BackHandler {
+        when (pauseOverlay) {
+            PauseOverlayState.NONE -> {
+                if (started && !isLoading && loadError == null) {
+                    openPauseMenu()
+                } else {
+                    onExit()
+                }
+            }
+
+            PauseOverlayState.MAIN_MENU -> resumeEmulation()
+            PauseOverlayState.SAVE_SLOTS,
+            PauseOverlayState.LOAD_SLOTS,
+            PauseOverlayState.QUICK_SETTINGS,
+            PauseOverlayState.RESET_CONFIRM,
+            -> pauseOverlay = PauseOverlayState.MAIN_MENU
+        }
+    }
+
+    // Modo inmersivo y rendimiento sostenido mientras la emulación está activa
+    DisposableEffect(view, config.sustainedPerformanceMode) {
+        val window = (view.context as? Activity)?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+        controller?.apply {
+            hide(WindowInsetsCompat.Type.navigationBars())
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
+        runCatching {
+            window?.setSustainedPerformanceMode(config.sustainedPerformanceMode)
+        }
+        onDispose {
+            runCatching { window?.setSustainedPerformanceMode(false) }
+            controller?.show(WindowInsetsCompat.Type.navigationBars())
+        }
+    }
+
+    // Conectar callbacks de GameLayout (Pausa, Avance rápido y pantallas)
+    DisposableEffect(gameLayout, config.micSource) {
+        gameLayout.onPauseRequested = { openPauseMenu() }
+        gameLayout.onFastForwardToggled = { toggleFastForward() }
+        gameLayout.onSwapScreensRequested = { toggleSwapScreens() }
+        onDispose {
+            gameLayout.onPauseRequested = null
+            gameLayout.onFastForwardToggled = null
+            gameLayout.onSwapScreensRequested = null
+        }
+    }
+
+    // Aplicar ajustes de entrada, intercambio de pantallas y core en vivo
+    LaunchedEffect(config, swapScreens) {
+        gameLayout.applyInputSettings(
+            layout = config.touchLayout,
+            opacity = config.touchOpacity,
+            buttonScale = config.touchButtonScale,
+            componentScalesPortrait = config.touchComponentScalesPortrait,
+            componentScalesLandscape = config.touchComponentScalesLandscape,
+            hiddenControls = config.touchHiddenControls,
+            haptic = config.hapticFeedback,
+            leftHandedMode = config.leftHandedMode,
+            swapScreensMode = swapScreens,
+            hideOnGamepad = config.hideControlsWithGamepad,
+            portraitPlacements = config.customPlacementsPortrait,
+            landscapePlacements = config.customPlacementsLandscape,
+            arrangement = config.screenArrangement,
+            rotation = config.screenRotation,
+            sizing = config.screenSizing,
+            gapPx = config.screenGapPx,
+            integerScale = config.integerScreenScale,
+            topAspect = config.topScreenAspect,
+            bottomAspect = config.bottomScreenAspect,
+            controlsMode = config.controlsScreenMode,
+        )
+        if (config.micSource == MicSourceMode.DEVICE_MIC) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
+        bridge.applySettings(config, biosManager)
+        gameLayout.requestRender()
+    }
+
+    // Congela y suelta todos los controles táctiles mientras hay overlay abierto o cargando
+    LaunchedEffect(started, pauseOverlay) {
+        gameLayout.setGameActive(started && pauseOverlay == PauseOverlayState.NONE)
+    }
+
+    // Volcado forzado al pausar y al pasar la app a segundo plano
+    DisposableEffect(lifecycleOwner, started, activeSaveBinding) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> {
+                    gameLayout.onPause()
+                    if (started) {
+                        bridge.pause()
+                        flushSaveAsync(activeSaveBinding)
+                    }
+                }
+
+                Lifecycle.Event.ON_STOP -> {
+                    if (started) {
+                        flushSaveAsync(activeSaveBinding)
+                    }
+                }
+
+                Lifecycle.Event.ON_RESUME -> {
+                    gameLayout.onResume()
+                    if (started && pauseOverlay == PauseOverlayState.NONE) {
+                        bridge.resume()
+                    }
+                }
+
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    // Volcado forzado final al salir de la pantalla
+    DisposableEffect(Unit) {
+        onDispose {
+            if (started && !exiting) {
+                bridge.pause()
+                bridge.flushSave()
+                saveCoordinator.syncBackToSaf(activeSaveBinding)
+            }
+            bridge.stopAndRelease()
+        }
+    }
+
+    LaunchedEffect(romUriString) {
+        isLoading = true
+        loadError = null
+        started = false
+        fastForward = false
+        swapScreens = false
+        pauseOverlay = PauseOverlayState.NONE
+        focusRequester.requestFocus()
+
+        val result = withContext(Dispatchers.IO) {
+            val uri = romUriString.toUri()
+            val pfd = runCatching {
+                context.contentResolver.openFileDescriptor(uri, "r")
+            }.getOrNull() ?: return@withContext null to context.getString(R.string.error_open_file)
+            val fd = pfd.detachFd()
+
+            val binding = saveCoordinator.prepareSaveBinding(romFileName, config)
+
+            bridge.init(
+                dataDir = context.getDir("PenguinDS", android.content.Context.MODE_PRIVATE).absolutePath,
+                useJit = config.useJit,
+                firmwareUsername = config.firmwareUsername,
+            )
+            bridge.applySettings(config, biosManager)
+            val err = bridge.loadRom(fd, romFileName, binding.localPath)
+            binding to err
+        }
+
+        isLoading = false
+        val binding = result.first
+        val error = result.second
+        if (error != null) {
+            loadError = error
+        } else {
+            activeSaveBinding = binding
+            bridge.setRenderTarget(gameLayout)
+            gameLayout.setGameActive(true)
+            gameLayout.setFastForwardActive(false)
+            gameLayout.applyInputSettings(
+                layout = config.touchLayout,
+                opacity = config.touchOpacity,
+                buttonScale = config.touchButtonScale,
+                componentScalesPortrait = config.touchComponentScalesPortrait,
+                componentScalesLandscape = config.touchComponentScalesLandscape,
+                hiddenControls = config.touchHiddenControls,
+                haptic = config.hapticFeedback,
+                leftHandedMode = config.leftHandedMode,
+                swapScreensMode = swapScreens,
+                hideOnGamepad = config.hideControlsWithGamepad,
+                portraitPlacements = config.customPlacementsPortrait,
+                landscapePlacements = config.customPlacementsLandscape,
+                arrangement = config.screenArrangement,
+                rotation = config.screenRotation,
+                sizing = config.screenSizing,
+                gapPx = config.screenGapPx,
+                integerScale = config.integerScreenScale,
+                topAspect = config.topScreenAspect,
+                bottomAspect = config.bottomScreenAspect,
+                controlsMode = config.controlsScreenMode,
+            )
+            bridge.start()
+            started = true
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .focusRequester(focusRequester)
+            .focusable()
+            .onPreviewKeyEvent { keyEvent ->
+                val isDown = when (keyEvent.type) {
+                    KeyEventType.KeyDown -> true
+                    KeyEventType.KeyUp -> false
+                    else -> return@onPreviewKeyEvent false
+                }
+                gameLayout.handleHardwareKey(
+                    keyCode = keyEvent.nativeKeyEvent.keyCode,
+                    isDown = isDown,
+                    mappings = config.keyMappings,
+                )
+            },
+    ) {
+        AndroidView(
+            factory = { gameLayout },
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        if (config.showFpsCounter && started && !isLoading && loadError == null) {
+            val fpsAlign = when (config.fpsPosition) {
+                FpsCounterPosition.TOP_LEFT -> Alignment.TopStart
+                FpsCounterPosition.TOP_RIGHT -> Alignment.TopEnd
+                FpsCounterPosition.BOTTOM_LEFT -> Alignment.BottomStart
+                FpsCounterPosition.BOTTOM_RIGHT -> Alignment.BottomEnd
+            }
+            FpsCounterOverlay(
+                bridge = bridge,
+                isActive = pauseOverlay == PauseOverlayState.NONE,
+                modifier = Modifier
+                    .align(fpsAlign)
+                    .safeDrawingPadding()
+                    .padding(PenguinDSSpacing.sm)
+                    .background(Color.Black.copy(alpha = 0.65f), PenguinDSChipShape)
+                    .padding(horizontal = PenguinDSSpacing.sm, vertical = PenguinDSSpacing.xs),
+            )
+        }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .safeDrawingPadding()
+                .padding(bottom = PenguinDSSpacing.lg),
+        )
+
+        if (isLoading) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.78f))
+                    .safeDrawingPadding()
+                    .padding(PenguinDSSpacing.xl),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.secondary)
+                    Spacer(modifier = Modifier.height(PenguinDSSpacing.lg))
+                    Text(
+                        text = stringResource(id = R.string.emulator_loading_rom, romFileName),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = Color.White,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+        }
+
+        val err = loadError
+        if (err != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.9f))
+                    .safeDrawingPadding()
+                    .padding(PenguinDSSpacing.xl),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = Color.White,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(modifier = Modifier.height(PenguinDSSpacing.lg))
+                    PenguinDSPrimaryButton(
+                        text = stringResource(id = R.string.emulator_back),
+                        onClick = onExit,
+                    )
+                }
+            }
+        }
+    }
+
+    when (pauseOverlay) {
+        PauseOverlayState.NONE -> Unit
+
+        PauseOverlayState.MAIN_MENU -> {
+            PauseMenuDialog(
+                romTitle = romFileName.substringBeforeLast('.'),
+                onResume = { resumeEmulation() },
+                onSaveState = {
+                    scope.launch {
+                        slots = savestateRepo.loadSlots(gameKey, config.savestateDirectoryUri)
+                        pauseOverlay = PauseOverlayState.SAVE_SLOTS
+                    }
+                },
+                onLoadState = {
+                    scope.launch {
+                        slots = savestateRepo.loadSlots(gameKey, config.savestateDirectoryUri)
+                        pauseOverlay = PauseOverlayState.LOAD_SLOTS
+                    }
+                },
+                onReset = { pauseOverlay = PauseOverlayState.RESET_CONFIRM },
+                onQuickSettings = { pauseOverlay = PauseOverlayState.QUICK_SETTINGS },
+                onExit = { exitGame() },
+            )
+        }
+
+        PauseOverlayState.SAVE_SLOTS -> {
+            SavestateSlotsDialog(
+                mode = SavestateDialogMode.SAVE,
+                slots = slots,
+                onSelectSlot = { slot ->
+                    scope.launch {
+                        val ok = savestateRepo.saveToSlot(
+                            slot = slot,
+                            gameKey = gameKey,
+                            customSavestateTreeUri = config.savestateDirectoryUri,
+                            bridge = bridge,
+                        )
+                        if (ok) {
+                            slots = savestateRepo.loadSlots(gameKey, config.savestateDirectoryUri)
+                            pauseOverlay = PauseOverlayState.MAIN_MENU
+                            snackbarHostState.showSnackbar(
+                                context.getString(R.string.savestate_saved_msg, slot),
+                            )
+                        } else {
+                            snackbarHostState.showSnackbar(context.getString(R.string.savestate_error_msg))
+                        }
+                    }
+                },
+                onDeleteSlot = { slot ->
+                    scope.launch {
+                        val ok = savestateRepo.deleteSlot(
+                            slot = slot,
+                            gameKey = gameKey,
+                            customSavestateTreeUri = config.savestateDirectoryUri,
+                        )
+                        slots = savestateRepo.loadSlots(gameKey, config.savestateDirectoryUri)
+                        snackbarHostState.showSnackbar(
+                            if (ok) {
+                                context.getString(R.string.savestate_deleted_msg, slot)
+                            } else {
+                                context.getString(R.string.savestate_error_msg)
+                            },
+                        )
+                    }
+                },
+                onDismiss = { pauseOverlay = PauseOverlayState.MAIN_MENU },
+            )
+        }
+
+        PauseOverlayState.LOAD_SLOTS -> {
+            SavestateSlotsDialog(
+                mode = SavestateDialogMode.LOAD,
+                slots = slots,
+                onSelectSlot = { slot ->
+                    scope.launch {
+                        val ok = savestateRepo.loadFromSlot(
+                            slot = slot,
+                            gameKey = gameKey,
+                            customSavestateTreeUri = config.savestateDirectoryUri,
+                            bridge = bridge,
+                        )
+                        if (ok) {
+                            resumeEmulation()
+                            snackbarHostState.showSnackbar(
+                                context.getString(R.string.savestate_loaded_msg, slot),
+                            )
+                        } else {
+                            snackbarHostState.showSnackbar(context.getString(R.string.savestate_error_msg))
+                        }
+                    }
+                },
+                onDeleteSlot = { slot ->
+                    scope.launch {
+                        val ok = savestateRepo.deleteSlot(
+                            slot = slot,
+                            gameKey = gameKey,
+                            customSavestateTreeUri = config.savestateDirectoryUri,
+                        )
+                        slots = savestateRepo.loadSlots(gameKey, config.savestateDirectoryUri)
+                        snackbarHostState.showSnackbar(
+                            if (ok) {
+                                context.getString(R.string.savestate_deleted_msg, slot)
+                            } else {
+                                context.getString(R.string.savestate_error_msg)
+                            },
+                        )
+                    }
+                },
+                onDismiss = { pauseOverlay = PauseOverlayState.MAIN_MENU },
+            )
+        }
+
+        PauseOverlayState.RESET_CONFIRM -> {
+            ResetConfirmDialog(
+                onConfirm = {
+                    bridge.reset()
+                    resumeEmulation()
+                },
+                onDismiss = { pauseOverlay = PauseOverlayState.MAIN_MENU },
+            )
+        }
+
+        PauseOverlayState.QUICK_SETTINGS -> {
+            QuickVideoSettingsDialog(
+                config = config,
+                onThreadedRenderChange = onThreadedRenderChange,
+                onFilterChange = onVideoFilterChange,
+                onShowFpsChange = onShowFpsChange,
+                onFpsPositionChange = onFpsPositionChange,
+                onDismiss = { pauseOverlay = PauseOverlayState.MAIN_MENU },
+            )
+        }
+    }
+}

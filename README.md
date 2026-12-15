@@ -2,8 +2,8 @@
 
 Emulador de Nintendo DS para Android, simple, rápido y optimizado para gama baja (`arm64-v8a`).
 
-> PenguinDS está basado en [melonDS](https://github.com/melonDS-emu/melonDS) y [melonDS Android](https://github.com/rafaelvcaetano/melonDS-android), licenciados bajo GPLv3.
-> Código fuente de PenguinDS: [carpeta `core/`](core/) y [carpeta `android/`](android/) (raíz del repositorio) · Texto completo de la licencia: [LICENSE](LICENSE) ([GNU GPLv3](https://www.gnu.org/licenses/gpl-3.0.html)) · Avisos: [NOTICE.md](NOTICE.md).
+> PenguinDS es un proyecto independiente, sin relación oficial con Nintendo ni con melonDS. Su motor de emulación (`core/engine/`) se deriva de [melonDS](https://github.com/melonDS-emu/melonDS) y conserva sus avisos de copyright y su licencia, **GNU GPL v3 o posterior**.
+> Código fuente: [`core/`](core/) y [`android/`](android/) · Licencia: [LICENSE](LICENSE) ([GNU GPLv3](https://www.gnu.org/licenses/gpl-3.0.html)) · Avisos: [NOTICE.md](NOTICE.md) · Terceros: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) · Origen del motor: [docs/ORIGEN.md](docs/ORIGEN.md).
 
 ## Características principales
 
@@ -16,41 +16,54 @@ Emulador de Nintendo DS para Android, simple, rápido y optimizado para gama baj
 ## Estructura
 
 ```
-SNODS/
-├── core/                      # C++17 portable (sin Android): capa propia sobre melonDS
-│   ├── include/snods/Emulator.h   API: ROMs, firmware, RTC, savestates, entrada, audio, mic
-│   ├── src/Emulator.cpp           hilo de emulación, JIT, SoftRenderer, savestates y guardado
-│   ├── src/Platform.cpp           implementa melonDS::Platform (archivos, hilos, logs, mic)
-│   └── tests/headless_main.cpp    runner headless para pruebas en PC (Linux/WSL)
-├── android/                   # Proyecto Android Studio (Compose + Material 3 + DataStore + R8)
+PenguinDS/
+├── android/                           # Proyecto Android Studio (Compose + Material 3 + DataStore + R8)
 │   └── app/src/main/
-│       ├── cpp/                   jni_bridge.cpp, gl_renderer.cpp (GLES 3.0), audio_oboe.cpp
-│       └── java/com/snods/emu/    UI Compose (romlist, settings, emulator, about, theme) + JNI
-├── third_party/melonDS/       # submódulo git upstream (sin modificar)
-├── scripts/setup.ps1          # prepara git + submódulo + licencia
-└── docs/ROADMAP.md            # hoja de ruta técnica
+│       ├── cpp/                       # jni_bridge.cpp, gl_renderer.cpp (GLES 3.0), audio_oboe.cpp
+│       └── java/com/penguinds/emu/    # UI Compose (romlist, settings, emulator, about, theme) + JNI
+├── core/                              # C++17 portable (sin Android)
+│   ├── engine/                        # Motor de emulación derivado de melonDS (GPLv3+), con su LICENSE y avisos originales
+│   ├── include/penguinds/Emulator.h   # API: ROMs, firmware, RTC, savestates, entrada, audio, mic
+│   ├── src/Emulator.cpp               # hilo de emulación, JIT, SoftRenderer, savestates y guardado
+│   ├── src/Platform.cpp               # implementa melonDS::Platform (archivos, hilos, logs, mic)
+│   └── tests/headless_main.cpp        # runner headless para pruebas en PC (Linux/WSL)
+├── third_party/                       # solo dependencias externas, cada una con su licencia (si las hay)
+├── docs/
+│   ├── ARQUITECTURA.md               # capas y flujo del proyecto
+│   ├── ORIGEN.md                      # procedencia del motor, commit base y cambios locales
+│   ├── ANALISIS_RENDIMIENTO.md
+│   └── ROADMAP.md                     # hoja de ruta técnica
+├── scripts/
+├── LICENSE
+├── NOTICE.md
+└── THIRD_PARTY_NOTICES.md
 ```
+
+El namespace `melonDS::` se mantiene por ahora en el motor y en `Platform.cpp`; renombrarlo es una tarea planificada aparte.
 
 ## Primeros pasos (Windows)
 
 1. Instala **Git para Windows** y **Android Studio**.
-2. En PowerShell, dentro de la carpeta del proyecto:
+2. Clona el repositorio. No se necesitan submódulos: el motor ya está en `core/engine/`.
    ```powershell
-   powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
+   git clone <URL_DEL_REPOSITORIO>
    ```
-   Esto descarga `melonDS` en `third_party/melonDS`.
 3. Abre la carpeta **`android`** en Android Studio (`File > Open`) y sincroniza Gradle.
 4. En *Settings > Languages & Frameworks > Android SDK > SDK Tools* instala **NDK (Side by side)** y **CMake 3.22.1**.
 5. Conecta un dispositivo ARM64 real (Depuración USB) y pulsa **Run** (`debug` o `release` con R8 y resource shrinking).
 6. En **PenguinDS**, pulsa **ESTABLECER DIRECTORIO DE LA ROM** para elegir la carpeta con tus archivos `.nds`.
 
-No se incluyen ROMs, BIOS ni firmware propietarios en el repositorio; por defecto se usan FreeBIOS y el firmware libre generado de `melonDS`.
+No se incluyen ROMs, BIOS ni firmware propietarios en el repositorio; por defecto se usan FreeBIOS y el firmware libre generado que trae el motor.
 
 ## Probar el núcleo en PC (Linux o WSL, opcional)
 
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build --target snods_headless
+cmake --build build --target penguinds_headless
 ./build/core/penguinds_headless                 # consola sin cartucho, 120 frames
 ./build/core/penguinds_headless juego.nds 600   # tu ROM, 600 frames, guarda frame_last.ppm
 ```
+
+## Licencia y origen
+
+PenguinDS se distribuye bajo **GNU GPL v3**. El motor de emulación es una obra derivada de melonDS (GPL-3.0-or-later); sus avisos de copyright se conservan en cada archivo. Los detalles de procedencia, el commit base y los archivos modificados están en [docs/ORIGEN.md](docs/ORIGEN.md). Si distribuyes un APK, debes ofrecer el código fuente completo de esa versión (ver [NOTICE.md](NOTICE.md)).

@@ -23,7 +23,7 @@ Estado: corte inicial antes de las optimizaciones; las mediciones posteriores se
 
 | Area | Evidencia | Funcionamiento actual |
 |---|---|---|
-| Capas | `core/include/snods/Emulator.h`, `core/src/Emulator.cpp` | Capa propia sobre melonDS. Conserva consola, ROM, audio, entrada y estado de emulacion. |
+| Capas | `core/include/penguinds/Emulator.h`, `core/src/Emulator.cpp` | Capa propia sobre melonDS. Conserva consola, ROM, audio, entrada y estado de emulacion. |
 | JNI | `android/app/src/main/cpp/jni_bridge.cpp` | Bridging global/llamadas externas, configura motor, video, audio, save states y entrada. |
 | Hilo principal nativo | `Emulator::ThreadMain` | Ejecuta un frame de melonDS, actualiza callbacks y pace a 59.8261 Hz. |
 | Render 3D | melonDS `SoftRenderer`, `rs.Threaded=true` por defecto | `SoftRenderer` con hilo propio de melonDS segun su implementacion. |
@@ -91,9 +91,9 @@ Estado: corte inicial antes de las optimizaciones; las mediciones posteriores se
 - Gradle: `:app:testDebugUnitTest :app:assembleDebug :app:assembleRelease` finalizo exitosamente.
 - Artefactos debug/release generados previamente; no se ejecutaron en API ARM64.
 - ABI build: solo `arm64-v8a`.
-- Emulador disponible: `x86_64`, no permite cargar `libsnods_android.so`.
+- Emulador disponible: `x86_64`, no permite cargar `libpenguinds_android.so`.
 - `dumpsys meminfo com.penguinds.app`: proceso no instalado/no encontrado.
-- Benchmarks: `snods_headless` no tiene CSV, percentiles, hash del framebuffer ni baseline reproducible. Solo informa frames/segundos promedio y dumpea el ultimo PPM.
+- Benchmarks: `penguinds_headless` no tiene CSV, percentiles, hash del framebuffer ni baseline reproducible. Solo informa frames/segundos promedio y dumpea el ultimo PPM.
 - Cambio diagnostico aplicado despues del baseline: `core/tests/headless_main.cpp` ahora genera `benchmark_frames.csv` por frame con frame time y hash FNV del framebuffer superior e inferior, ademas de resumen con promedio, P95, P99 y porcentaje sobre 16.715 ms.
 - Medicion ejecutable pendiente: el entorno Windows no tiene WSL ni un toolchain CMake/MSVC configurado para el runner de PC; la compilacion Android/Gradle finalizo, pero el runner headless no pudo iniciarse en esta sesion.
 - FPS actual: solo contador por promedio 1 segundo; no registra P95/P99 ni frame time.
@@ -205,7 +205,7 @@ No se aplicaron DRS, frameskip automatico, JIT de 32 bits ni perfiles automatico
 - FPS de emulacion por ventana: media 59.41, mediana 59.8 y minimo 47.6. Hubo 8 ventanas por debajo de 55 FPS, 4 por debajo de 52 FPS; se agruparon en unos 8 segundos y despues se recupero a ~60 FPS.
 - Tiempos por ventana: P95 medio 13.82 ms y maximo 25.34 ms; P99 medio 15.02 ms y maximo 34.64 ms. Son promedios/maximos de percentiles por ventana, no percentiles agregados de todos los frames.
 - Presentacion: media 1.19 ms por ventana. Durante las ventanas mas lentas la emulacion llego a 47.6 FPS mientras la presentacion tomo ~1.3 ms, lo que apunta al trabajo CPU de emulacion/renderizado 3D por software, no a la subida GLES.
-- Configuracion confirmada: SoftRenderer a escala 1x, render 3D threaded activo; hilo `snods-3d` con prioridad nice -4 y emulacion nice -10. El rasterizador ya ejecuta en su hilo dedicado.
+- Configuracion confirmada: SoftRenderer a escala 1x, render 3D threaded activo; hilo `penguinds-3d` con prioridad nice -4 y emulacion nice -10. El rasterizador ya ejecuta en su hilo dedicado.
 - PSS: 293-302 MB en siete muestras (media ~298 MB), sin crecimiento monotono durante la captura.
 - Audio: AAudio a 48 kHz, burst 256 y buffer de 768 frames. No aparecieron errores ni mensajes de underrun en logcat; esto no sustituye una grabacion o escucha objetiva del audio.
 - No hubo crash ni ANR durante la prueba.
@@ -220,7 +220,7 @@ Conclusion y limite:
 ## 17. Ajuste de prioridad del worker 3D de PenguinDS
 
 - `core/src/Platform.cpp`: se elevo la prioridad del worker de `nice -4` a `nice -8`. La busqueda de usos confirma que `Platform::Thread_Create` solo lo utiliza `SoftRenderer3D` en este submodulo. Si Android rechaza el ajuste, PenguinDS registra una advertencia en logcat.
-- El build debug se compilo y se instalo en el TECNO LG6n; `ps -T` confirmo `snods-3d` a nice -8 y el hilo principal a nice -10.
+- El build debug se compilo y se instalo en el TECNO LG6n; `ps -T` confirmo `penguinds-3d` a nice -8 y el hilo principal a nice -10.
 - Captura posterior de ~182 s: 72 ventanas nativas, FPS medio 59.82, mediana 59.8 y minimo 59.5. P95 medio/maximo por ventana: 13.84/17.95 ms; P99 medio/maximo: 15.86/39.11 ms; presentacion media: 1.34 ms.
 - PSS: 283.6-290.5 MB. Sin errores de audio ni crashes en los logs.
 
@@ -374,5 +374,5 @@ Estas corridas validan que el state y replay sirven para reiniciar una escena de
 | Frames de la capa de la app con `App Deadline Missed` (cantidad; media; maximo) | 9; 37,14 ms; 46,06 ms | 6; 31,27 ms; 34,21 ms |
 
 - En ambas trazas, los frames de la app marcados tarde coinciden en el tiempo con slices de recomposicion. En la traza posterior hubo 10 recomposiciones y 6 frames tardios; aun queda trabajo de UI asociado a esos intervalos.
-- `android_frames` no produjo filas para estas trazas. Los conteos de frames anteriores vienen de `actual_frame_timeline_slice`, filtrado por el proceso y la capa `TX - com.penguinds.app/com.snods.emu.MainActivity#0`; por tanto, no se presenta una tasa global de frames perdidos.
+- `android_frames` no produjo filas para estas trazas. Los conteos de frames anteriores vienen de `actual_frame_timeline_slice`, filtrado por el proceso y la capa `TX - com.penguinds.app/com.penguinds.emu.MainActivity#0`; por tanto, no se presenta una tasa global de frames perdidos.
 - La duracion total de `Recomposer:recompose` bajo aproximadamente 49%, pero las carreras distintas impiden atribuirle de forma concluyente la reduccion de frames tardios o afirmar una mejora global de FPS. En el dispositivo se comprobo que el overlay se actualiza y que el juego sigue funcionando al pausar y reanudar.

@@ -5,7 +5,7 @@ set(CMAKE_BUILD_TYPE "Release" CACHE STRING "Build type" FORCE)
 
 project(PenguinDSNative LANGUAGES C CXX)
 
-# Raiz del proyecto: android/app/src/main/cpp -> 5 niveles arriba = SNODS/
+# Raiz del proyecto: android/app/src/main/cpp -> 5 niveles arriba = PenguinDS/
 get_filename_component(PENGUINDS_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../.." ABSOLUTE)
 
 set(PENGUINDS_ENABLE_JIT ON CACHE BOOL "" FORCE)
@@ -19,16 +19,16 @@ set(CMAKE_C_LINK_OPTIONS_IPO "")
 set(CMAKE_CXX_LINK_OPTIONS_IPO "")
 set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
 
-add_library(snods_android SHARED
+add_library(penguinds_android SHARED
     jni_bridge.cpp
     audio_oboe.cpp
     gl_renderer.cpp
     ScreenLayout.cpp
 )
 
-set_property(TARGET snods_android PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
+set_property(TARGET penguinds_android PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
 
-target_link_libraries(snods_android PRIVATE
+target_link_libraries(penguinds_android PRIVATE
     penguinds_core
     oboe::oboe
     EGL

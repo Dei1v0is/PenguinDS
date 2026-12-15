@@ -16,15 +16,15 @@
 #include <cmath>
 #include <cstring>
 
-#include "snods/Emulator.h"
+#include "penguinds/Emulator.h"
 
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "PenguinDS-gl", __VA_ARGS__)
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  "PenguinDS-gl", __VA_ARGS__)
 
 namespace {
 
-constexpr int kW = snods::kScreenW;
-constexpr int kH = snods::kScreenH;
+constexpr int kW = penguinds::kScreenW;
+constexpr int kH = penguinds::kScreenH;
 constexpr size_t kScreenPixels = static_cast<size_t>(kW) * kH;
 constexpr size_t kScreenBytes = kScreenPixels * sizeof(uint32_t);
 

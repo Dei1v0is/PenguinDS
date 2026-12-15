@@ -1,6 +1,6 @@
-// SNODS - capa propia sobre el nucleo de melonDS (GPLv3).
-// Modificado por SNODS (2026-12-12): firmware, BIOS opcional, RTC, filtros de audio, mic y FPS.
-#include "snods/Emulator.h"
+// PenguinDS - capa propia sobre el nucleo de melonDS (GPLv3).
+// Modificado por PenguinDS (2026-12-12): firmware, BIOS opcional, RTC, filtros de audio, mic y FPS.
+#include "penguinds/Emulator.h"
 
 #include <algorithm>
 #include <chrono>
@@ -44,7 +44,7 @@
 
 using namespace std::chrono;
 
-namespace snods {
+namespace penguinds {
 
 void SetLocalDataDir(const std::string& dir);   // definido en Platform.cpp
 
@@ -141,10 +141,10 @@ std::u16string Utf8ToUtf16Max10(const std::string& utf8) {
 void LogJitAndFastmemStatus(const melonDS::NDS& nds, bool useJit, const melonDS::JITArgs& jitArgs) {
 #ifdef JIT_ENABLED
     if (!useJit) {
-        __android_log_print(ANDROID_LOG_INFO, "SNODS", "JIT disabled by user configuration (interpreter mode)");
+        __android_log_print(ANDROID_LOG_INFO, "PenguinDS", "JIT disabled by user configuration (interpreter mode)");
         return;
     }
-    __android_log_print(ANDROID_LOG_INFO, "SNODS",
+    __android_log_print(ANDROID_LOG_INFO, "PenguinDS",
         "JIT_ENABLED=1 | JITArgs(MaxBlockSize=%u, LiteralOpt=%d, BranchOpt=%d, FastMem=%d)",
         jitArgs.MaxBlockSize,
         jitArgs.LiteralOptimizations ? 1 : 0,
@@ -187,7 +187,7 @@ void LogJitAndFastmemStatus(const melonDS::NDS& nds, bool useJit, const melonDS:
 
     __android_log_print(
         (nds.IsJITEnabled() && fastmemEnabled && ptrValid) ? ANDROID_LOG_INFO : ANDROID_LOG_WARN,
-        "SNODS",
+        "PenguinDS",
         "JIT runtime: active=%d | maxBlock=%d | litOpt=%d | branchOpt=%d | fastmemSupported=%d (pageSize=%u) | fastmemEnabled=%d | ASharedMemory_create=%p | mainRam=%p | ashmemMapped=%d | map=%s",
         nds.IsJITEnabled() ? 1 : 0,
         nds.JIT.GetMaxBlockSize(),
@@ -204,13 +204,13 @@ void LogJitAndFastmemStatus(const melonDS::NDS& nds, bool useJit, const melonDS:
     (void)nds;
     (void)useJit;
     (void)jitArgs;
-    __android_log_print(ANDROID_LOG_ERROR, "SNODS",
+    __android_log_print(ANDROID_LOG_ERROR, "PenguinDS",
         "JIT_ENABLED=0: running on slow interpreter!");
 #endif
 }
 
 void ConfigureEmulationThread() {
-    ::pthread_setname_np(::pthread_self(), "snods-emu");
+    ::pthread_setname_np(::pthread_self(), "penguinds-emu");
 
     // Prioridad alta para el hilo de emulacion (nice negativo; intentamos -10, -8, -4).
     const int targets[] = {-10, -8, -4};
@@ -278,7 +278,7 @@ void ConfigureEmulationThread() {
         }
         if (bigCount > 0) {
             const int res = ::sched_setaffinity(0, sizeof(set), &set);
-            __android_log_print(ANDROID_LOG_INFO, "SNODS",
+            __android_log_print(ANDROID_LOG_INFO, "PenguinDS",
                 "Emu thread: nice=%d | freqs=[%s] | bigCores=[%s] | sched_setaffinity=%s (errno=%d)",
                 actualPrio, freqSummary.c_str(), bigMask.c_str(),
                 res == 0 ? "OK" : "FAILED", res == 0 ? 0 : errno);
@@ -286,7 +286,7 @@ void ConfigureEmulationThread() {
         }
     }
 
-    __android_log_print(ANDROID_LOG_INFO, "SNODS",
+    __android_log_print(ANDROID_LOG_INFO, "PenguinDS",
         "Emu thread: nice=%d | freqs=[%s] | big-core affinity not applied (homogeneous or unreadable)",
         actualPrio, freqSummary.empty() ? "unavailable" : freqSummary.c_str());
 }
@@ -306,7 +306,7 @@ Emulator::~Emulator() {
 
 void Emulator::SetFirmwareUsername(const std::string& username) {
     std::lock_guard<std::mutex> lk(configMutex_);
-    cfg_.firmwareUsername = username.empty() ? "snoDS" : username;
+    cfg_.firmwareUsername = username.empty() ? "PenguinDS" : username;
 }
 
 void Emulator::ApplyConfig(const Config& cfg) {
@@ -314,7 +314,7 @@ void Emulator::ApplyConfig(const Config& cfg) {
     {
         std::lock_guard<std::mutex> lk(configMutex_);
         const bool oldRtc = cfg_.syncRtc;
-        cfg_.firmwareUsername = cfg.firmwareUsername.empty() ? "snoDS" : cfg.firmwareUsername;
+        cfg_.firmwareUsername = cfg.firmwareUsername.empty() ? "PenguinDS" : cfg.firmwareUsername;
         cfg_.firmwareLanguage = std::clamp(cfg.firmwareLanguage, 0, 5);
         cfg_.firmwareBirthdayMonth = std::clamp(cfg.firmwareBirthdayMonth, 1, 12);
         cfg_.firmwareBirthdayDay = std::clamp(cfg.firmwareBirthdayDay, 1, 31);
@@ -449,7 +449,7 @@ bool Emulator::InitConsole(std::string& error) {
         (args.Firmware.GetHeader().Identifier == melonDS::GENERATED_FIRMWARE_IDENTIFIER);
     if (isGeneratedFw) {
         std::u16string nick = Utf8ToUtf16Max10(localCfg.firmwareUsername);
-        if (nick.empty()) nick = u"snoDS";
+        if (nick.empty()) nick = u"PenguinDS";
         appliedNameLen = nick.size();
         const int lang = std::clamp(localCfg.firmwareLanguage, 0, 5);
         const int month = std::clamp(localCfg.firmwareBirthdayMonth, 1, 12);
@@ -491,7 +491,7 @@ bool Emulator::InitConsole(std::string& error) {
 
     // SoftRenderer (en hilo aparte cuando threadedRender=true)
 #ifdef __ANDROID__
-    __android_log_print(ANDROID_LOG_INFO, "SNODS", "InitConsole: installing software renderer");
+    __android_log_print(ANDROID_LOG_INFO, "PenguinDS", "InitConsole: installing software renderer");
 #endif
     nds->SetRenderer(std::make_unique<melonDS::SoftRenderer>(*nds));
     melonDS::RendererSettings rs{};
@@ -502,13 +502,13 @@ bool Emulator::InitConsole(std::string& error) {
     nds->GetRenderer().SetRenderSettings(rs);
 
 #ifdef __ANDROID__
-    __android_log_print(ANDROID_LOG_INFO, "SNODS", "InitConsole: software renderer ready");
-    __android_log_print(ANDROID_LOG_INFO, "SNODS",
+    __android_log_print(ANDROID_LOG_INFO, "PenguinDS", "InitConsole: software renderer ready");
+    __android_log_print(ANDROID_LOG_INFO, "PenguinDS",
         "Console config: mode=NDS (DSi=0) | bios9=%s | bios7=%s | firmware=%s (user=%s, len=%zu, lang=%d, color=%d, bday=%02d/%02d) | renderer=SoftRenderer | scale=%dx | 3dThreaded=%d | audioRate=%d | audioInterp=%d",
         customArm9Loaded ? "custom" : "free",
         customArm7Loaded ? "custom" : "free",
         isGeneratedFw ? "generated" : "custom",
-        localCfg.firmwareUsername.empty() ? "snoDS" : localCfg.firmwareUsername.c_str(),
+        localCfg.firmwareUsername.empty() ? "PenguinDS" : localCfg.firmwareUsername.c_str(),
         appliedNameLen,
         localCfg.firmwareLanguage,
         localCfg.firmwareFavoriteColor,
@@ -799,18 +799,18 @@ void Emulator::ApplyPendingRuntimeSettings() {
             if (graphicsContextCurrent_) {
                 nds_->SetRenderer(std::make_unique<melonDS::GLRenderer>(*nds_, false));
                 if (dynamic_cast<melonDS::GLRenderer*>(&nds_->GetRenderer())) {
-                    __android_log_print(ANDROID_LOG_INFO, "SNODS", "Renderer selected: GLES OpenGL");
+                    __android_log_print(ANDROID_LOG_INFO, "PenguinDS", "Renderer selected: GLES OpenGL");
                 } else {
-                    __android_log_print(ANDROID_LOG_ERROR, "SNODS",
+                    __android_log_print(ANDROID_LOG_ERROR, "PenguinDS",
                         "GLES initialization failed; using software renderer");
                 }
             } else {
-                __android_log_print(ANDROID_LOG_WARN, "SNODS",
+                __android_log_print(ANDROID_LOG_WARN, "PenguinDS",
                     "OpenGL requested but EGL context is unavailable; using software renderer");
             }
         } else if (localCfg.rendererId == "software" && usingOpenGL) {
             nds_->SetRenderer(std::make_unique<melonDS::SoftRenderer>(*nds_));
-            __android_log_print(ANDROID_LOG_INFO, "SNODS", "Renderer selected: Software");
+            __android_log_print(ANDROID_LOG_INFO, "PenguinDS", "Renderer selected: Software");
         }
 #endif
     }
@@ -957,9 +957,9 @@ void Emulator::ThreadMain() {
     if (graphicsContextCurrent) {
         std::lock_guard<std::mutex> ndsLk(ndsMutex_);
         if (nds_ && localCfg.rendererId == "opengl") {
-            __android_log_print(ANDROID_LOG_INFO, "SNODS", "Activating GLES renderer on emulation thread");
+            __android_log_print(ANDROID_LOG_INFO, "PenguinDS", "Activating GLES renderer on emulation thread");
             nds_->SetRenderer(std::make_unique<melonDS::GLRenderer>(*nds_, false));
-            __android_log_print(ANDROID_LOG_INFO, "SNODS", "GLES renderer initialization returned");
+            __android_log_print(ANDROID_LOG_INFO, "PenguinDS", "GLES renderer initialization returned");
             melonDS::RendererSettings rs{};
             rs.ScaleFactor = 1;
             rs.Threaded = false;
@@ -967,15 +967,15 @@ void Emulator::ThreadMain() {
             rs.BetterPolygons = false;
             nds_->GetRenderer().SetRenderSettings(rs);
             if (dynamic_cast<melonDS::GLRenderer*>(&nds_->GetRenderer())) {
-                __android_log_print(ANDROID_LOG_INFO, "SNODS", "Renderer selected: GLES OpenGL");
+                __android_log_print(ANDROID_LOG_INFO, "PenguinDS", "Renderer selected: GLES OpenGL");
             } else {
-                __android_log_print(ANDROID_LOG_ERROR, "SNODS", "GLES initialization failed; using software renderer");
+                __android_log_print(ANDROID_LOG_ERROR, "PenguinDS", "GLES initialization failed; using software renderer");
             }
         } else if (nds_) {
-            __android_log_print(ANDROID_LOG_INFO, "SNODS", "Renderer selected: Software");
+            __android_log_print(ANDROID_LOG_INFO, "PenguinDS", "Renderer selected: Software");
         }
     } else if (localCfg.rendererId == "opengl") {
-        __android_log_print(ANDROID_LOG_WARN, "SNODS", "EGL context unavailable; using software renderer");
+        __android_log_print(ANDROID_LOG_WARN, "PenguinDS", "EGL context unavailable; using software renderer");
     }
 #endif
     nextFrameNs_ = NowNs();
@@ -1050,7 +1050,7 @@ void Emulator::ThreadMain() {
             currentPresentFps_.store(static_cast<float>(presFps), std::memory_order_relaxed);
 
 #ifdef __ANDROID__
-            __android_log_print(ANDROID_LOG_INFO, "SNODS",
+            __android_log_print(ANDROID_LOG_INFO, "PenguinDS",
                 "Perf | Emu: %.1f fps (avg %.2f ms/frame, p95 %.2f, p99 %.2f, >16.715ms %.2f%%) | Present: %.1f fps (avg %.2f ms/frame)",
                 emuFps, emuAvgMs, emuP95Ms, emuP99Ms, overLimitPercent, presFps, presAvgMs);
 #else
@@ -1133,4 +1133,4 @@ void Emulator::OnNdsSaveWrite(const uint8_t* data, uint32_t len, uint32_t offset
     std::fclose(f);
 }
 
-} // namespace snods
+} // namespace penguinds

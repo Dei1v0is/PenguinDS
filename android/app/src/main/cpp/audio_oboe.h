@@ -7,7 +7,7 @@
 #include <mutex>
 #include <oboe/Oboe.h>
 
-namespace snods { class Emulator; }
+namespace penguinds { class Emulator; }
 
 // Salida de audio con Oboe (usa AAudio u OpenSL ES segun el dispositivo).
 // El callback le pide muestras a Emulator::ReadAudio().
@@ -16,7 +16,7 @@ public:
     AudioOutput() = default;
     ~AudioOutput() { Stop(); }
 
-    bool Start(snods::Emulator* emu);
+    bool Start(penguinds::Emulator* emu);
     void Stop();
     void SetVolume(int volumePercent);
     void SetLatencyMode(int latencyMode); // 0=Low, 1=Medium, 2=High
@@ -26,7 +26,7 @@ private:
     bool Open();
 
     std::mutex mutex_;
-    std::atomic<snods::Emulator*> emu_{nullptr};
+    std::atomic<penguinds::Emulator*> emu_{nullptr};
     std::atomic<int> volumeScaleQ12_{4096};
     int latencyMode_ = 0;
     std::shared_ptr<oboe::AudioStream> stream_;

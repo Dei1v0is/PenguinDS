@@ -13,11 +13,11 @@ Estado: inicial. Este catalogo no sustituye estados guardados ni replays. Las es
 - Juego identificado por nombre, region y revision si el usuario aporta una copia legal.
 - Estado guardado inmediatamente antes de la escena y sin RNG dependiente no reproducible.
 - Grabacion de entrada en un formato propio, sin modificar el emulador ni depender de binarios DraStic.
-- Un savestate es opcional: `snods_headless ROM.nds --frames 10800` arranca desde reset, con botones sueltos;
+- Un savestate es opcional: `penguinds_headless ROM.nds --frames 10800` arranca desde reset, con botones sueltos;
   para reproducir una escena se puede añadir `--replay entrada.csv` y, si se dispone de uno, `--state escena.state`.
   Tambien se pueden fijar `--jit 0|1` y `--threaded-render 0|1`. El CSV contiene una fila por frame
   (`frame,buttons,touch_x,touch_y,touch_down`), indices consecutivos desde 0 y valores decimales; la mascara
-  de botones usa los bits de `snods::Button`. La ROM, el estado y el replay se leen, pero el runner no lee ni
+  de botones usa los bits de `penguinds::Button`. La ROM, el estado y el replay se leen, pero el runner no lee ni
   modifica `.sav`; usa RTC no sincronizado y reporta configuracion, tiempos y hashes por frame. Sin estado,
   solo se acepta una corrida como repetible despues de confirmar que sus hashes coinciden entre arranques.
 - Captura Perfetto/ATrace y logcat de arranque/fallo.
