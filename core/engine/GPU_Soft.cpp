@@ -14,6 +14,8 @@
 
     You should have received a copy of the GNU General Public License along
     with melonDS. If not, see http://www.gnu.org/licenses/.
+
+    Modified by PenguinDS (2026-12-15): wire runtime edge-marking renderer setting.
 */
 
 #include "NDS.h"
@@ -89,6 +91,7 @@ void SoftRenderer::SetRenderSettings(RendererSettings& settings)
 {
     auto rend3d = dynamic_cast<SoftRenderer3D*>(Rend3D.get());
     rend3d->SetThreaded(settings.Threaded);
+    rend3d->SetEdgeMarkingEnabled(!settings.DisableEdgeMarking);
 }
 
 

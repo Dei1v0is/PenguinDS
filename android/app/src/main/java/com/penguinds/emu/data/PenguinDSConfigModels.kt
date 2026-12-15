@@ -237,6 +237,7 @@ data class PenguinDSConfig(
 
     // Video
     val threadedRender: Boolean = true,
+    val edgeMarkingEnabled: Boolean = true,
     val videoFilter: VideoFilterMode = VideoFilterMode.LINEAR,
     val showFpsCounter: Boolean = false,
     val fpsPosition: FpsCounterPosition = FpsCounterPosition.TOP_LEFT,

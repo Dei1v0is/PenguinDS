@@ -14,6 +14,8 @@
 
     You should have received a copy of the GNU General Public License along
     with melonDS. If not, see http://www.gnu.org/licenses/.
+
+    Modified by PenguinDS (2026-12-15): added configurable edge-marking suppression.
 */
 
 #ifndef GPU_H
@@ -828,6 +830,9 @@ struct RendererSettings
 
     // "improved polygon splitting" (regular OpenGL renderer)
     bool BetterPolygons;
+
+    // Disable the software renderer's optional edge-marking pass.
+    bool DisableEdgeMarking = false;
 };
 
 class Renderer

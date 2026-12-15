@@ -16,6 +16,7 @@
     with melonDS. If not, see http://www.gnu.org/licenses/.
 
     Modified by PenguinDS (2026-12-14): exact reciprocal-based linear interpolation fast path.
+    Modified by PenguinDS (2026-12-15): configurable software edge-marking pass.
 */
 
 #pragma once
@@ -39,6 +40,7 @@ public:
 
     void SetThreaded(bool threaded) noexcept;
     [[nodiscard]] bool IsThreaded() const noexcept { return Threaded; }
+    void SetEdgeMarkingEnabled(bool enabled) noexcept;
 
     void RenderFrame() override;
     void FinishRendering() override;
@@ -523,6 +525,7 @@ private:
 
     // threading
 
+    std::atomic_bool EdgeMarkingEnabled{true};
     bool Threaded = false;
     Platform::Thread* RenderThread;
     std::atomic_bool RenderThreadRunning;

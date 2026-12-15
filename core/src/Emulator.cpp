@@ -322,6 +322,7 @@ void Emulator::ApplyConfig(const Config& cfg) {
         cfg_.useJit = cfg.useJit;
         cfg_.syncRtc = cfg.syncRtc;
         cfg_.threadedRender = cfg.threadedRender;
+        cfg_.disableEdgeMarking = cfg.disableEdgeMarking;
         cfg_.audioInterpolation = std::clamp(cfg.audioInterpolation, 0, 3);
         cfg_.audioBitDepth = std::clamp(cfg.audioBitDepth, 0, 2);
         cfg_.fastForwardMultiplier = cfg.fastForwardMultiplier;
@@ -489,6 +490,7 @@ bool Emulator::InitConsole(std::string& error) {
     melonDS::RendererSettings rs{};
     rs.ScaleFactor = 1;
     rs.Threaded = localCfg.threadedRender;
+    rs.DisableEdgeMarking = localCfg.disableEdgeMarking;
     rs.HiresCoordinates = false;
     rs.BetterPolygons = false;
     nds->GetRenderer().SetRenderSettings(rs);
@@ -746,6 +748,7 @@ void Emulator::ApplyPendingRuntimeSettings() {
     melonDS::RendererSettings rs{};
     rs.ScaleFactor = 1;
     rs.Threaded = localCfg.threadedRender;
+    rs.DisableEdgeMarking = localCfg.disableEdgeMarking;
     rs.HiresCoordinates = false;
     rs.BetterPolygons = false;
     nds_->GetRenderer().SetRenderSettings(rs);
