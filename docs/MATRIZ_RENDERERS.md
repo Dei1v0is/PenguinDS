@@ -6,7 +6,7 @@ Fecha: 2026-12-15. Esta matriz separa lo implementado de lo no medido y no asign
 
 | Ruta | Estado comprobado | Resolucion | Medicion comparable |
 |---|---|---|---|
-| Software 3D | melonDS `SoftRenderer`, con render por hilos configurable. | Fija: 256x192 por pantalla DS. | Hay mediciones historicas en `docs/ANALISIS_RENDIMIENTO.md`, pero no una comparacion A/B reproducible por escena. |
+| Software 3D | melonDS `SoftRenderer`, con render por hilos configurable. | Fija: 256x192 por pantalla DS. | Hay mediciones historicas en `ANALISIS_RENDIMIENTO.md`, pero no una comparacion A/B reproducible por escena. |
 | OpenGL ES 3D | melonDS `GLRenderer`; se activa con contexto EGL compartido. Si la inicializacion falla, `GPU::SetRenderer` usa `SoftRenderer` como respaldo. | Fija: 256x192 por pantalla DS. | Verificado historicamente en TECNO LG6n/Mali-G52; no hay una matriz A/B comparable por escena. |
 
 La seleccion de renderer ofrece unicamente **OpenGL** y **Software**. La resolucion interna queda fija en la resolucion nativa de Nintendo DS; se eliminaron sus opciones de escalado. El arreglo de pantallas, su encuadre y el tamano de los controles tactiles son ajustes de presentacion independientes y se conservan.
@@ -25,7 +25,7 @@ El TECNO LG6n tiene 5.6 GB de RAM, SoC MT6768, Android 12/API 31 y GLES 3.2. Se 
 
 ## Mediciones historicas (no son una matriz A/B)
 
-Fuente: `docs/ANALISIS_RENDIMIENTO.md`. Las corridas historicas no equivalen a comparaciones controladas entre renderers.
+Fuente: `ANALISIS_RENDIMIENTO.md`. Las corridas historicas no equivalen a comparaciones controladas entre renderers.
 
 | Corrida/escena registrada | Resultado registrado | Limitacion |
 |---|---|---|

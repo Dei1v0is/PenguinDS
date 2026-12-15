@@ -28,9 +28,12 @@ PenguinDS/
 │   ├── src/Platform.cpp               # implementa melonDS::Platform (archivos, hilos, logs, mic)
 │   └── tests/headless_main.cpp        # runner headless para pruebas en PC (Linux/WSL)
 ├── docs/
-│   ├── ARQUITECTURA.md               # capas y flujo del proyecto
+│   ├── ARQUITECTURA.md                # capas, flujo de un frame y responsabilidades
 │   ├── ORIGEN.md                      # procedencia del motor, commit base y cambios locales
 │   ├── ANALISIS_RENDIMIENTO.md
+│   ├── CATALOGO_ESCENAS.md
+│   ├── ESTUDIO_REPOSITORIOS.md
+│   ├── MATRIZ_RENDERERS.md
 │   └── ROADMAP.md                     # hoja de ruta técnica
 ├── scripts/
 ├── LICENSE
