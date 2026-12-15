@@ -1,5 +1,5 @@
 // Puente JNI: Kotlin (NativeBridge) <-> C++ (penguinds::Emulator + GlRenderer + Oboe)
-// Modificado por PenguinDS (2026-12-12): configuracion completa, filtros GL, audio/mic y FPS.
+// Modificado por PenguinDS (2026-12-15): retiro de la seleccion OpenGL del motor; conserva la presentacion GLES.
 #include <android/log.h>
 #include <EGL/egl.h>
 #include <fcntl.h>
@@ -89,33 +89,6 @@ void OnFrameReady(const uint32_t* top, const uint32_t* bottom) {
 
     env->CallVoidMethod(g_renderTarget, g_requestRenderMid);
     if (env->ExceptionCheck()) env->ExceptionClear();
-}
-
-bool OnSharedFrameReady(uint32_t texture, int width, int height, uintptr_t producerFence) {
-    std::lock_guard<std::mutex> lk(g_renderTargetMutex);
-    if (!g_renderTarget || !g_requestRenderMid) return false;
-
-    thread_local JniThreadAttacher attacher;
-    JNIEnv* env = attacher.Get();
-    if (!env || !g_glRenderer.SubmitSharedFrame(texture, width, height, producerFence)) return false;
-
-    if (g_glRenderer.TryRequestRender()) {
-        env->CallVoidMethod(g_renderTarget, g_requestRenderMid);
-        if (env->ExceptionCheck()) {
-            env->ExceptionClear();
-            g_glRenderer.CancelSharedFrame(producerFence);
-            return false;
-        }
-    }
-    return true;
-}
-
-void OnSharedFrameConsumed(uint32_t texture, uintptr_t fence) {
-    if (g_emu) {
-        g_emu->SetPresentationFence(texture, fence);
-    } else if (fence) {
-        glDeleteSync(reinterpret_cast<GLsync>(fence));
-    }
 }
 
 bool MakeEmulationEglCurrent() {
@@ -293,7 +266,6 @@ extern "C" {
 
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
     g_jvm = vm;
-    g_glRenderer.SetSharedFrameConsumedCallback(OnSharedFrameConsumed);
     return JNI_VERSION_1_6;
 }
 
@@ -586,7 +558,6 @@ JNIEXPORT void JNICALL
 Java_com_penguinds_emu_NativeBridge_start(JNIEnv*, jobject) {
     if (!g_emu || !g_romLoaded) return;
     g_emu->SetFrameCallback(OnFrameReady);
-    g_emu->SetSharedFrameCallback(OnSharedFrameReady);
     g_emulationActive = true;
     if (g_audio && g_audioEnabled) g_audio->Start(g_emu.get());
     g_emu->Start();

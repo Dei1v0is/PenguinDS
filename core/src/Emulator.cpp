@@ -1,5 +1,5 @@
 // PenguinDS - capa propia sobre el nucleo de melonDS (GPLv3).
-// Modificado por PenguinDS (2026-12-12): firmware, BIOS opcional, RTC, filtros de audio, mic y FPS.
+// Modificado por PenguinDS (2026-12-15): fijo SoftRenderer y retiro la seleccion OpenGL.
 #include "penguinds/Emulator.h"
 
 #include <algorithm>
@@ -29,9 +29,6 @@
 #include "ARMJIT_Memory.h"
 #include "GPU.h"
 #include "GPU_Soft.h"
-#ifdef __ANDROID__
-#include "GPU_OpenGL.h"
-#endif
 #include "GPU3D_Soft.h"
 #include "MemConstants.h"
 #include "NDS.h"
@@ -582,25 +579,6 @@ void Emulator::SetFrameCallback(FrameCallback cb) {
     frameCb_ = std::move(cb);
 }
 
-void Emulator::SetSharedFrameCallback(SharedFrameCallback cb) {
-    std::lock_guard<std::mutex> lk(cbMutex_);
-    sharedFrameCb_ = std::move(cb);
-}
-
-void Emulator::SetPresentationFence(uint32_t texture, uintptr_t fence) {
-    std::lock_guard<std::mutex> lk(ndsMutex_);
-    if (!nds_) {
-        if (fence) glDeleteSync(reinterpret_cast<GLsync>(fence));
-        return;
-    }
-    auto* glRenderer = dynamic_cast<melonDS::GLRenderer*>(&nds_->GetRenderer());
-    if (!glRenderer) {
-        if (fence) glDeleteSync(reinterpret_cast<GLsync>(fence));
-        return;
-    }
-    glRenderer->SetPresentationFence(texture, reinterpret_cast<GLsync>(fence));
-}
-
 void Emulator::SetGraphicsContextCallbacks(
     GraphicsContextMakeCurrent makeCurrent,
     GraphicsContextRelease release
@@ -728,14 +706,6 @@ void Emulator::Start() {
 
 void Emulator::Pause() {
     paused_ = true;
-#ifdef __ANDROID__
-    std::lock_guard<std::mutex> lk(ndsMutex_);
-    if (nds_) {
-        if (auto* glRenderer = dynamic_cast<melonDS::GLRenderer*>(&nds_->GetRenderer())) {
-            glRenderer->CancelPresentationFrames();
-        }
-    }
-#endif
 }
 
 void Emulator::Resume() {
@@ -745,16 +715,6 @@ void Emulator::Resume() {
 
 void Emulator::Stop() {
     if (!running_ && !thread_.joinable()) return;
-#ifdef __ANDROID__
-    {
-        std::lock_guard<std::mutex> lk(ndsMutex_);
-        if (nds_) {
-            if (auto* glRenderer = dynamic_cast<melonDS::GLRenderer*>(&nds_->GetRenderer())) {
-                glRenderer->CancelPresentationFrames();
-            }
-        }
-    }
-#endif
     running_ = false;
     pauseCv_.notify_all();
     if (thread_.joinable()) thread_.join();
@@ -785,8 +745,7 @@ void Emulator::ApplyPendingRuntimeSettings() {
 
     melonDS::RendererSettings rs{};
     rs.ScaleFactor = 1;
-    rs.Threaded = localCfg.threadedRender &&
-        dynamic_cast<melonDS::GLRenderer*>(&nds_->GetRenderer()) == nullptr;
+    rs.Threaded = localCfg.threadedRender;
     rs.HiresCoordinates = false;
     rs.BetterPolygons = false;
     nds_->GetRenderer().SetRenderSettings(rs);
@@ -835,25 +794,6 @@ void Emulator::RunOneFrame() {
 #ifdef __ANDROID__
     if (fastForward_.load(std::memory_order_relaxed)) return;
 
-    SharedFrameCallback sharedFrameCb;
-    {
-        std::lock_guard<std::mutex> lk(cbMutex_);
-        sharedFrameCb = sharedFrameCb_;
-    }
-    auto* glRenderer = dynamic_cast<melonDS::GLRenderer*>(&nds_->GetRenderer());
-    if (sharedFrameCb && glRenderer) {
-        GLuint texture = 0;
-        GLsync producerFence = nullptr;
-        int width = 0;
-        int height = 0;
-        if (glRenderer->GetSharedFrame(&texture, &width, &height, &producerFence)) {
-            if (sharedFrameCb(
-                    texture, width, height, reinterpret_cast<uintptr_t>(producerFence))) {
-                return;
-            }
-            glRenderer->DiscardSharedFrame(texture, producerFence);
-        }
-    }
 #endif
 
     void* top = nullptr; void* bottom = nullptr;
@@ -1015,12 +955,6 @@ void Emulator::ThreadMain() {
     currentPresentFps_.store(0.0f, std::memory_order_relaxed);
 #ifdef __ANDROID__
     if (graphicsContextCurrent) {
-        {
-            std::lock_guard<std::mutex> ndsLk(ndsMutex_);
-            if (nds_ && dynamic_cast<melonDS::GLRenderer*>(&nds_->GetRenderer())) {
-                nds_->SetRenderer(std::make_unique<melonDS::SoftRenderer>(*nds_));
-            }
-        }
         if (release) release();
     }
     graphicsContextCurrent_ = false;
