@@ -53,7 +53,7 @@ El namespace `melonDS::` se mantiene por ahora en el motor y en `Platform.cpp`; 
    ```
 3. Abre la carpeta **`android`** en Android Studio (`File > Open`) y sincroniza Gradle.
 4. En *Settings > Languages & Frameworks > Android SDK > SDK Tools* instala **NDK (Side by side)** y **CMake 3.22.1**.
-5. Conecta un dispositivo ARM64 real (Depuración USB) y pulsa **Run** (`debug` o `release` con R8 y resource shrinking).
+5. Conecta un dispositivo ARM64 real (Depuración USB) y pulsa **Run** (`debug` o `release` con R8 y resource shrinking). El APK se genera como `android/app/build/outputs/apk/release/PenguinDS-<versión>-arm64-v8a.apk`.
 6. En **PenguinDS**, pulsa **ESTABLECER DIRECTORIO DE LA ROM** para elegir la carpeta con tus archivos `.nds`.
 
 No se incluyen ROMs, BIOS ni firmware propietarios en el repositorio; por defecto se usan FreeBIOS y el firmware libre generado que trae el motor.

@@ -93,7 +93,7 @@ El detalle funcional del port GLES, los fences y el readback está en `ANALISIS_
 ## Verificación
 
 - Build nativo de Android `arm64-v8a` con Gradle y el SDK: `:app:externalNativeBuildRelease` terminó correctamente el 2026-12-15.
-- La app completa compiló con `:app:assembleDebug` y `:app:assembleRelease` (R8) el 2026-12-15. El APK release incluye los avisos como asset y el texto GPLv3 como recurso.
+- La app completa compiló con `:app:assembleDebug` y `:app:assembleRelease` (R8) el 2026-12-15. Los APK se generan como `PenguinDS-0.1.0-arm64-v8a.apk`; el release incluye los avisos como asset y el texto GPLv3 como recurso.
 - La pantalla "Acerca de" muestra los tres párrafos acordados y dos botones: "Código fuente y licencia" y "Avisos de terceros". `penguinds_source_url` apunta a `https://github.com/Dei1v0is/PenguinDS` y `penguinds_notices_url` a `https://github.com/Dei1v0is/PenguinDS/blob/main/THIRD_PARTY_NOTICES.md`; si esas cadenas se vacían, los botones abren la licencia y los avisos incluidos en la app.
 - No se ejecutó el runner headless: el entorno de trabajo no tiene un toolchain POSIX/WSL (cmake, ninja, g++/clang o MSVC) y el usuario aprobó omitir esa línea base. La verificación disponible es el build nativo de Android y la revisión de código.
 - La antigua ruta del submódulo ya no aparece en ningún archivo del árbol y `.gitmodules` ya no existe.

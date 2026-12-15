@@ -1,3 +1,5 @@
+import com.android.build.api.variant.FilterConfiguration
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -95,6 +97,24 @@ android {
 
     sourceSets {
         getByName("main").assets.srcDir(legalDocumentsDir)
+    }
+}
+
+// Genera el APK con nombre de distribución: PenguinDS-<version>-<abi>.apk
+androidComponents {
+    onVariants { variant ->
+        val configuredAbis = android.defaultConfig.ndk.abiFilters
+        val defaultAbi = if (configuredAbis.size == 1) configuredAbis.first() else "universal"
+        variant.outputs.forEach { output ->
+            val splitAbi = output.filters
+                .firstOrNull { it.filterType == FilterConfiguration.FilterType.ABI }
+                ?.identifier
+            output.outputFileName.set(
+                output.versionName.map { version ->
+                    "PenguinDS-$version-${splitAbi ?: defaultAbi}.apk"
+                }
+            )
+        }
     }
 }
 
