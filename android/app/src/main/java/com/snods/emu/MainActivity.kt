@@ -1,0 +1,121 @@
+/*
+ * PenguinDS - capa propia sobre el nucleo de melonDS (GPLv3).
+ * Modificado por PenguinDS (2026-12-12): ajustes persistentes, migracion PenguinDS y pantalla Acerca de.
+ * Actualizado Fase 1-2: Compose + Material 3 + DataStore + Configuración completa.
+ */
+package com.snods.emu
+
+import android.graphics.Color
+import android.os.Build
+import android.os.Bundle
+import android.os.SystemClock
+import android.content.pm.ActivityInfo
+import android.content.ComponentCallbacks2
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.os.LocaleListCompat
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.res.stringResource
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.snods.emu.ui.navigation.PenguinDSNavGraph
+import com.snods.emu.ui.romlist.RomListViewModel
+import com.snods.emu.ui.settings.SettingsViewModel
+import com.snods.emu.ui.theme.PenguinDSTheme
+import com.snods.emu.ui.updates.AutomaticUpdatePrompt
+import com.snods.emu.data.RomCache
+
+class MainActivity : AppCompatActivity() {
+
+    object GameOrientationPolicy {
+        fun requestedOrientation(): Int = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+    }
+
+    private fun normalizeApplicationLocale() {
+        val locales = AppCompatDelegate.getApplicationLocales()
+        if (locales.isEmpty) return
+
+        val storedLanguage = locales.toLanguageTags().substringBefore(',').substringBefore('-')
+        if (storedLanguage == "en" || storedLanguage == "es") return
+
+        val deviceLanguage = LocaleListCompat.getDefault().toLanguageTags()
+            .substringBefore(',')
+            .substringBefore('-')
+        val fallbackTag = if (deviceLanguage == "es") "es" else "en"
+        AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(fallbackTag))
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            RomCache.clearAllMemoryCaches()
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        val splashScreen = installSplashScreen()
+        super.onCreate(savedInstanceState)
+        requestedOrientation = GameOrientationPolicy.requestedOrientation()
+        normalizeApplicationLocale()
+        val startupTime = SystemClock.uptimeMillis()
+        val settingsViewModel = ViewModelProvider(this)[SettingsViewModel::class.java]
+        val romListViewModel = ViewModelProvider(this)[RomListViewModel::class.java]
+        splashScreen.setKeepOnScreenCondition {
+            val startupReady = settingsViewModel.isConfigLoaded.value &&
+                romListViewModel.isInitialLibraryLoadComplete.value
+            !startupReady && SystemClock.uptimeMillis() - startupTime < 1_000L
+        }
+
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        }
+        title = getString(R.string.app_name)
+
+        setContent {
+            val config by settingsViewModel.config.collectAsStateWithLifecycle()
+            val isConfigLoaded by settingsViewModel.isConfigLoaded.collectAsStateWithLifecycle()
+
+            PenguinDSTheme(themeMode = config.themeMode) {
+                if (!NativeEmulatorBridge.isAvailable) {
+                    AlertDialog(
+                        onDismissRequest = { finish() },
+                        title = { Text(stringResource(R.string.unsupported_device_title)) },
+                        text = { Text(stringResource(R.string.unsupported_device_message)) },
+                        confirmButton = {
+                            TextButton(
+                                onClick = { finish() },
+                                colors = ButtonDefaults.textButtonColors(
+                                    contentColor = PenguinDSTheme.colors.accent,
+                                ),
+                            ) {
+                                Text(stringResource(R.string.action_close))
+                            }
+                        },
+                    )
+                } else {
+                    PenguinDSNavGraph(
+                        settingsViewModel = settingsViewModel,
+                        romListViewModel = romListViewModel,
+                    )
+                    AutomaticUpdatePrompt(
+                        isConfigLoaded = isConfigLoaded,
+                        enabled = config.receiveUpdates,
+                        viewModel = settingsViewModel,
+                    )
+                }
+            }
+        }
+    }
+}

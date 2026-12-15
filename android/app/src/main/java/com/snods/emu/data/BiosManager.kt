@@ -1,0 +1,84 @@
+package com.snods.emu.data
+
+import android.content.Context
+import android.net.Uri
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+
+enum class BiosFileKind(
+    val fileName: String,
+    val validSizes: Set<Long>,
+) {
+    ARM9_BIOS("bios9.bin", setOf(4_096L)),
+    ARM7_BIOS("bios7.bin", setOf(16_384L)),
+    FIRMWARE("firmware.bin", setOf(131_072L, 262_144L, 524_288L)),
+}
+
+data class CustomBiosStatus(
+    val hasArm9: Boolean = false,
+    val hasArm7: Boolean = false,
+    val hasFirmware: Boolean = false,
+) {
+    val hasAny: Boolean get() = hasArm9 || hasArm7 || hasFirmware
+    val isCompleteSet: Boolean get() = hasArm9 && hasArm7 && hasFirmware
+}
+
+sealed interface BiosImportResult {
+    data object Success : BiosImportResult
+    data class InvalidSize(val actualBytes: Long, val expectedSizes: Set<Long>) : BiosImportResult
+    data object ReadFailed : BiosImportResult
+}
+
+/**
+ * Gestiona BIOS y firmware opcionales aportados por el usuario en filesDir/PenguinDS/BIOS/.
+ * Nunca se incluyen archivos propietarios en la aplicación.
+ */
+class BiosManager(context: Context) {
+
+    private val appContext = context.applicationContext
+    private val biosDir = File(appContext.filesDir, "PenguinDS/BIOS").apply { mkdirs() }
+
+    fun getStatus(): CustomBiosStatus = CustomBiosStatus(
+        hasArm9 = getFileIfValid(BiosFileKind.ARM9_BIOS) != null,
+        hasArm7 = getFileIfValid(BiosFileKind.ARM7_BIOS) != null,
+        hasFirmware = getFileIfValid(BiosFileKind.FIRMWARE) != null,
+    )
+
+    fun getArm9PathOrNull(useCustom: Boolean): String? =
+        if (useCustom) getFileIfValid(BiosFileKind.ARM9_BIOS)?.absolutePath else null
+
+    fun getArm7PathOrNull(useCustom: Boolean): String? =
+        if (useCustom) getFileIfValid(BiosFileKind.ARM7_BIOS)?.absolutePath else null
+
+    fun getFirmwarePathOrNull(useCustom: Boolean): String? =
+        if (useCustom) getFileIfValid(BiosFileKind.FIRMWARE)?.absolutePath else null
+
+    suspend fun importFile(kind: BiosFileKind, uri: Uri): BiosImportResult = withContext(Dispatchers.IO) {
+        val bytes = runCatching {
+            appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        }.getOrNull() ?: return@withContext BiosImportResult.ReadFailed
+
+        val len = bytes.size.toLong()
+        if (len !in kind.validSizes) {
+            return@withContext BiosImportResult.InvalidSize(len, kind.validSizes)
+        }
+
+        val target = File(biosDir, kind.fileName)
+        runCatching {
+            target.writeBytes(bytes)
+        }.fold(
+            onSuccess = { BiosImportResult.Success },
+            onFailure = { BiosImportResult.ReadFailed },
+        )
+    }
+
+    suspend fun clearFile(kind: BiosFileKind) = withContext(Dispatchers.IO) {
+        runCatching { File(biosDir, kind.fileName).delete() }
+    }
+
+    private fun getFileIfValid(kind: BiosFileKind): File? {
+        val file = File(biosDir, kind.fileName)
+        return if (file.exists() && file.length() in kind.validSizes) file else null
+    }
+}

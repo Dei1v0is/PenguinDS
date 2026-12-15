@@ -1,0 +1,8 @@
+{
+  "_source": "Genre values follow the English descriptions of Wikidata items Q858564 (Mario Kart DS) and Q301555 (New Super Mario Bros.). The four-character product codes match the project's existing ROM list sample records and are read from each ROM header at runtime.",
+  "_license": "Wikidata data is available under CC0 1.0; product codes are factual identifiers.",
+  "games": {
+    "AMCP": "RACING",
+    "A2DE": "PLATFORM"
+  }
+}
