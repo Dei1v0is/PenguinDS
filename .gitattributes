@@ -1,0 +1,5 @@
+# Conservar exactamente los finales de linea que melonDS guarda en estos archivos.
+# El resto del arbol se normaliza a LF en el indice, igual que upstream.
+core/engine/NDS_Header.h -text
+core/engine/blip-buf/license.txt -text
+core/engine/blip-buf/readme.txt -text
