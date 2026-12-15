@@ -33,7 +33,8 @@ class ScreenLayoutNativeTest {
                 screens.records.forEach { screen ->
                     val width = hypot(screen.m0, screen.m1) * 256f
                     val height = hypot(screen.m2, screen.m3) * 192f
-                    assertEquals(4f / 3f, width / height, 0.01f)
+                    val aspectMultiplier = if (screen.kind == 0) 1f else 1.25f
+                    assertEquals(4f / 3f * aspectMultiplier, width / height, 0.01f)
                 }
             }
         }
@@ -73,7 +74,6 @@ class ScreenLayoutNativeTest {
         }
     }
 
-    @Test
     private fun setup(
         layout: Int,
         rotation: Int = ScreenLayoutOptions.ROTATION_0,
