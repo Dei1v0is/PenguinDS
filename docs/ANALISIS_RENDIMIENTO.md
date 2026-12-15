@@ -361,3 +361,18 @@ Estas corridas validan que el state y replay sirven para reiniciar una escena de
 - Se comprobo en el TECNO LG6n una imagen de juego correcta cerca de 59,8 FPS y ~1,1 ms por presentacion en las pruebas iniciales; el build posterior registro aproximadamente 0,8-1,1 ms por presentacion. Se guardo un estado nuevo en la ranura 2 y su miniatura muestra la pantalla del juego; la captura puntual de miniatura mantiene el readback bajo demanda.
 - Tras desplegar el build actualizado, se comprobo la pausa/reanudacion del juego, el ciclo de background/foreground, fast-forward y el renderer Software. Software presento correctamente el menu de Mario Kart; se restauro OpenGL y tambien volvio a mostrar el juego tras salir y reabrirlo.
 - El resultado confirma funcionamiento visual y del guardado, no una mejora global de FPS: la presentacion sigue limitada a la frecuencia de pantalla y no se hizo una comparacion A/B determinista del consumo de CPU/GPU. Software conserva su ruta de buffers CPU y copia de subida.
+
+## 27. Aislamiento del contador FPS en Compose (2026-12-15)
+
+- El estado y el sondeo de 500 ms del contador FPS se movieron a `FpsCounterOverlay` en `EmulatorScreen.kt`. Las actualizaciones del contador ya no invalidan la composicion de toda la pantalla; el overlay sigue mostrando 0 FPS cuando se pausa.
+- Se compararon dos trazas Perfetto de unos 10 s en el TECNO LG6n: antes (10,017 s) y despues (10,032 s). Ambas registraron cero eventos perdidos y cero LMK. La escena de carrera no fue identica, por lo que estos datos muestran una señal localizada, no una comparacion A/B controlada.
+
+| Medicion | Antes | Despues |
+|---|---:|---:|
+| `Recomposer:recompose` (cantidad; total; media; maximo) | 10; 174,85 ms; 17,48 ms; 22,85 ms | 10; 88,77 ms; 8,88 ms; 12,90 ms |
+| `AndroidOwner:measureAndLayout` (cantidad; total; media; maximo) | 9; 57,33 ms; 6,37 ms; 8,89 ms | 6; 43,07 ms; 7,18 ms; 9,15 ms |
+| Frames de la capa de la app con `App Deadline Missed` (cantidad; media; maximo) | 9; 37,14 ms; 46,06 ms | 6; 31,27 ms; 34,21 ms |
+
+- En ambas trazas, los frames de la app marcados tarde coinciden en el tiempo con slices de recomposicion. En la traza posterior hubo 10 recomposiciones y 6 frames tardios; aun queda trabajo de UI asociado a esos intervalos.
+- `android_frames` no produjo filas para estas trazas. Los conteos de frames anteriores vienen de `actual_frame_timeline_slice`, filtrado por el proceso y la capa `TX - com.penguinds.app/com.snods.emu.MainActivity#0`; por tanto, no se presenta una tasa global de frames perdidos.
+- La duracion total de `Recomposer:recompose` bajo aproximadamente 49%, pero las carreras distintas impiden atribuirle de forma concluyente la reduccion de frames tardios o afirmar una mejora global de FPS. En el dispositivo se comprobo que el overlay se actualiza y que el juego sigue funcionando al pausar y reanudar.

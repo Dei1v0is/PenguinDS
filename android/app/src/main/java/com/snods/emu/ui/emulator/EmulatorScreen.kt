@@ -88,6 +88,35 @@ private enum class PauseOverlayState {
     RESET_CONFIRM,
 }
 
+@Composable
+private fun FpsCounterOverlay(
+    bridge: EmulatorBridge,
+    isActive: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    var emuFps by remember { mutableFloatStateOf(0f) }
+
+    // Mantiene el sondeo local para evitar recomponer toda la pantalla al actualizar FPS.
+    LaunchedEffect(bridge, isActive) {
+        if (isActive) {
+            while (true) {
+                emuFps = bridge.getEmuFps()
+                delay(500)
+            }
+        } else {
+            emuFps = 0f
+        }
+    }
+
+    Box(modifier = modifier) {
+        Text(
+            text = "${(emuFps * 10f).roundToInt() / 10f} FPS",
+            color = PenguinDSTheme.colors.accent,
+            style = MaterialTheme.typography.labelLarge.copy(fontFamily = FontFamily.Monospace),
+        )
+    }
+}
+
 /**
  * Pantalla de emulación (Fase 3):
  * - GameLayout con SurfaceView (GLSurfaceView) persistente en vertical/horizontal/plegables.
@@ -150,7 +179,6 @@ fun EmulatorScreen(
     var activeSaveBinding by remember(romUriString) {
         mutableStateOf<SaveCoordinator.ActiveSaveBinding?>(null)
     }
-    var emuFps by remember { mutableFloatStateOf(0f) }
     val gameLayout = remember {
         GameLayout(context).apply {
             setGameActive(true)
@@ -319,18 +347,6 @@ fun EmulatorScreen(
         gameLayout.setGameActive(started && pauseOverlay == PauseOverlayState.NONE)
     }
 
-    // Sondeo ligero del contador FPS
-    LaunchedEffect(started, config.showFpsCounter, pauseOverlay) {
-        if (started && config.showFpsCounter && pauseOverlay == PauseOverlayState.NONE) {
-            while (true) {
-                emuFps = bridge.getEmuFps()
-                delay(500)
-            }
-        } else {
-            emuFps = 0f
-        }
-    }
-
     // Volcado forzado al pausar y al pasar la app a segundo plano
     DisposableEffect(lifecycleOwner, started, activeSaveBinding) {
         val observer = LifecycleEventObserver { _, event ->
@@ -473,20 +489,16 @@ fun EmulatorScreen(
                 FpsCounterPosition.BOTTOM_LEFT -> Alignment.BottomStart
                 FpsCounterPosition.BOTTOM_RIGHT -> Alignment.BottomEnd
             }
-            Box(
+            FpsCounterOverlay(
+                bridge = bridge,
+                isActive = pauseOverlay == PauseOverlayState.NONE,
                 modifier = Modifier
                     .align(fpsAlign)
                     .safeDrawingPadding()
                     .padding(PenguinDSSpacing.sm)
                     .background(Color.Black.copy(alpha = 0.65f), PenguinDSChipShape)
                     .padding(horizontal = PenguinDSSpacing.sm, vertical = PenguinDSSpacing.xs),
-            ) {
-                Text(
-                    text = "${(emuFps * 10f).roundToInt() / 10f} FPS",
-                    color = PenguinDSTheme.colors.accent,
-                    style = MaterialTheme.typography.labelLarge.copy(fontFamily = FontFamily.Monospace),
-                )
-            }
+            )
         }
 
         SnackbarHost(
