@@ -1,7 +1,7 @@
 # Hoja de ruta
 
 ## Fase 0 - Base (hecha)
-- Estructura del repo, melonDS como submodulo, `penguinds_core` compila y ejecuta frames en PC.
+- Estructura del repo, motor melonDS incorporado en `core/engine/`, `penguinds_core` compila y ejecuta frames en PC.
 - App Android minima: abrir ROM, video, audio, botones, pantalla tactil, guardado `.sav`.
 
 ## Fase 1 - Que corra en tu movil

@@ -7,12 +7,15 @@ PenguinDS is distributed under the GNU GPL v3 (see `LICENSE`). This file lists t
 - Project: https://github.com/melonDS-emu/melonDS
 - License: GNU GPL-3.0-or-later (full text in `core/engine/LICENSE`)
 - Base upstream commit: `068ef39083b4983819ee4ee25c748ff4be59f049` (`1.1-86-g068ef390`, committed 2026-12-10; latest stable release at the time: 1.1)
-- Location: `core/engine/`. Source files were imported from the upstream `src/` tree at the base commit. Desktop frontends were not imported. [COMPLETAR: list any files kept from upstream `src/frontend/` and why, or write "none"]
+- Import commit: `c60ece7` (clean upstream base, imported 2026-12-15)
+- Local modifications commit: `ae1f006`
+- Location: `core/engine/`. Source files were imported from the upstream `src/` tree at the base commit.
+- Import scope: all of upstream `src/` except `src/frontend/`. No file from `src/frontend/` is included: Android defines `MELONDS_GL_HEADER=<GLES3/gl32.h>` and the PC build disables the OpenGL renderer, so the frontend loader is not needed. The local change to `src/frontend/glad/glad.h` therefore does not apply and was not imported.
 - Usage: emulation core, JIT, software renderer, audio/SPU, savestates and cartridge handling.
-- The original copyright and license notices are retained in every imported file, including the files that PenguinDS later modifies.
-- Locally modified files (each keeps the upstream copyright and carries a modification marker):
+- Copyright and license notices that exist upstream are retained unchanged, including in the files that PenguinDS later modifies. No notice was removed; some upstream files (build files, generated data, shaders and bundled libraries) never had a per-file header, as detailed in `docs/ORIGEN.md`.
+- Locally modified files (each keeps its upstream header where present and carries a dated `Modified by PenguinDS` marker: 2026-12-14 for `GPU3D_Soft.h`, 2026-12-15 for the GLES port and shaders):
   - `core/engine/GPU3D_Soft.h`: reciprocal-based linear interpolation fast path, with an integer-division fallback. Arithmetic equivalence is documented in `docs/ANALISIS_RENDIMIENTO.md`, section 18. A performance benefit has not yet been demonstrated by a comparable A/B run.
-  - `core/engine/frontend/glad/glad.h`: removed an unused renderer-related loader typedef. [COMPLETAR: confirm this file is still part of the engine; if it was not imported, delete this entry]
+  - `core/engine/GPU_OpenGL.{cpp,h}`, `core/engine/GPU2D_OpenGL.{cpp,h}`, `core/engine/GPU3D_OpenGL.cpp`, `core/engine/OpenGLSupport.{cpp,h}` and 20 shaders under `core/engine/OpenGL_shaders/`: Android GLES 3.2 port, shared-frame presentation and GLSL ES compatibility. The full file list is in `docs/ORIGEN.md`.
 - Complete provenance and history: `docs/ORIGEN.md`.
 - PenguinDS code that integrates the engine: `core/src/Emulator.cpp`, `core/src/Platform.cpp` and `core/include/penguinds/Emulator.h`.
 
@@ -22,7 +25,17 @@ The melonDS source tree bundles third-party libraries that keep their own licens
 
 | Library | Path in `core/engine/` | License |
 |---------|------------------------|---------|
-| [COMPLETAR: one row per bundled library found in the import] | | |
+| teakra | `teakra/` | MIT |
+| xxHash | `xxhash/` | BSD-2-Clause |
+| tiny-AES-c | `tiny-AES-c/` | Unlicense (public domain) |
+| FatFs | `fatfs/` | FatFs License (BSD-style, 1-clause) |
+| SHA-1 (Steve Reid) | `sha1/` | Public domain |
+| Dolphin Emulator CPU helpers | `dolphin/` | GPL-2.0-or-later |
+| Blip_Buffer | `blip-buf/` | LGPL-2.1-or-later |
+| libslirp | `net/libslirp/` | BSD-3-Clause; some files MIT (SPDX headers) |
+| libpcap headers | `net/pcap/` | BSD-style; see the license text in each header |
+
+`core/engine/net/` is imported but not compiled by the Android or PC builds; melonDS uses it only for optional LAN/netplay/WFC support. `core/engine/debug/` is also imported but not compiled because `ENABLE_GDBSTUB=OFF`. The GLSL shaders in `core/engine/OpenGL_shaders/` are part of melonDS and use the same GPL-3.0-or-later license.
 
 ## melonDS Android and melonDS Android Lib
 
@@ -32,15 +45,48 @@ The melonDS source tree bundles third-party libraries that keep their own licens
 - Usage: architectural reference only; no source copied or included.
 - If code from these projects is ever incorporated, move it to its own entry listing the files, the source commit and the license.
 
+## Other projects consulted (no code included)
+
+- WatermelonDS (https://github.com/SapphireRhodonite/WatermelonDS): GNU GPL-3.0. Renderer and stability research only; no source copied, binary used or code decompiled.
+- NooDS (https://github.com/Hydr8gon/NooDS): GNU GPL-3.0. Software renderer research only; no source copied or included.
+
 ## Android and native dependencies
 
-[COMPLETAR: verify against `android/app/build.gradle*` and the CMake files, and list each dependency with its exact version and license. Expected entries, to be confirmed:]
+Versions verified against `android/app/build.gradle.kts`, `android/build.gradle.kts`, `android/gradle/wrapper/gradle-wrapper.properties` and the CMake files.
 
-| Dependency | Use | License |
-|------------|-----|---------|
-| Oboe (Google) | Low-latency audio (`audio_oboe.cpp`) | Apache-2.0 |
-| AndroidX / Jetpack Compose, Material 3 | User interface | Apache-2.0 |
-| AndroidX DataStore | Settings storage | Apache-2.0 |
+| Dependency | Version | Use | License |
+|------------|---------|-----|---------|
+| AndroidX Core KTX | 1.13.1 | Android compatibility | Apache-2.0 |
+| AndroidX Core Splashscreen | 1.2.0 | Startup screen | Apache-2.0 |
+| AndroidX Activity | 1.9.3 (`activity-ktx`), 1.10.1 (`activity-compose`) | Activity/Compose integration | Apache-2.0 |
+| AndroidX AppCompat | 1.7.1 | Compatibility | Apache-2.0 |
+| Jetpack Compose BOM | 2025.08.00 | Compose UI, Material 3, icons and tooling preview | Apache-2.0 |
+| AndroidX Lifecycle | 2.9.2 (`viewmodel-compose`, `runtime-compose`) | Lifecycle-aware state | Apache-2.0 |
+| AndroidX Navigation Compose | 2.9.3 | In-app navigation | Apache-2.0 |
+| AndroidX DataStore Preferences | 1.1.7 | Settings storage | Apache-2.0 |
+| AndroidX DocumentFile | 1.1.0 | SAF document access | Apache-2.0 |
+| AndroidX Window | 1.5.1 | Window/layout support | Apache-2.0 |
+| Kotlin standard library | 2.2.10 | Kotlin runtime shipped in the APK | Apache-2.0 |
+| Oboe (Google) | 1.9.0 | Low-latency audio and microphone (`audio_oboe.cpp`) | Apache-2.0 |
+
+Transitive AndroidX, Jetpack and Kotlin Coroutines artifacts shipped by these dependencies use Apache-2.0 as well.
+
+The debug and test variants add these non-shipping dependencies:
+
+| Dependency | Version | Use | License |
+|------------|---------|-----|---------|
+| JUnit | 4.13.2 | Unit tests | EPL-1.0 |
+| Robolectric | 4.18.1 | Android unit tests | MIT |
+| Roborazzi | 1.81.0 | Screenshot tests | Apache-2.0 |
+| AndroidX Test Ext JUnit | 1.3.0 | Instrumentation tests | Apache-2.0 |
+| AndroidX Test Runner | 1.7.0 | Instrumentation tests | Apache-2.0 |
+| Compose UI Test JUnit4 | 2025.08.00 (BOM) | Compose tests | Apache-2.0 |
+
+Build tooling (Android Gradle Plugin 9.5.3, Kotlin 2.2.10, Gradle 9.6.0, SDK CMake 3.22.1 and the bundled Ninja) is used to produce the app but is not distributed inside the APK. AGP, Kotlin, Gradle and Ninja are Apache-2.0; CMake is BSD-3-Clause.
+
+## Access from the app
+
+The Android build bundles this document as an asset (`THIRD_PARTY_NOTICES.md`) and the GPLv3 text as `res/raw/gplv3_license.txt`. The About screen exposes both: "Source code and license" opens the license (or the repository URL once configured) and "Third-party notices" opens this document (or the repository copy once configured).
 
 ## Not distributed
 

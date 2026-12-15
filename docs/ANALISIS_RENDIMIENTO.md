@@ -15,7 +15,7 @@ Estado: corte inicial antes de las optimizaciones; las mediciones posteriores se
 
 - melonDS integrado: motor incorporado en `core/engine/`, commit base `068ef39083b4983819ee4ee25c748ff4be59f049`, tag describe `1.1-86-g068ef390`, remoto `github.com/melonDS-emu/melonDS`.
 - melonDS master consultado: commit `068ef39083b4983819ee4ee25c748ff4be59f049` en 2026-12-10. La base importada corresponde a ese commit.
-- melonDS-android master consultado: commit `909647ba95ce903797e0112fedae570732bfd9cc` en 2026-11-20. El proyecto no contiene su submodulo o una integracion externa equivalente; la referencia no se ha copiado sin medir.
+- melonDS-android master consultado: commit `909647ba95ce903797e0112fedae570732bfd9cc` en 2026-11-20. El proyecto no contiene ese arbol ni una integracion externa equivalente; la referencia no se ha copiado sin medir.
 - WatermelonDS consulta: licencia GPL-3.0 confirmada en la API publica; se consulto su README. Las ideas de rendimiento se consideran solo como candidatos documentados.
 - El repositorio raiz no tiene HEAD Git inicializado en este momento. Las rutas y el estado sucio deben preservarse; no se hizo reset ni checkout.
 
@@ -119,7 +119,7 @@ Estado: corte inicial antes de las optimizaciones; las mediciones posteriores se
 - melonDS-android: GPL-3.0 segun licencia publica.
 - WatermelonDS: GPL-3.0 segun licencia publica.
 - Compatibilidad entre repositorios confirmada compatible como GPL-3.0. No se copio codigo de binarios ni paquetes sin fuente.
-- Falta completar `THIRD_PARTY_NOTICES` con hashes/commits/archivos adaptados. No se realizo adaptacion de codigo externo en esta fase.
+- `THIRD_PARTY_NOTICES.md` documenta las licencias, los commits y los archivos adaptados. No se realizo adaptacion de codigo externo en esta fase.
 
 ## 11. Criterios pendientes antes de declarar rendimiento cumplido
 
@@ -219,7 +219,7 @@ Conclusion y limite:
 
 ## 17. Ajuste de prioridad del worker 3D de PenguinDS
 
-- `core/src/Platform.cpp`: se elevo la prioridad del worker de `nice -4` a `nice -8`. La busqueda de usos confirma que `Platform::Thread_Create` solo lo utiliza `SoftRenderer3D` en este submodulo. Si Android rechaza el ajuste, PenguinDS registra una advertencia en logcat.
+- `core/src/Platform.cpp`: se elevo la prioridad del worker de `nice -4` a `nice -8`. La busqueda de usos confirma que `Platform::Thread_Create` solo lo utiliza `SoftRenderer3D` en este motor. Si Android rechaza el ajuste, PenguinDS registra una advertencia en logcat.
 - El build debug se compilo y se instalo en el TECNO LG6n; `ps -T` confirmo `penguinds-3d` a nice -8 y el hilo principal a nice -10.
 - Captura posterior de ~182 s: 72 ventanas nativas, FPS medio 59.82, mediana 59.8 y minimo 59.5. P95 medio/maximo por ventana: 13.84/17.95 ms; P99 medio/maximo: 15.86/39.11 ms; presentacion media: 1.34 ms.
 - PSS: 283.6-290.5 MB. Sin errores de audio ni crashes en los logs.
