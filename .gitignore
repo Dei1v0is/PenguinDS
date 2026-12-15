@@ -1,0 +1,30 @@
+# Build
+build/
+cmake-build-*/
+.cxx/
+.gradle/
+*.iml
+local.properties
+/android/build/
+/android/app/build/
+*.apk
+*.aab
+
+# IDE
+.idea/
+.vscode/
+.vs/
+
+# Basura de Windows
+Thumbs.db
+Desktop.ini
+
+# ROMs, BIOS y saves: NUNCA subir al repositorio
+*.nds
+*.dsi
+*.gba
+*.sav
+*.sav.bak
+bios*.bin
+firmware*.bin
+roms/
