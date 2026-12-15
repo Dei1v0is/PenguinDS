@@ -13,8 +13,8 @@ Estado: corte inicial antes de las optimizaciones; las mediciones posteriores se
 
 ## 2. Versiones de codigo
 
-- melonDS integrado: submodulo `third_party/melonDS`, commit `068ef39083b4983819ee4ee25c748ff4be59f049`, tag describe `1.1-86-g068ef390`, remoto `github.com/melonDS-emu/melonDS`.
-- melonDS master consultado: commit `068ef39083b4983819ee4ee25c748ff4be59f049` en 2026-12-10. El submodulo esta sincronizado con ese commit.
+- melonDS integrado: motor incorporado en `core/engine/`, commit base `068ef39083b4983819ee4ee25c748ff4be59f049`, tag describe `1.1-86-g068ef390`, remoto `github.com/melonDS-emu/melonDS`.
+- melonDS master consultado: commit `068ef39083b4983819ee4ee25c748ff4be59f049` en 2026-12-10. La base importada corresponde a ese commit.
 - melonDS-android master consultado: commit `909647ba95ce903797e0112fedae570732bfd9cc` en 2026-11-20. El proyecto no contiene su submodulo o una integracion externa equivalente; la referencia no se ha copiado sin medir.
 - WatermelonDS consulta: licencia GPL-3.0 confirmada en la API publica; se consulto su README. Las ideas de rendimiento se consideran solo como candidatos documentados.
 - El repositorio raiz no tiene HEAD Git inicializado en este momento. Las rutas y el estado sucio deben preservarse; no se hizo reset ni checkout.
@@ -81,7 +81,7 @@ Estado: corte inicial antes de las optimizaciones; las mediciones posteriores se
 
 | Fuente | Mejoras relevantes | Estado en PenguinDS | Decision |
 |---|---|---|---|
-| melonDS master | JIT ARM64, fastmem, SoftRenderer threaded, LTO y O3 | Submodulo al mismo commit; JIT/LTO/threaded ya activados | No reemplazar pieza equivalente |
+| melonDS master | JIT ARM64, fastmem, SoftRenderer threaded, LTO y O3 | Motor al mismo commit base; JIT/LTO/threaded ya activados | No reemplazar pieza equivalente |
 | melonDS-android master | Port Android, JIT ARM64, Oboe y render por hilos; compute GLES en dispositivos compatibles | Port propio con Oboe, SoftRenderer y GLES; el compute no existe | No adoptar compute: medicion GPU no disponible |
 | WatermelonDS | Frameskip Off/Manual/Auto, DRS, audio pitch/latencia, memoria y escaneo, guardados | No hay frameskip automatico ni DRS | Mantener desactivado hasta medir; considerar solo con hardware |
 | FastPath/alta resolucion | Alternativa para GPU con bottleneck | Solo GLES | No adoptar, fuera del cuello de botella confirmado |
@@ -115,7 +115,7 @@ Estado: corte inicial antes de las optimizaciones; las mediciones posteriores se
 ## 10. Licencias
 
 - PenguinDS: GPL-3.0 segun `LICENSE` y `NOTICE.md`.
-- melonDS: GPL-3.0 segun `third_party/melonDS/LICENSE`.
+- melonDS: GPL-3.0 segun `core/engine/LICENSE`.
 - melonDS-android: GPL-3.0 segun licencia publica.
 - WatermelonDS: GPL-3.0 segun licencia publica.
 - Compatibilidad entre repositorios confirmada compatible como GPL-3.0. No se copio codigo de binarios ni paquetes sin fuente.
@@ -228,7 +228,7 @@ La captura posterior no reprodujo el mismo circuito/estado que la anterior y con
 
 ## 18. Interpolacion lineal en el rasterizador SoftRenderer3D
 
-- `third_party/melonDS/src/GPU3D_Soft.h`: `Interpolator::Setup` precalcula un reciproco para la distancia en X. La interpolacion lineal usa el producto alto de 128 bits y corrige el cociente para conservar exactamente el resultado de la division entera; en compiladores sin `__int128` se mantiene la division original. La ruta de interpolacion Z no cambia.
+- `core/engine/GPU3D_Soft.h`: `Interpolator::Setup` precalcula un reciproco para la distancia en X. La interpolacion lineal usa el producto alto de 128 bits y corrige el cociente para conservar exactamente el resultado de la division entera; en compiladores sin `__int128` se mantiene la division original. La ruta de interpolacion Z no cambia.
 - La aritmetica se verifico contra division entera para divisores de 1 a 65,536, con casos frontera y numeradores aleatorios hasta `INT64_MAX`.
 - El build debug Android se compilo y desplego al TECNO LG6n. En una corrida de 180 segundos de Mario Kart DS se registraron 180 ventanas de rendimiento: FPS medio 59.18, minimo 43.6; 11 ventanas bajo 55 FPS y 7 bajo 52 FPS. P95 por ventana: media 15.10 ms, maximo 26.01 ms; P99: media 16.19 ms, maximo 29.83 ms. Presentacion: media 1.25 ms.
 - No se encontraron mensajes de underrun de audio, crash ni ANR durante esa ventana; esto no verifica subjetivamente la calidad del sonido.
@@ -239,9 +239,9 @@ La corrida confirma que la caida bajo carga aun puede alcanzar 43.6 FPS; no demu
 
 ### Base y estado guardado
 
-- El submodulo local `third_party/melonDS` y `origin/master` apuntan ambos a `068ef39083b4983819ee4ee25c748ff4be59f049` (2026-12-10). El tag estable `1.1` apunta a `b86390e4428bf38ce4c1ce0e9ca446d6d25955e8`; la base ya esta en `1.1-86`, no hay commits upstream nuevos que integrar.
-- `melonDS-android` y su `melonDS-android-lib` se mantienen como referencias Android; no son la base del submodulo de PenguinDS. Ninguno de sus cambios se incorpora sin medicion equivalente.
-- El unico delta local bajo `third_party/melonDS` sigue siendo `src/GPU3D_Soft.h` (reciproco de interpolacion lineal). No se amplia en esta fase: la captura de juego no tiene estado/replay determinista ni A/B del mismo binario y escena para atribuir ganancia.
+- La base importada en `core/engine/` y `origin/master` de melonDS apuntan ambos a `068ef39083b4983819ee4ee25c748ff4be59f049` (2026-12-10). El tag estable `1.1` apunta a `b86390e4428bf38ce4c1ce0e9ca446d6d25955e8`; la base ya esta en `1.1-86`, no hay commits upstream nuevos que integrar.
+- `melonDS-android` y su `melonDS-android-lib` se mantienen como referencias Android; no son la base del motor de PenguinDS. Ninguno de sus cambios se incorpora sin medicion equivalente.
+- El delta local sobre la base upstream incluye `GPU3D_Soft.h` (reciproco de interpolacion lineal) y el port GLES 3.2 con presentacion por textura compartida descrito en la seccion 26. El resto del motor se mantiene sin cambios.
 - El formato de estado actual ya lleva cabecera upstream `MELN` y version interna 14.0 (`SAVESTATE_MAJOR=14`, `SAVESTATE_MINOR=0`). El lector requiere el mismo major y rechaza minors futuros; los campos pueden migrar condicionalmente con `IsAtLeastVersion`. No se cambio el core ni el formato `.state` o `.sav`; por ello esta ejecucion no introduce una nueva incompatibilidad. No se verifico un archivo antiguo real de otra version, y un estado con major distinto no tiene migracion confirmada. Ante carga invalida, el puente retorna fallo y la operacion no borra el archivo; no se debe eliminar ni sobrescribirlo para “migrar”.
 
 ### Equipo y configuracion comprobados
@@ -350,7 +350,7 @@ Estas corridas validan que el state y replay sirven para reiniciar una escena de
 | Antes | 15.652 | 10.676 (71,96%) | 4,02% (502 muestras) | 11,69% | 11,19% |
 | Despues | 15.937 | 11.559 (76,26%) | 2,38% (274 muestras) | 9,17% | 9,08% |
 
-- `third_party/melonDS/src/GPU_OpenGL.cpp` ahora valida al cambiar la escala la completitud de las cuatro combinaciones de textura/capa y conserva `GL_COLOR_ATTACHMENT0` como read buffer. Se quitaron `glCheckFramebufferStatus` y `glReadBuffer` redundantes de la ruta por frame; el readback y la conversion de color no cambiaron.
+- `core/engine/GPU_OpenGL.cpp` ahora valida al cambiar la escala la completitud de las cuatro combinaciones de textura/capa y conserva `GL_COLOR_ATTACHMENT0` como read buffer. Se quitaron `glCheckFramebufferStatus` y `glReadBuffer` redundantes de la ruta por frame; el readback y la conversion de color no cambiaron.
 - La pantalla del juego volvio a presentar colores y texturas correctos y el build debug se instalo. El FPS siguio cerca de 59,8-59,9 tanto antes como despues, limitado por el ritmo de pantalla; por la diferencia de punto/estado de la carrera no se atribuye una mejora global de FPS a este cambio. El perfil indica una reduccion del coste relativo de `GetFramebuffers`, no una comparacion A/B determinista.
 ## 26. Presentacion GLES con textura compartida (2026-12-15)
 

@@ -3,8 +3,8 @@
 ## melonDS
 
 - Repositorio: https://github.com/melonDS-emu/melonDS
-- Licencia upstream: GPL-3.0-or-later (`third_party/melonDS/LICENSE`).
-- Submodulo: `third_party/melonDS` (URL fijada en `.gitmodules`).
+- Licencia upstream: GPL-3.0-or-later (`core/engine/LICENSE`).
+- Motor: `core/engine/` (codigo incorporado; sin submodulo).
 - Commit upstream de base: `068ef39083b4983819ee4ee25c748ff4be59f049`.
 - Commit integrado del submodulo: `065aad70` (derivado del snapshot local `618b376d` sobre la base upstream).
 - Fecha del commit: 2026-12-10.
@@ -13,9 +13,9 @@
 
 ## Cambios locales sobre upstream
 
-`third_party/melonDS/src/GPU3D_Soft.h` conserva el aviso de copyright/licencia melonDS y contiene una modificacion local identificada en el encabezado del archivo. La modificacion precalcula un reciproco para la interpolacion lineal y conserva una ruta de division entera de respaldo. Su equivalencia aritmetica se documenta en `docs/ANALISIS_RENDIMIENTO.md`, seccion 18; su ganancia no quedo demostrada por una comparacion A/B reproducible, por lo que no se considera optimizacion validada.
+`core/engine/GPU3D_Soft.h` conserva el aviso de copyright/licencia melonDS y contiene una modificacion local identificada en el encabezado del archivo. La modificacion precalcula un reciproco para la interpolacion lineal y conserva una ruta de division entera de respaldo. Su equivalencia aritmetica se documenta en `docs/ANALISIS_RENDIMIENTO.md`, seccion 18; su ganancia no quedo demostrada por una comparacion A/B reproducible, por lo que no se considera optimizacion validada.
 
-`third_party/melonDS/src/frontend/glad/glad.h` tambien tiene una modificacion local: se retiro una typedef no utilizada del loader generado, correspondiente a una ruta de renderer que no se integra en Android.
+`core/engine/frontend/glad/glad.h` no se importo: Android usa `MELONDS_GL_HEADER=<GLES3/gl32.h>` y el build de PC no compila OpenGL, por lo que la modificacion local de ese archivo no aplica.
 
 El estado inicial del repositorio raiz se preservo en `bcd2b2e`; `cb811ce` registra el snapshot local del submodulo y los cambios originales conservados sobre melonDS. Los cambios de PenguinDS deben mantenerse como parches pequenos y revisables frente a la base upstream, nunca sobrescribiendo el historial upstream.
 

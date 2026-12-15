@@ -29,11 +29,6 @@ android {
                 arguments += listOf(
                     "-DCMAKE_BUILD_TYPE=Release",
                     "-DPENGUINDS_ENABLE_JIT=ON",
-                    "-DENABLE_JIT=ON",
-                    "-DENABLE_LTO_RELEASE=ON",
-                    "-DENABLE_GDBSTUB=OFF",
-                    "-DBUILD_QT_SDL=OFF",
-                    "-DENABLE_OGLRENDERER=OFF",
                     "-DANDROID_STL=c++_shared",   // requerido por Oboe
                     "-DANDROID_ARM_NEON=TRUE"
                 )
