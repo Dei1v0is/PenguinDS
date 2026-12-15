@@ -1,5 +1,5 @@
 // PenguinDS - capa propia sobre el nucleo de melonDS (GPLv3).
-// Modificado por PenguinDS (2026-12-12): configuracion de marca, firmware, audio/video/mic y FPS.
+// Modificado por PenguinDS (2026-12-15): retiro de la seleccion de renderer OpenGL.
 // Esta clase NO conoce Android: recibe bytes de ROM y entrega frames/audio.
 #pragma once
 
@@ -58,8 +58,6 @@ struct Config {
 // Se llama desde el hilo de emulacion despues de cada frame.
 // top/bottom: 256x192 pixeles, formato 0xAARRGGBB (little endian). Validos solo durante la llamada.
 using FrameCallback = std::function<void(const uint32_t* top, const uint32_t* bottom)>;
-using SharedFrameCallback = std::function<bool(
-    uint32_t texture, int width, int height, uintptr_t producerFence)>;
 using MicReadCallback = std::function<int(int16_t* out, int maxSamples)>;
 using MicActiveCallback = std::function<void(bool active)>;
 using GraphicsContextMakeCurrent = std::function<bool()>;
@@ -97,8 +95,6 @@ public:
     void ApplyConfig(const Config& cfg);
     void SetMicSource(MicSource source);
     void SetFrameCallback(FrameCallback cb);
-    void SetSharedFrameCallback(SharedFrameCallback cb);
-    void SetPresentationFence(uint32_t texture, uintptr_t fence);
     void SetGraphicsContextCallbacks(
         GraphicsContextMakeCurrent makeCurrent,
         GraphicsContextRelease release
@@ -168,7 +164,6 @@ private:
     bool wasTouching_ = false;
 
     FrameCallback frameCb_;
-    SharedFrameCallback sharedFrameCb_;
     std::mutex cbMutex_;
     GraphicsContextMakeCurrent graphicsContextMakeCurrent_;
     GraphicsContextRelease graphicsContextRelease_;
