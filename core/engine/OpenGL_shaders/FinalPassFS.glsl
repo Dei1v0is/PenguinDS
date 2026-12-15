@@ -1,3 +1,4 @@
+// Modified by PenguinDS (2026-12-15): GLSL ES 3.20 compatibility for the Android renderer.
 #version 140
 
 uniform sampler2D MainInputTexA;
@@ -28,12 +29,12 @@ ivec3 MasterBrightness(ivec3 color, int brightmode, int evy)
     if (brightmode == 1)
     {
         // up
-        color += (((0x3F - color) * evy) >> 4);
+        color += (((ivec3(0x3F) - color) * ivec3(evy)) >> ivec3(4));
     }
     else if (brightmode == 2)
     {
         // down
-        color -= (((color * evy) + 0xF) >> 4);
+        color -= (((color * ivec3(evy)) + ivec3(0xF)) >> ivec3(4));
     }
 
     return color;
@@ -41,8 +42,8 @@ ivec3 MasterBrightness(ivec3 color, int brightmode, int evy)
 
 void main()
 {
-    ivec4 col_main = ivec4(texture(MainInputTexA, fTexcoord.xy, 0) * 255.0) >> 2;
-    ivec4 col_sub = ivec4(texture(MainInputTexB, fTexcoord.xy, 0) * 255.0) >> 2;
+    ivec4 col_main = ivec4(texture(MainInputTexA, fTexcoord.xy, 0.0) * 255.0) >> ivec4(2);
+    ivec4 col_sub = ivec4(texture(MainInputTexB, fTexcoord.xy, 0.0) * 255.0) >> ivec4(2);
 
     ivec3 output_main, output_sub;
 
@@ -78,10 +79,10 @@ void main()
     if (uDispModeB != 0)
         output_sub = MasterBrightness(output_sub, uBrightModeB, uBrightFactorB);
 
-    output_main = (output_main << 2) | (output_main >> 6);
-    output_sub = (output_sub << 2) | (output_sub >> 6);
+    output_main = (output_main << ivec3(2)) | (output_main >> ivec3(6));
+    output_sub = (output_sub << ivec3(2)) | (output_sub >> ivec3(6));
 
-    int line = int(fTexcoord.y * 192);
+    int line = int(fTexcoord.y * 192.0);
     bool swapbit = uScreenSwap[line>>2][line&0x3];
 
     if (!swapbit)

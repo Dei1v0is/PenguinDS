@@ -15,6 +15,7 @@
     You should have received a copy of the GNU General Public License along
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
+// Modified by PenguinDS (2026-12-15): Android GLES 3.2 port and shared-frame presentation path.
 
 #pragma once
 
@@ -207,6 +208,7 @@ private:
     bool SpriteDirty {};
 
     u16 TempPalBuffer[256 * (1 + (4*16))] {};
+    u8 TempPalRGBA[256 * (1 + (4*16)) * 4] {};
 
     bool IsScreenOn();
 

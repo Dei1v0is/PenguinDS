@@ -15,8 +15,10 @@
     You should have received a copy of the GNU General Public License along
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
+// Modified by PenguinDS (2026-12-15): Android GLES 3.2 port and shared-frame presentation path.
 
 #include <string.h>
+#include <vector>
 #include "NDS.h"
 #include "GPU_OpenGL.h"
 
@@ -38,6 +40,8 @@ GLRenderer::GLRenderer(melonDS::NDS& nds, bool compute)
 {
     AuxInputBuffer[0] = new u16[256 * 256];
     AuxInputBuffer[1] = new u16[256 * 192];
+    AuxInputRGBA[0] = new u8[256 * 256 * 4];
+    AuxInputRGBA[1] = new u8[256 * 192 * 4];
 
     Rend2D_A = std::make_unique<GLRenderer2D>(GPU.GPU2D_A, *this);
     Rend2D_B = std::make_unique<GLRenderer2D>(GPU.GPU2D_B, *this);
@@ -63,6 +67,7 @@ bool GLRenderer::Init()
     assert(glEnable != nullptr);
 
     GLint uniloc;
+    glGenFramebuffers(1, &FrameReadbackFB);
 
     // compile shaders
 
@@ -146,7 +151,7 @@ bool GLRenderer::Init()
     glGenTextures(1, &AuxInputTex);
     glBindTexture(GL_TEXTURE_2D_ARRAY, AuxInputTex);
     glTexParams(GL_TEXTURE_2D_ARRAY, GL_REPEAT);
-    glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGB5_A1, 256, 256, 2, 0, GL_RGBA, GL_UNSIGNED_SHORT_1_5_5_5_REV, nullptr);
+    glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, 256, 256, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
 
     glGenTextures(1, &CaptureVRAMTex);
     glBindTexture(GL_TEXTURE_2D_ARRAY, CaptureVRAMTex);
@@ -173,12 +178,12 @@ bool GLRenderer::Init()
     glGenTextures(1, &CaptureSyncTex);
     glBindTexture(GL_TEXTURE_2D, CaptureSyncTex);
     glTexParams(GL_TEXTURE_2D, GL_CLAMP_TO_EDGE);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB5_A1, 256, 256, 0, GL_RGBA, GL_UNSIGNED_SHORT_1_5_5_5_REV, nullptr);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 256, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
 
     glGenFramebuffers(1, &CaptureSyncFB);
     glBindFramebuffer(GL_FRAMEBUFFER, CaptureSyncFB);
     glFramebufferTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, CaptureSyncTex, 0);
-    glDrawBuffer(GL_COLOR_ATTACHMENT0);
+    OpenGL::SetDrawBuffer(GL_COLOR_ATTACHMENT0);
     glReadBuffer(GL_COLOR_ATTACHMENT0);
 
     // UBOs
@@ -244,6 +249,23 @@ bool GLRenderer::Init()
 
 GLRenderer::~GLRenderer()
 {
+    for (GLsync& fence : PresentationFences)
+    {
+        if (fence)
+        {
+            glDeleteSync(fence);
+            fence = nullptr;
+        }
+    }
+    for (GLsync& fence : ProducerFences)
+    {
+        if (fence)
+        {
+            glDeleteSync(fence);
+            fence = nullptr;
+        }
+    }
+
     glDeleteProgram(FPShader);
     glDeleteProgram(CaptureShader);
     glDeleteProgram(CapDownShader);
@@ -258,12 +280,15 @@ GLRenderer::~GLRenderer()
     glDeleteVertexArrays(1, &CaptureVtxArray);
 
     glDeleteFramebuffers(2, FPOutputFB);
+    glDeleteFramebuffers(1, &FrameReadbackFB);
     glDeleteTextures(1, &AuxInputTex);
     glDeleteTextures(1, &CaptureVRAMTex);
     glDeleteTextures(2, FPOutputTex);
 
     delete[] AuxInputBuffer[0];
     delete[] AuxInputBuffer[1];
+    delete[] AuxInputRGBA[0];
+    delete[] AuxInputRGBA[1];
 
     glDeleteTextures(1, &CaptureOutput256Tex);
     glDeleteFramebuffers(4, CaptureOutput256FB);
@@ -350,6 +375,7 @@ void GLRenderer::SetScaleFactor(int scale)
     ScaleFactor = scale;
     ScreenW = 256 * scale;
     ScreenH = 192 * scale;
+    FrameReadbackPixels.resize(static_cast<size_t>(ScreenW) * ScreenH * 4);
 
     const GLenum fbassign2[] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
 
@@ -360,7 +386,7 @@ void GLRenderer::SetScaleFactor(int scale)
     {
         glBindFramebuffer(GL_FRAMEBUFFER, CaptureOutput256FB[i]);
         glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, CaptureOutput256Tex, 0, i);
-        glDrawBuffer(GL_COLOR_ATTACHMENT0);
+        OpenGL::SetDrawBuffer(GL_COLOR_ATTACHMENT0);
     }
 
     glBindTexture(GL_TEXTURE_2D_ARRAY, CaptureOutput128Tex);
@@ -370,7 +396,7 @@ void GLRenderer::SetScaleFactor(int scale)
     {
         glBindFramebuffer(GL_FRAMEBUFFER, CaptureOutput128FB[i]);
         glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, CaptureOutput128Tex, 0, i);
-        glDrawBuffer(GL_COLOR_ATTACHMENT0);
+        OpenGL::SetDrawBuffer(GL_COLOR_ATTACHMENT0);
     }
 
     glBindTexture(GL_TEXTURE_2D_ARRAY, CaptureVRAMTex);
@@ -379,10 +405,11 @@ void GLRenderer::SetScaleFactor(int scale)
     glBindFramebuffer(GL_FRAMEBUFFER, CaptureVRAMFB);
     glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, CaptureVRAMTex, 0, 0);
     glReadBuffer(GL_COLOR_ATTACHMENT0);
-    glDrawBuffer(GL_COLOR_ATTACHMENT0);
+    OpenGL::SetDrawBuffer(GL_COLOR_ATTACHMENT0);
 
     for (int i = 0; i < 2; i++)
     {
+        WaitForPresentationFence(i);
         glBindTexture(GL_TEXTURE_2D_ARRAY, FPOutputTex[i]);
         glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA, ScreenW, ScreenH, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
 
@@ -390,6 +417,22 @@ void GLRenderer::SetScaleFactor(int scale)
         glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, FPOutputTex[i], 0, 0);
         glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, FPOutputTex[i], 0, 1);
         glDrawBuffers(2, fbassign2);
+    }
+
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, FrameReadbackFB);
+    glReadBuffer(GL_COLOR_ATTACHMENT0);
+    FrameReadbackComplete = true;
+    for (int i = 0; i < 2; ++i)
+    {
+        for (int layer = 0; layer < 2; ++layer)
+        {
+            glFramebufferTextureLayer(
+                GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, FPOutputTex[i], 0, layer);
+            if (glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+                FrameReadbackComplete = false;
+        }
     }
 
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -520,9 +563,30 @@ void GLRenderer::DrawSprites(u32 line)
 }
 
 
+void GLRenderer::WaitForPresentationFence(int buffer)
+{
+    GLsync fence = nullptr;
+    {
+        std::unique_lock<std::mutex> lock(PresentationMutex);
+        PresentationCV.wait(lock, [this, buffer] {
+            return !PresentationPending[buffer] || PresentationFences[buffer] != nullptr;
+        });
+        fence = PresentationFences[buffer];
+        PresentationFences[buffer] = nullptr;
+        PresentationPending[buffer] = false;
+    }
+
+    if (fence)
+    {
+        glWaitSync(fence, 0, GL_TIMEOUT_IGNORED);
+        glDeleteSync(fence);
+    }
+}
+
 void GLRenderer::RenderScreen(int ystart, int yend)
 {
     int backbuf = BackBuffer;
+    WaitForPresentationFence(backbuf);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, FPOutputFB[backbuf]);
 
@@ -570,13 +634,15 @@ void GLRenderer::RenderScreen(int ystart, int yend)
             glBindTexture(GL_TEXTURE_2D_ARRAY, AuxInputTex);
             if ((AuxUsageMask & (1<<0)) && (vramcap == -1))
             {
+                OpenGL::ConvertDS5551ToRGBA8(AuxInputBuffer[0], 256 * 256, AuxInputRGBA[0]);
                 glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, 0, 256, 256, 1, GL_RGBA,
-                                GL_UNSIGNED_SHORT_1_5_5_5_REV, AuxInputBuffer[0]);
+                                GL_UNSIGNED_BYTE, AuxInputRGBA[0]);
             }
             if (AuxUsageMask & (1<<1))
             {
+                OpenGL::ConvertDS5551ToRGBA8(AuxInputBuffer[1], 256 * 192, AuxInputRGBA[1]);
                 glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, 1, 256, 192, 1, GL_RGBA,
-                                GL_UNSIGNED_SHORT_1_5_5_5_REV, AuxInputBuffer[1]);
+                                GL_UNSIGNED_BYTE, AuxInputRGBA[1]);
             }
         }
 
@@ -879,8 +945,10 @@ void GLRenderer::SyncVRAMCapture(u32 bank, u32 start, u32 len, bool complete)
 
         glBindFramebuffer(GL_READ_FRAMEBUFFER, CaptureSyncFB);
 
-        glReadPixels(0, 0, 128, 128,
-                     GL_RGBA, GL_UNSIGNED_SHORT_1_5_5_5_REV, &vram[start * 64 * 512]);
+        std::vector<u8> rgba(128 * 128 * 4);
+        glReadPixels(0, 0, 128, 128, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+        OpenGL::ConvertRGBA8ToDS5551(
+            rgba.data(), 128 * 128, reinterpret_cast<u16*>(&vram[start * 64 * 512]));
 
         for (u32 j = start * 64; j < (start+1) * 64; j++)
             GPU.VRAMDirty[bank][j] = true;
@@ -898,8 +966,11 @@ void GLRenderer::SyncVRAMCapture(u32 bank, u32 start, u32 len, bool complete)
             if (end > 4)
                 end = 4;
 
-            glReadPixels(0, pos * 64, 256, (end - pos) * 64,
-                         GL_RGBA, GL_UNSIGNED_SHORT_1_5_5_5_REV, &vram[pos * 64 * 512]);
+            const u32 rows = (end - pos) * 64;
+            std::vector<u8> rgba(256 * rows * 4);
+            glReadPixels(0, pos * 64, 256, rows, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+            OpenGL::ConvertRGBA8ToDS5551(
+                rgba.data(), 256 * rows, reinterpret_cast<u16*>(&vram[pos * 64 * 512]));
 
             for (u32 j = pos * 64; j < end * 64; j++)
                 GPU.VRAMDirty[bank][j] = true;
@@ -912,13 +983,123 @@ void GLRenderer::SyncVRAMCapture(u32 bank, u32 start, u32 len, bool complete)
 }
 
 
+void GLRenderer::DiscardSharedFrame(GLuint texture, GLsync producerFence)
+{
+    for (int i = 0; i < 2; ++i)
+    {
+        if (FPOutputTex[i] == texture)
+        {
+            {
+                std::lock_guard<std::mutex> lock(PresentationMutex);
+                PresentationPending[i] = false;
+                if (ProducerFences[i] == producerFence)
+                    ProducerFences[i] = nullptr;
+            }
+            PresentationCV.notify_all();
+            break;
+        }
+    }
+
+    if (producerFence)
+        glDeleteSync(producerFence);
+}
+
+void GLRenderer::SetPresentationFence(GLuint texture, GLsync fence)
+{
+    for (int i = 0; i < 2; ++i)
+    {
+        if (FPOutputTex[i] == texture)
+        {
+            GLsync producerFence = nullptr;
+            {
+                std::lock_guard<std::mutex> lock(PresentationMutex);
+                PresentationFences[i] = fence;
+                producerFence = ProducerFences[i];
+                ProducerFences[i] = nullptr;
+                if (!fence)
+                    PresentationPending[i] = false;
+            }
+            if (producerFence)
+                glDeleteSync(producerFence);
+            PresentationCV.notify_all();
+            return;
+        }
+    }
+
+    if (fence)
+        glDeleteSync(fence);
+}
+
+void GLRenderer::CancelPresentationFrames()
+{
+    {
+        std::lock_guard<std::mutex> lock(PresentationMutex);
+        for (bool& pending : PresentationPending)
+            pending = false;
+    }
+    PresentationCV.notify_all();
+}
+
+bool GLRenderer::GetSharedFrame(GLuint* texture, int* width, int* height, GLsync* producerFence)
+{
+    if (!texture || !width || !height || !producerFence)
+        return false;
+
+    const int frontbuf = BackBuffer ^ 1;
+    if (!FPOutputTex[frontbuf])
+        return false;
+
+    GLsync fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (!fence)
+        return false;
+
+    {
+        std::lock_guard<std::mutex> lock(PresentationMutex);
+        PresentationPending[frontbuf] = true;
+        ProducerFences[frontbuf] = fence;
+    }
+    glFlush();
+    *texture = FPOutputTex[frontbuf];
+    *width = ScreenW;
+    *height = ScreenH;
+    *producerFence = fence;
+    return true;
+}
+
 bool GLRenderer::GetFramebuffers(void** top, void** bottom)
 {
-    // since we use an array texture, we only need one of the pointer fields
+    if (!FrameReadbackComplete)
+        return false;
+
     int frontbuf = BackBuffer ^ 1;
-    *top = &FPOutputTex[frontbuf];
-    *bottom = nullptr;
-    return false;
+    WaitForPresentationFence(frontbuf);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, FrameReadbackFB);
+
+    for (int layer = 0; layer < 2; ++layer)
+    {
+        glFramebufferTextureLayer(
+            GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, FPOutputTex[frontbuf], 0, layer);
+
+        glReadPixels(0, 0, ScreenW, ScreenH, GL_RGBA, GL_UNSIGNED_BYTE, FrameReadbackPixels.data());
+        for (int y = 0; y < 192; ++y)
+        {
+            const int sourceY = y * ScaleFactor + ScaleFactor / 2;
+            for (int x = 0; x < 256; ++x)
+            {
+                const int sourceX = x * ScaleFactor + ScaleFactor / 2;
+                const u8* pixel = &FrameReadbackPixels[
+                    (static_cast<size_t>(sourceY) * ScreenW + sourceX) * 4];
+                FrameReadback[layer][y * 256 + x] =
+                    0xFF000000 | (static_cast<u32>(pixel[0]) << 16) |
+                    (static_cast<u32>(pixel[1]) << 8) | pixel[2];
+            }
+        }
+    }
+
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    *top = FrameReadback[0];
+    *bottom = FrameReadback[1];
+    return true;
 }
 
 

@@ -15,12 +15,14 @@
     You should have received a copy of the GNU General Public License along
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
+// Modified by PenguinDS (2026-12-15): Android GLES 3.2 port and shared-frame presentation path.
 
 #ifndef OPENGLSUPPORT_H
 #define OPENGLSUPPORT_H
 
 #include <stdio.h>
 #include <string.h>
+#include <cstddef>
 
 #include "Platform.h"
 #include "PlatformOGL.h"
@@ -45,6 +47,11 @@ bool CompileVertexFragmentProgram(GLuint& result,
     const std::initializer_list<AttributeTarget>& fragmentOutAttrs);
 
 bool CompileComputeProgram(GLuint& result, const std::string& source, const std::string& name);
+void SetDrawBuffer(GLenum buffer);
+void SetDepthRange(double nearValue, double farValue);
+void SetClearDepth(double depth);
+void ConvertDS5551ToRGBA8(const u16* source, size_t count, u8* destination) noexcept;
+void ConvertRGBA8ToDS5551(const u8* source, size_t count, u16* destination) noexcept;
 
 }
 

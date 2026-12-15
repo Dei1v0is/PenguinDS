@@ -1,3 +1,4 @@
+// Modified by PenguinDS (2026-12-15): GLSL ES 3.20 compatibility for the Android renderer.
 #version 140
 
 uniform usampler2DArray CurTexture;
@@ -40,7 +41,7 @@ vec4 FinalColor()
         if ((uDispCnt & (1<<1)) == 0)
         {
             // toon
-            vec3 tooncolor = uToonColors[int(vcol.r * 31)].rgb;
+            vec3 tooncolor = uToonColors[int(vcol.r * 31.0)].rgb;
             vcol.rgb = tooncolor;
         }
         else
@@ -83,7 +84,7 @@ vec4 FinalColor()
     {
         if ((uDispCnt & (1<<1)) != 0)
         {
-            vec3 tooncolor = uToonColors[int(vcol.r * 31)].rgb;
+            vec3 tooncolor = uToonColors[int(vcol.r * 31.0)].rgb;
             col.rgb = min(col.rgb + tooncolor, 1.0);
         }
     }
@@ -95,7 +96,7 @@ void main()
 {
     if (uRenderMode == 2)
     {
-        oColor = vec4(0,0,0,1);
+        oColor = vec4(0.0, 0.0, 0.0, 1.0);
     }
     else
     {
@@ -103,21 +104,21 @@ void main()
         if (uRenderMode == 0)
         {
             // opaque pixels
-            if (col.a < 30.5/31) discard;
+            if (col.a < 30.5/31.0) discard;
 
             oAttr.r = float((fPolygonAttr.x >> 24) & 0x3F) / 63.0;
-            oAttr.g = 0;
+            oAttr.g = 0.0;
             oAttr.b = float((fPolygonAttr.x >> 15) & 0x1);
-            oAttr.a = 1;
+            oAttr.a = 1.0;
         }
         else
         {
             // translucent pixels
-            if (col.a < 0.5/31) discard;
-            if (col.a >= 30.5/31) discard;
+            if (col.a < 0.5/31.0) discard;
+            if (col.a >= 30.5/31.0) discard;
 
-            oAttr.b = 0;
-            oAttr.a = 1;
+            oAttr.b = 0.0;
+            oAttr.a = 1.0;
         }
 
         oColor = col;

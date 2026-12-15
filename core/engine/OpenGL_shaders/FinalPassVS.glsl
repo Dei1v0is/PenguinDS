@@ -1,3 +1,4 @@
+// Modified by PenguinDS (2026-12-15): GLSL ES 3.20 compatibility for the Android renderer.
 #version 140
 
 layout(std140) uniform ubFinalPassConfig
@@ -20,6 +21,6 @@ smooth out vec3 fTexcoord;
 
 void main()
 {
-    gl_Position = vec4(vPosition, 0, 1);
-    fTexcoord = (vPosition.xyy + 1) * vec3(0.5, 0.5, 0.375);
+    gl_Position = vec4(vPosition, 0.0, 1.0);
+    fTexcoord = (vPosition.xyy + vec3(1.0)) * vec3(0.5, 0.5, 0.375);
 }

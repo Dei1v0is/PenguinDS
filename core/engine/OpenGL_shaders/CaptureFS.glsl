@@ -1,3 +1,4 @@
+// Modified by PenguinDS (2026-12-15): GLSL ES 3.20 compatibility for the Android renderer.
 #version 140
 
 uniform sampler2D InputTexA;
@@ -55,8 +56,8 @@ void main()
     else
     {
         // sources A and B blended
-        ivec4 srcA = ivec4(texture(InputTexA, coordA) * 255.0) >> 3;
-        ivec4 srcB = ivec4(texture(InputTexB, coordB) * uSrcBColorFactor) >> 3;
+        ivec4 srcA = ivec4(texture(InputTexA, coordA) * 255.0) >> ivec4(3);
+        ivec4 srcB = ivec4(texture(InputTexB, coordB) * uSrcBColorFactor) >> ivec4(3);
 
         int eva = uBlendFactors[0];
         int evb = uBlendFactors[1];
