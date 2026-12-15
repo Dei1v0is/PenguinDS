@@ -33,33 +33,6 @@ enum class FirmwareLanguage(val code: Int) {
     }
 }
 
-data class VideoRendererOption(
-    val id: String,
-    val name: String,
-    val description: String,
-    val available: Boolean,
-)
-
-object VideoRendererRegistry {
-    val options = listOf(
-        VideoRendererOption(
-            id = "software",
-            name = "Software",
-            description = "Renderizado compatible por software.",
-            available = true,
-        ),
-        VideoRendererOption(
-            id = "opengl",
-            name = "OpenGL",
-            description = "Renderizado 3D por OpenGL ES.",
-            available = true,
-        ),
-    )
-
-    fun normalizeId(id: String?): String =
-        options.firstOrNull { it.id == id && it.available }?.id ?: "opengl"
-}
-
 enum class VideoFilterMode {
     NEAREST,
     LINEAR,
@@ -263,7 +236,6 @@ data class PenguinDSConfig(
     val syncRtc: Boolean = true,
 
     // Video
-    val rendererId: String = "opengl",
     val threadedRender: Boolean = true,
     val videoFilter: VideoFilterMode = VideoFilterMode.LINEAR,
     val showFpsCounter: Boolean = false,

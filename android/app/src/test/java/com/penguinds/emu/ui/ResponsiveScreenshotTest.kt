@@ -331,7 +331,6 @@ class ResponsiveScreenshotTest {
             SettingsScaffold(title = "Video", onNavigateBack = {}) { innerPadding ->
                 VideoSettingsPane(
                     config = PenguinDSConfig(),
-                    onSetRenderer = {},
                     onSetThreadedRender = {},
                     onSetVideoFilter = {},
                     onSetShowFpsCounter = {},
@@ -669,8 +668,6 @@ class ResponsiveScreenshotTest {
         setPenguinDSContent {
             SettingsScaffold(title = "Video", onNavigateBack = {}) { innerPadding ->
                 VideoSettingsPane(
-                    config = PenguinDSConfig(rendererId = "software"),
-                    onSetRenderer = {},
                     onSetThreadedRender = {},
                     onSetVideoFilter = {},
                     onSetShowFpsCounter = {},

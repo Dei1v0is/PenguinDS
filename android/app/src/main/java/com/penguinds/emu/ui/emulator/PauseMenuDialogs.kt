@@ -331,12 +331,6 @@ fun QuickVideoSettingsDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
             ) {
-                Text(
-                    text = stringResource(id = R.string.settings_video_renderer_title),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = PenguinDSTheme.colors.accent,
-                    modifier = Modifier.semantics { heading() },
-                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -344,7 +338,6 @@ fun QuickVideoSettingsDialog(
                         .clip(PenguinDSButtonShape)
                         .toggleable(
                             value = config.threadedRender,
-                            enabled = config.rendererId == "software",
                             role = Role.Switch,
                             onValueChange = onThreadedRenderChange,
                         )
@@ -366,7 +359,6 @@ fun QuickVideoSettingsDialog(
                     Spacer(modifier = Modifier.width(PenguinDSSpacing.sm))
                     PenguinDSSwitch(
                         checked = config.threadedRender,
-                        enabled = config.rendererId == "software",
                         onCheckedChange = null,
                     )
                 }

@@ -324,11 +324,6 @@ void Emulator::ApplyConfig(const Config& cfg) {
         cfg_.firmwarePath = cfg.firmwarePath;
         cfg_.useJit = cfg.useJit;
         cfg_.syncRtc = cfg.syncRtc;
-        const std::string rendererId = cfg.rendererId == "opengl" ? "opengl" : "software";
-        if (cfg_.rendererId != rendererId) {
-            cfg_.rendererId = rendererId;
-            rendererSelectionDirty_.store(true, std::memory_order_release);
-        }
         cfg_.threadedRender = cfg.threadedRender;
         cfg_.audioInterpolation = std::clamp(cfg.audioInterpolation, 0, 3);
         cfg_.audioBitDepth = std::clamp(cfg.audioBitDepth, 0, 2);
@@ -779,40 +774,13 @@ void Emulator::SetAudioSampleRate(int sampleRate) {
 void Emulator::ApplyPendingRuntimeSettings() {
     const bool runtimeSettingsDirty =
         runtimeSettingsDirty_.exchange(false, std::memory_order_acquire);
-    const bool rendererSelectionDirty =
-        rendererSelectionDirty_.exchange(false, std::memory_order_acquire);
-    if ((!runtimeSettingsDirty && !rendererSelectionDirty) || !nds_) {
+    if (!runtimeSettingsDirty || !nds_) {
         return;
     }
     Config localCfg;
     {
         std::lock_guard<std::mutex> lk(configMutex_);
         localCfg = cfg_;
-    }
-
-    if (rendererSelectionDirty) {
-#ifdef __ANDROID__
-        std::lock_guard<std::mutex> ndsLk(ndsMutex_);
-        const bool usingOpenGL =
-            dynamic_cast<melonDS::GLRenderer*>(&nds_->GetRenderer()) != nullptr;
-        if (localCfg.rendererId == "opengl" && !usingOpenGL) {
-            if (graphicsContextCurrent_) {
-                nds_->SetRenderer(std::make_unique<melonDS::GLRenderer>(*nds_, false));
-                if (dynamic_cast<melonDS::GLRenderer*>(&nds_->GetRenderer())) {
-                    __android_log_print(ANDROID_LOG_INFO, "PenguinDS", "Renderer selected: GLES OpenGL");
-                } else {
-                    __android_log_print(ANDROID_LOG_ERROR, "PenguinDS",
-                        "GLES initialization failed; using software renderer");
-                }
-            } else {
-                __android_log_print(ANDROID_LOG_WARN, "PenguinDS",
-                    "OpenGL requested but EGL context is unavailable; using software renderer");
-            }
-        } else if (localCfg.rendererId == "software" && usingOpenGL) {
-            nds_->SetRenderer(std::make_unique<melonDS::SoftRenderer>(*nds_));
-            __android_log_print(ANDROID_LOG_INFO, "PenguinDS", "Renderer selected: Software");
-        }
-#endif
     }
 
     melonDS::RendererSettings rs{};
@@ -954,28 +922,8 @@ void Emulator::ThreadMain() {
 
     bool graphicsContextCurrent = makeCurrent && makeCurrent();
     graphicsContextCurrent_ = graphicsContextCurrent;
-    if (graphicsContextCurrent) {
-        std::lock_guard<std::mutex> ndsLk(ndsMutex_);
-        if (nds_ && localCfg.rendererId == "opengl") {
-            __android_log_print(ANDROID_LOG_INFO, "PenguinDS", "Activating GLES renderer on emulation thread");
-            nds_->SetRenderer(std::make_unique<melonDS::GLRenderer>(*nds_, false));
-            __android_log_print(ANDROID_LOG_INFO, "PenguinDS", "GLES renderer initialization returned");
-            melonDS::RendererSettings rs{};
-            rs.ScaleFactor = 1;
-            rs.Threaded = false;
-            rs.HiresCoordinates = false;
-            rs.BetterPolygons = false;
-            nds_->GetRenderer().SetRenderSettings(rs);
-            if (dynamic_cast<melonDS::GLRenderer*>(&nds_->GetRenderer())) {
-                __android_log_print(ANDROID_LOG_INFO, "PenguinDS", "Renderer selected: GLES OpenGL");
-            } else {
-                __android_log_print(ANDROID_LOG_ERROR, "PenguinDS", "GLES initialization failed; using software renderer");
-            }
-        } else if (nds_) {
-            __android_log_print(ANDROID_LOG_INFO, "PenguinDS", "Renderer selected: Software");
-        }
-    } else if (localCfg.rendererId == "opengl") {
-        __android_log_print(ANDROID_LOG_WARN, "PenguinDS", "EGL context unavailable; using software renderer");
+    if (graphicsContextCurrent && nds_) {
+        __android_log_print(ANDROID_LOG_INFO, "PenguinDS", "Renderer selected: Software");
     }
 #endif
     nextFrameNs_ = NowNs();

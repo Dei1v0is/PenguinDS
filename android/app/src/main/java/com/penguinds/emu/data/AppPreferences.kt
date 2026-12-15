@@ -26,24 +26,19 @@ import org.json.JSONArray
 
 private const val TOUCH_LAYOUT_DATA_VERSION = 8
 
-private val videoRendererPreferenceKey = stringPreferencesKey("video_renderer")
 private val internalResolutionPreferenceKey = intPreferencesKey("video_resolution")
 
 private val removedVideoOptionsMigration = object : DataMigration<Preferences> {
     override suspend fun shouldMigrate(currentData: Preferences): Boolean {
-        val rendererId = currentData[videoRendererPreferenceKey]
         val resolution = currentData[internalResolutionPreferenceKey]
-        return (rendererId != null && VideoRendererRegistry.normalizeId(rendererId) != rendererId) ||
-            (resolution != null && resolution != 1)
+        val legacyRenderer = currentData[stringPreferencesKey("video_renderer")]
+        return legacyRenderer != null || (resolution != null && resolution != 1)
     }
 
     override suspend fun migrate(currentData: Preferences): Preferences {
-        val rendererId = currentData[videoRendererPreferenceKey]
         val resolution = currentData[internalResolutionPreferenceKey]
         return currentData.toMutablePreferences().apply {
-            if (rendererId != null) {
-                this[videoRendererPreferenceKey] = VideoRendererRegistry.normalizeId(rendererId)
-            }
+            remove(stringPreferencesKey("video_renderer"))
             if (resolution != null) {
                 this[internalResolutionPreferenceKey] = 1
             }
@@ -95,7 +90,6 @@ class AppPreferences(private val context: Context) {
         val SYNC_RTC = booleanPreferencesKey("sync_rtc")
 
         // Video
-        val RENDERER_ID = videoRendererPreferenceKey
         val INTERNAL_RESOLUTION = internalResolutionPreferenceKey
         val THREADED_RENDER = booleanPreferencesKey("threaded_render")
         val VIDEO_FILTER = stringPreferencesKey("video_filter")
@@ -150,7 +144,6 @@ class AppPreferences(private val context: Context) {
             USE_CUSTOM_BIOS.name to Boolean::class.javaObjectType,
             USE_JIT.name to Boolean::class.javaObjectType,
             SYNC_RTC.name to Boolean::class.javaObjectType,
-            RENDERER_ID.name to String::class.java,
             INTERNAL_RESOLUTION.name to Int::class.javaObjectType,
             THREADED_RENDER.name to Boolean::class.javaObjectType,
             VIDEO_FILTER.name to String::class.java,
@@ -256,7 +249,6 @@ class AppPreferences(private val context: Context) {
             useCustomBios = prefs[Keys.USE_CUSTOM_BIOS] ?: false,
             useJit = prefs[Keys.USE_JIT] ?: true,
             syncRtc = prefs[Keys.SYNC_RTC] ?: true,
-            rendererId = VideoRendererRegistry.normalizeId(prefs[Keys.RENDERER_ID]),
             threadedRender = prefs[Keys.THREADED_RENDER] ?: true,
             videoFilter = filter,
             showFpsCounter = prefs[Keys.SHOW_FPS] ?: false,
@@ -452,11 +444,6 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setSyncRtc(enabled: Boolean) {
         context.penguindsDataStore.edit { it[Keys.SYNC_RTC] = enabled }
-    }
-
-    suspend fun setRenderer(id: String) {
-        val option = VideoRendererRegistry.options.firstOrNull { it.id == id && it.available } ?: return
-        context.penguindsDataStore.edit { it[Keys.RENDERER_ID] = option.id }
     }
 
     suspend fun setThreadedRender(enabled: Boolean) {

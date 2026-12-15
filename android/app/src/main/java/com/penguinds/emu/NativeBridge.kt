@@ -24,7 +24,6 @@ object NativeBridge {
     external fun configureEngine(
         useJit: Boolean,
         threadedRender: Boolean,
-        rendererId: String,
         fastForwardMultiplier: Int,
         audioEnabled: Boolean,
         audioInterpolation: Int,
