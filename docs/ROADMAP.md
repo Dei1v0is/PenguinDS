@@ -16,9 +16,6 @@
 - Renderer 3D por software en hilo aparte: `Config.threadedRender = true` (util con 4+ nucleos).
 - Frameskip y limitador adaptativo; modo "fast forward" ya soportado (`SetFastForward`).
 - LTO/`-O3`: poner `ENABLE_LTO_RELEASE ON` en `core/CMakeLists.txt` una vez estable.
-- Renderer OpenGL ES 3.2: el port GLES de `core/engine/` presenta la textura final de melonDS mediante
-  fences y comparte el contexto EGL con el hilo de emulacion. Si la inicializacion falla, se conserva el
-  `SoftRenderer` como respaldo. El detalle esta en `ANALISIS_RENDIMIENTO.md`, seccion 26.
 - Pintado con OpenGL ES (texturas) para filtros, layouts horizontales y rotacion.
 
 ## Fase 3 - Funciones
