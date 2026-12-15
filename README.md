@@ -48,7 +48,8 @@ El namespace `melonDS::` se mantiene por ahora en el motor y en `Platform.cpp`; 
 1. Instala **Git para Windows** y **Android Studio**.
 2. Clona el repositorio. No se necesitan submódulos: el motor ya está en `core/engine/`.
    ```powershell
-   git clone <URL_DEL_REPOSITORIO>
+   git clone https://github.com/Dei1v0is/PenguinDS.git
+   cd PenguinDS
    ```
 3. Abre la carpeta **`android`** en Android Studio (`File > Open`) y sincroniza Gradle.
 4. En *Settings > Languages & Frameworks > Android SDK > SDK Tools* instala **NDK (Side by side)** y **CMake 3.22.1**.

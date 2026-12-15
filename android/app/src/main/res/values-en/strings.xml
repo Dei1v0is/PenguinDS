@@ -319,8 +319,8 @@
     <string name="about_source_pending">The repository does not have a public URL yet. Until then, these buttons open the GPLv3 license and the third-party notices included in the app.</string>
     <string name="about_notices_title">Third-party notices</string>
     <string name="about_document_error">Could not open the document.</string>
-    <string name="penguinds_source_url" translatable="false" />
-    <string name="penguinds_notices_url" translatable="false" />
+    <string name="penguinds_source_url" translatable="false">https://github.com/Dei1v0is/PenguinDS</string>
+    <string name="penguinds_notices_url" translatable="false">https://github.com/Dei1v0is/PenguinDS/blob/main/THIRD_PARTY_NOTICES.md</string>
     <string name="license_title">GNU GPLv3 License</string>
 
     <!-- Accessibility -->
