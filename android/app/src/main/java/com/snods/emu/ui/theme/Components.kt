@@ -1354,7 +1354,7 @@ private fun PenguinDSComponentsPreview() {
             ) {
                 PenguinDSSelectionChip(label = "Equilibrado", selected = true, onClick = {})
                 PenguinDSSelectionChip(label = "Calidad", selected = false, onClick = {})
-                PenguinDSSelectionChip(label = "2x", selected = false, enabled = false, onClick = {})
+                PenguinDSSelectionChip(label = "No disponible", selected = false, enabled = false, onClick = {})
             }
 
             FlowRow(

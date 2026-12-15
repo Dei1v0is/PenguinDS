@@ -1,34 +1,24 @@
 package com.snods.emu.data
 
-import android.content.Context
 import android.opengl.EGL14
 import android.opengl.EGLConfig
 import android.opengl.GLES30
 import android.os.Build
 import android.util.Log
-import com.snods.emu.NativeBridge
 
 object RendererCapabilityProbe {
     private const val TAG = "RendererCapability"
     private const val EGL_OPENGL_ES3_BIT_KHR = 0x0040
 
-    fun logDeviceCapabilities(context: Context) {
+    fun logDeviceCapabilities() {
         val glesInfo = try {
             probeGles()
         } catch (error: IllegalStateException) {
             "GLES probe failed: ${error.message}"
         }
-        val vulkanInfo = NativeBridge.queryVulkanCapabilities()
-            ?: "Vulkan loader returned no result"
-        val vulkanFeatures = context.packageManager.systemAvailableFeatures
-            .filter { it.name?.startsWith("android.hardware.vulkan.") == true }
-            .joinToString { "${it.name}=${it.version}" }
-            .ifEmpty { "none" }
-
         Log.i(
             TAG,
-            "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}); " +
-                "$glesInfo; $vulkanInfo; Vulkan features: $vulkanFeatures",
+            "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}); $glesInfo",
         )
     }
 

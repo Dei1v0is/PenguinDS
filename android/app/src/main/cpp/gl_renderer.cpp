@@ -56,24 +56,13 @@ in float vLayer;
 uniform sampler2D uTex;
 uniform sampler2DArray uSharedTex;
 uniform bool uSharedMode;
-uniform vec2 uSharedSize;
-uniform float uPresentationScale;
 out vec4 fragColor;
 void main() {
     if (uSharedMode) {
         vec2 sampleUv = vec2(vUv.x, vUv.y * 2.0 - vLayer);
-        if (uPresentationScale < 0.999) {
-            vec2 scaledSize = uSharedSize * uPresentationScale;
-            sampleUv = (floor(sampleUv * scaledSize) + 0.5) / scaledSize;
-        }
         fragColor = texture(uSharedTex, vec3(sampleUv, vLayer));
     } else {
-        vec2 sampleUv = vUv;
-        if (uPresentationScale < 0.999) {
-            vec2 scaledSize = vec2(256.0, 384.0) * uPresentationScale;
-            sampleUv = (floor(vUv * scaledSize) + 0.5) / scaledSize;
-        }
-        vec4 c = texture(uTex, sampleUv);
+        vec4 c = texture(uTex, vUv);
         fragColor = vec4(c.b, c.g, c.r, 1.0);
     }
 }
@@ -186,10 +175,6 @@ void GlRenderer::ClearRenderRequest() {
 
 void GlRenderer::SetFilterLinear(bool linear) {
     filterLinear_.store(linear, std::memory_order_release);
-}
-
-void GlRenderer::SetPresentationScale(float scale) {
-    presentationScale_.store(std::clamp(scale, 0.75f, 1.0f), std::memory_order_release);
 }
 
 void GlRenderer::SetScreenRects(
@@ -366,8 +351,6 @@ bool GlRenderer::CreateProgram() {
     texUniform_ = glGetUniformLocation(program_, "uTex");
     sharedTexUniform_ = glGetUniformLocation(program_, "uSharedTex");
     sharedModeUniform_ = glGetUniformLocation(program_, "uSharedMode");
-    sharedSizeUniform_ = glGetUniformLocation(program_, "uSharedSize");
-    presentationScaleUniform_ = glGetUniformLocation(program_, "uPresentationScale");
     return true;
 }
 
@@ -436,9 +419,6 @@ void GlRenderer::OnSurfaceCreated() {
     texUniform_ = -1;
     sharedTexUniform_ = -1;
     sharedModeUniform_ = -1;
-    sharedSizeUniform_ = -1;
-    presentationScaleUniform_ = -1;
-
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
     glDisable(GL_CULL_FACE);
@@ -522,14 +502,13 @@ int64_t GlRenderer::OnDrawFrame(bool allowLastFrameCapture) {
     UploadScreenGeometryIfDirty();
     const bool desiredLinear = filterLinear_.load(std::memory_order_acquire);
     if (desiredLinear != appliedFilterLinear_) ApplyTextureFilter(desiredLinear);
-    const float presentationScale = presentationScale_.load(std::memory_order_acquire);
     int vertexCount = 12;
     {
         std::lock_guard<std::mutex> lk(geomMutex_);
         if (useScreenTransforms_) vertexCount = screenTransformCount_ * 6;
     }
 
-    auto draw = [&](bool shared, uint32_t sharedTexture, int width, int height) {
+    auto draw = [&](bool shared, uint32_t sharedTexture) {
         glUseProgram(program_);
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, texture_);
@@ -538,8 +517,6 @@ int64_t GlRenderer::OnDrawFrame(bool allowLastFrameCapture) {
         glUniform1i(texUniform_, 0);
         glUniform1i(sharedTexUniform_, 1);
         glUniform1i(sharedModeUniform_, shared ? GL_TRUE : GL_FALSE);
-        glUniform2f(sharedSizeUniform_, static_cast<float>(width), static_cast<float>(height));
-        glUniform1f(presentationScaleUniform_, presentationScale);
         glBindVertexArray(vao_);
         glDrawArrays(GL_TRIANGLES, 0, vertexCount);
         glBindVertexArray(0);
@@ -549,7 +526,7 @@ int64_t GlRenderer::OnDrawFrame(bool allowLastFrameCapture) {
         for (size_t index = 0; index < frames.size(); ++index) {
             const SharedFrame& frame = frames[index];
             glWaitSync(frame.producerFence, 0, GL_TIMEOUT_IGNORED);
-            draw(true, frame.texture, frame.width, frame.height);
+            draw(true, frame.texture);
             lastSharedTexture_ = frame.texture;
             lastSharedWidth_ = frame.width;
             lastSharedHeight_ = frame.height;
@@ -582,7 +559,7 @@ int64_t GlRenderer::OnDrawFrame(bool allowLastFrameCapture) {
                 GL_TEXTURE_2D, 0, 0, 0, kW, kH * 2,
                 GL_RGBA, GL_UNSIGNED_BYTE, glFrame_.data());
         }
-        draw(false, 0, kW, kH * 2);
+        draw(false, 0);
     }
 
     const auto t1 = steady_clock::now();

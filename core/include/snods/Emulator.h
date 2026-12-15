@@ -49,7 +49,6 @@ struct Config {
     bool syncRtc = true;                     // sincronizar reloj RTC con la hora del sistema
     std::string rendererId = "opengl";       // "software" u "opengl"
     bool threadedRender = true;              // renderer 3D por software en hilo aparte
-    int renderScale = 1;                     // escala interna (SoftRenderer = 1x nativo)
     int audioSampleRate = 48000;
     int audioInterpolation = 0;              // 0=None, 1=Linear, 2=Cosine, 3=Cubic
     int audioBitDepth = 0;                   // 0=Auto, 1=10-bit, 2=16-bit

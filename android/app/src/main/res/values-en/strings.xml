@@ -183,9 +183,6 @@
 
     <!-- Video -->
     <string name="settings_video_renderer_title">Renderer</string>
-    <string name="settings_video_scale_title">Internal resolution</string>
-    <string name="settings_video_scale_sub">Improves 3D sharpness at the cost of performance.</string>
-    <string name="settings_video_scale_75_note">Reduces sharpness; limited performance improvement.</string>
     <string name="settings_video_threaded_title">Threaded rendering</string>
     <string name="settings_video_threaded_sub">Runs software 3D rendering on a dedicated thread.</string>
     <string name="settings_video_filter_title">Screen filter</string>

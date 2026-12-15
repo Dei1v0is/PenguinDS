@@ -7,7 +7,9 @@
 - Integrated commit: `068ef39083b4983819ee4ee25c748ff4be59f049`
 - Location: `third_party/melonDS`
 - Usage: emulation core, JIT, software renderer, audio/SPU, savestates and cartridge handling.
-- Locally modified upstream file: `third_party/melonDS/src/GPU3D_Soft.h` (reciprocal-based linear interpolation fast path; modification marker and upstream copyright retained). See `docs/ANALISIS_RENDIMIENTO.md`, section 18. Performance benefit is not yet demonstrated by a comparable A/B run.
+- Locally modified upstream files:
+  - `third_party/melonDS/src/GPU3D_Soft.h` (reciprocal-based linear interpolation fast path; modification marker and upstream copyright retained). See `docs/ANALISIS_RENDIMIENTO.md`, section 18. Performance benefit is not yet demonstrated by a comparable A/B run.
+  - `third_party/melonDS/src/frontend/glad/glad.h` (removed an unused renderer-related loader typedef; upstream copyright retained).
 - PenguinDS integration code: `core/src/Emulator.cpp`, `core/src/Platform.cpp` and `core/include/snods/Emulator.h`.
 
 ## melonDS-android and melonDS-android-lib

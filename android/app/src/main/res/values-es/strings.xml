@@ -183,9 +183,6 @@
 
     <!-- Video -->
     <string name="settings_video_renderer_title">Renderizador</string>
-    <string name="settings_video_scale_title">Resolución interna</string>
-    <string name="settings_video_scale_sub">Mejora la nitidez 3D; consume más rendimiento.</string>
-    <string name="settings_video_scale_75_note">Reduce la nitidez; mejora limitada de rendimiento.</string>
     <string name="settings_video_threaded_title">Renderizado con hilos</string>
     <string name="settings_video_threaded_sub">Ejecuta el renderizado 3D por software en un hilo dedicado.</string>
     <string name="settings_video_filter_title">Filtro de pantalla</string>

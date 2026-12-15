@@ -34,7 +34,6 @@ public:
     void SetSharedFrameConsumedCallback(std::function<void(uint32_t, uintptr_t)> callback);
     void ResetFrames();
     void SetFilterLinear(bool linear);
-    void SetPresentationScale(float scale);
     bool TryRequestRender();
     void ClearRenderRequest();
     // Coordenadas normalizadas [0..1] desde esquina superior izquierda de la vista GL.
@@ -70,14 +69,11 @@ private:
     GLint texUniform_ = -1;
     GLint sharedTexUniform_ = -1;
     GLint sharedModeUniform_ = -1;
-    GLint sharedSizeUniform_ = -1;
-    GLint presentationScaleUniform_ = -1;
 
     int viewWidth_ = 0;
     int viewHeight_ = 0;
 
     std::atomic<bool> filterLinear_{true};
-    std::atomic<float> presentationScale_{1.0f};
     bool appliedFilterLinear_ = true;
 
     std::mutex geomMutex_;

@@ -330,7 +330,6 @@ void Emulator::ApplyConfig(const Config& cfg) {
             rendererSelectionDirty_.store(true, std::memory_order_release);
         }
         cfg_.threadedRender = cfg.threadedRender;
-        cfg_.renderScale = std::clamp(cfg.renderScale, 1, 4);
         cfg_.audioInterpolation = std::clamp(cfg.audioInterpolation, 0, 3);
         cfg_.audioBitDepth = std::clamp(cfg.audioBitDepth, 0, 2);
         cfg_.fastForwardMultiplier = cfg.fastForwardMultiplier;
@@ -496,7 +495,7 @@ bool Emulator::InitConsole(std::string& error) {
 #endif
     nds->SetRenderer(std::make_unique<melonDS::SoftRenderer>(*nds));
     melonDS::RendererSettings rs{};
-    rs.ScaleFactor = std::clamp(localCfg.renderScale, 1, 4);
+    rs.ScaleFactor = 1;
     rs.Threaded = localCfg.threadedRender;
     rs.HiresCoordinates = false;
     rs.BetterPolygons = false;
@@ -817,7 +816,7 @@ void Emulator::ApplyPendingRuntimeSettings() {
     }
 
     melonDS::RendererSettings rs{};
-    rs.ScaleFactor = std::clamp(localCfg.renderScale, 1, 4);
+    rs.ScaleFactor = 1;
     rs.Threaded = localCfg.threadedRender &&
         dynamic_cast<melonDS::GLRenderer*>(&nds_->GetRenderer()) == nullptr;
     rs.HiresCoordinates = false;
@@ -962,11 +961,8 @@ void Emulator::ThreadMain() {
             nds_->SetRenderer(std::make_unique<melonDS::GLRenderer>(*nds_, false));
             __android_log_print(ANDROID_LOG_INFO, "SNODS", "GLES renderer initialization returned");
             melonDS::RendererSettings rs{};
-            {
-                std::lock_guard<std::mutex> configLk(configMutex_);
-                rs.ScaleFactor = std::clamp(cfg_.renderScale, 1, 4);
-                rs.Threaded = false;
-            }
+            rs.ScaleFactor = 1;
+            rs.Threaded = false;
             rs.HiresCoordinates = false;
             rs.BetterPolygons = false;
             nds_->GetRenderer().SetRenderSettings(rs);

@@ -3,6 +3,7 @@ package com.snods.emu.data
 import android.content.Context
 import android.util.Log
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.DataMigration
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -25,12 +26,40 @@ import org.json.JSONArray
 
 private const val TOUCH_LAYOUT_DATA_VERSION = 8
 
+private val videoRendererPreferenceKey = stringPreferencesKey("video_renderer")
+private val internalResolutionPreferenceKey = intPreferencesKey("video_resolution")
+
+private val removedVideoOptionsMigration = object : DataMigration<Preferences> {
+    override suspend fun shouldMigrate(currentData: Preferences): Boolean {
+        val rendererId = currentData[videoRendererPreferenceKey]
+        val resolution = currentData[internalResolutionPreferenceKey]
+        return (rendererId != null && VideoRendererRegistry.normalizeId(rendererId) != rendererId) ||
+            (resolution != null && resolution != 1)
+    }
+
+    override suspend fun migrate(currentData: Preferences): Preferences {
+        val rendererId = currentData[videoRendererPreferenceKey]
+        val resolution = currentData[internalResolutionPreferenceKey]
+        return currentData.toMutablePreferences().apply {
+            if (rendererId != null) {
+                this[videoRendererPreferenceKey] = VideoRendererRegistry.normalizeId(rendererId)
+            }
+            if (resolution != null) {
+                this[internalResolutionPreferenceKey] = 1
+            }
+        }
+    }
+
+    override suspend fun cleanUp() = Unit
+}
+
 private val Context.penguindsDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "penguinds_settings",
     corruptionHandler = ReplaceFileCorruptionHandler { error ->
         Log.e("PenguinDS", "El archivo de preferencias está dañado; se restablecerá la configuración.", error)
         emptyPreferences()
     },
+    produceMigrations = { listOf(removedVideoOptionsMigration) },
 )
 
 private inline fun <reified T : Enum<T>> enumPreference(value: String?, default: T): T =
@@ -66,8 +95,8 @@ class AppPreferences(private val context: Context) {
         val SYNC_RTC = booleanPreferencesKey("sync_rtc")
 
         // Video
-        val RENDERER_ID = stringPreferencesKey("video_renderer")
-        val INTERNAL_RESOLUTION = intPreferencesKey("video_resolution")
+        val RENDERER_ID = videoRendererPreferenceKey
+        val INTERNAL_RESOLUTION = internalResolutionPreferenceKey
         val THREADED_RENDER = booleanPreferencesKey("threaded_render")
         val VIDEO_FILTER = stringPreferencesKey("video_filter")
         val SHOW_FPS = booleanPreferencesKey("show_fps")
@@ -227,10 +256,7 @@ class AppPreferences(private val context: Context) {
             useCustomBios = prefs[Keys.USE_CUSTOM_BIOS] ?: false,
             useJit = prefs[Keys.USE_JIT] ?: true,
             syncRtc = prefs[Keys.SYNC_RTC] ?: true,
-            rendererId = prefs[Keys.RENDERER_ID]?.takeIf { id ->
-                VideoRendererRegistry.options.any { it.id == id && it.available }
-            } ?: "opengl",
-            internalResolution = InternalResolution.fromPreference(prefs[Keys.INTERNAL_RESOLUTION]),
+            rendererId = VideoRendererRegistry.normalizeId(prefs[Keys.RENDERER_ID]),
             threadedRender = prefs[Keys.THREADED_RENDER] ?: true,
             videoFilter = filter,
             showFpsCounter = prefs[Keys.SHOW_FPS] ?: false,
@@ -426,10 +452,6 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setSyncRtc(enabled: Boolean) {
         context.penguindsDataStore.edit { it[Keys.SYNC_RTC] = enabled }
-    }
-
-    suspend fun setInternalResolution(resolution: InternalResolution) {
-        context.penguindsDataStore.edit { it[Keys.INTERNAL_RESOLUTION] = resolution.preferenceValue }
     }
 
     suspend fun setRenderer(id: String) {

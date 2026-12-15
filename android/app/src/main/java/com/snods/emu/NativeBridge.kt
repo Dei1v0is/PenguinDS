@@ -25,7 +25,6 @@ object NativeBridge {
         useJit: Boolean,
         threadedRender: Boolean,
         rendererId: String,
-        renderScale: Int,
         fastForwardMultiplier: Int,
         audioEnabled: Boolean,
         audioInterpolation: Int,
@@ -46,7 +45,6 @@ object NativeBridge {
 
     external fun setFirmwareUsername(username: String)
     external fun setVideoFilterLinear(linear: Boolean)
-    external fun setPresentationScale(scale: Float)
     external fun setupScreenLayout(
         width: Int,
         height: Int,
@@ -77,8 +75,6 @@ object NativeBridge {
     external fun setMicSource(micSource: Int)
     external fun getEmuFps(): Float
     external fun getPresentFps(): Float
-    external fun queryVulkanCapabilities(): String?
-
     /** @return null si se cargo bien, o un mensaje de error. Toma posesion del fd (lo cierra). */
     external fun loadRom(fd: Int, romName: String, savePath: String): String?
 

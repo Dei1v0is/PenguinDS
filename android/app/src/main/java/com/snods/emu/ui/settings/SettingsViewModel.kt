@@ -32,7 +32,6 @@ import com.snods.emu.data.ThemeMode
 import com.snods.emu.data.TouchControlsLayout
 import com.snods.emu.data.TouchLayoutProfile
 import com.snods.emu.data.VideoFilterMode
-import com.snods.emu.data.InternalResolution
 import com.snods.emu.ui.emulator.layout.ControlId
 import com.snods.emu.ui.emulator.layout.CustomControlPlacement
 import kotlinx.coroutines.Dispatchers
@@ -93,7 +92,7 @@ class SettingsViewModel(
     init {
         viewModelScope.launch(Dispatchers.IO) {
             if (NativeEmulatorBridge.isAvailable) {
-                RendererCapabilityProbe.logDeviceCapabilities(application)
+                RendererCapabilityProbe.logDeviceCapabilities()
             }
         }
         viewModelScope.launch {
@@ -217,10 +216,6 @@ class SettingsViewModel(
 
     fun setSyncRtc(enabled: Boolean) = launchUpdate {
         preferences.setSyncRtc(enabled)
-    }
-
-    fun setInternalResolution(resolution: InternalResolution) = launchUpdate {
-        preferences.setInternalResolution(resolution)
     }
 
     fun setRenderer(id: String) = launchUpdate {

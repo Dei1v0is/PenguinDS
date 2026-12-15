@@ -63,7 +63,6 @@ import com.snods.emu.data.AudioLatencyMode
 import com.snods.emu.data.BiosFileKind
 import com.snods.emu.data.CustomBiosStatus
 import com.snods.emu.data.FpsCounterPosition
-import com.snods.emu.data.InternalResolution
 import com.snods.emu.data.MicSourceMode
 import com.snods.emu.data.VideoRendererRegistry
 import com.snods.emu.data.PenguinDSConfig
@@ -241,7 +240,6 @@ fun SettingsScreen(
         onSetUseJit = viewModel::setUseJit,
         onSetSyncRtc = viewModel::setSyncRtc,
         onSetRenderer = viewModel::setRenderer,
-        onSetInternalResolution = viewModel::setInternalResolution,
         onSetThreadedRender = viewModel::setThreadedRender,
         onSetVideoFilter = viewModel::setVideoFilter,
         onSetShowFpsCounter = viewModel::setShowFpsCounter,
@@ -319,7 +317,6 @@ fun SettingsScreenContent(
     onSetUseJit: (Boolean) -> Unit = {},
     onSetSyncRtc: (Boolean) -> Unit = {},
     onSetRenderer: (String) -> Unit = {},
-    onSetInternalResolution: (InternalResolution) -> Unit = {},
     onSetThreadedRender: (Boolean) -> Unit = {},
     onSetVideoFilter: (VideoFilterMode) -> Unit = {},
     onSetShowFpsCounter: (Boolean) -> Unit = {},
@@ -460,7 +457,6 @@ fun SettingsScreenContent(
                             SettingsPane.VIDEO -> VideoSettingsPane(
                                 config = config,
                                 onSetRenderer = onSetRenderer,
-                                onSetInternalResolution = onSetInternalResolution,
                                 onSetThreadedRender = onSetThreadedRender,
                                 onSetVideoFilter = onSetVideoFilter,
                                 onSetShowFpsCounter = onSetShowFpsCounter,
@@ -1018,7 +1014,6 @@ fun VideoSettingsScreen(
         VideoSettingsPane(
             config = config,
             onSetRenderer = viewModel::setRenderer,
-            onSetInternalResolution = viewModel::setInternalResolution,
             onSetThreadedRender = viewModel::setThreadedRender,
             onSetVideoFilter = viewModel::setVideoFilter,
             onSetShowFpsCounter = viewModel::setShowFpsCounter,
@@ -1034,7 +1029,6 @@ fun VideoSettingsScreen(
 fun VideoSettingsPane(
     config: PenguinDSConfig,
     onSetRenderer: (String) -> Unit,
-    onSetInternalResolution: (InternalResolution) -> Unit,
     onSetThreadedRender: (Boolean) -> Unit,
     onSetVideoFilter: (VideoFilterMode) -> Unit,
     onSetShowFpsCounter: (Boolean) -> Unit,
@@ -1043,7 +1037,6 @@ fun VideoSettingsPane(
     modifier: Modifier = Modifier,
 ) {
     var showRendererDialog by remember { mutableStateOf(false) }
-    var showResolutionDialog by remember { mutableStateOf(false) }
     var showFilterDialog by remember { mutableStateOf(false) }
     var showFpsPosDialog by remember { mutableStateOf(false) }
 
@@ -1052,45 +1045,6 @@ fun VideoSettingsPane(
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.lg),
     ) {
-        item {
-            PenguinDSMaxWidthContainer {
-                PenguinDSCard {
-                    val resolutionLabel = when (config.internalResolution) {
-                        InternalResolution.THREE_QUARTER -> "0,75x"
-                        InternalResolution.NATIVE -> "1x"
-                        InternalResolution.DOUBLE -> "2x"
-                    }
-                    SettingsClickItem(
-                        title = stringResource(id = R.string.settings_video_scale_title),
-                        subtitle = stringResource(id = R.string.settings_video_scale_sub),
-                        iconPainter = painterResource(id = R.drawable.ic_display),
-                        trailing = {
-                            Text(
-                                text = resolutionLabel,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        },
-                        subtitleMaxLines = 2,
-                        textOverflow = TextOverflow.Clip,
-                        footer = if (config.internalResolution == InternalResolution.THREE_QUARTER) {
-                            {
-                                Text(
-                                    text = stringResource(id = R.string.settings_video_scale_75_note),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        } else {
-                            null
-                        },
-                        showDivider = false,
-                        onClick = { showResolutionDialog = true },
-                    )
-                }
-            }
-        }
-
         item {
             PenguinDSMaxWidthContainer {
                 PenguinDSCard {
@@ -1176,29 +1130,6 @@ fun VideoSettingsPane(
                 .filterNot { it.available }
                 .map { it.id }
                 .toSet(),
-        )
-    }
-
-    if (showResolutionDialog) {
-        val resolutions = buildList {
-            add(InternalResolution.THREE_QUARTER to "0,75x")
-            add(InternalResolution.NATIVE to "1x")
-            add(InternalResolution.DOUBLE to "2x")
-        }
-        SingleChoiceDialog(
-            title = stringResource(id = R.string.settings_video_scale_title),
-            options = resolutions,
-            selected = config.internalResolution,
-            onDismiss = { showResolutionDialog = false },
-            onSelect = {
-                onSetInternalResolution(it)
-                showResolutionDialog = false
-            },
-            disabledOptions = if (config.rendererId == "software") {
-                setOf(InternalResolution.DOUBLE)
-            } else {
-                emptySet()
-            },
         )
     }
 
@@ -1509,7 +1440,6 @@ private fun VideoSettingsPreview() {
             VideoSettingsPane(
                 config = PenguinDSConfig(),
                 onSetRenderer = {},
-                onSetInternalResolution = {},
                 onSetThreadedRender = {},
                 onSetVideoFilter = {},
                 onSetShowFpsCounter = {},

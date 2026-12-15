@@ -84,7 +84,7 @@ Estado: corte inicial antes de las optimizaciones; las mediciones posteriores se
 | melonDS master | JIT ARM64, fastmem, SoftRenderer threaded, LTO y O3 | Submodulo al mismo commit; JIT/LTO/threaded ya activados | No reemplazar pieza equivalente |
 | melonDS-android master | Port Android, JIT ARM64, Oboe y render por hilos; compute GLES en dispositivos compatibles | Port propio con Oboe, SoftRenderer y GLES; el compute no existe | No adoptar compute: medicion GPU no disponible |
 | WatermelonDS | Frameskip Off/Manual/Auto, DRS, audio pitch/latencia, memoria y escaneo, guardados | No hay frameskip automatico ni DRS | Mantener desactivado hasta medir; considerar solo con hardware |
-| Vulkan/FastPath/alta resolucion | Alternativa para GPU con bottleneck | Solo GLES | No adoptar, fuera del cuello de botella confirmado |
+| FastPath/alta resolucion | Alternativa para GPU con bottleneck | Solo GLES | No adoptar, fuera del cuello de botella confirmado |
 
 ## 8. Baseline medible ya disponible
 
@@ -196,7 +196,7 @@ Verificacion corta posterior:
 | Cache de iconos reducida | `RomCache.kt` | Baja el limite LRU de 4 MB a 2 MB |
 | APK con librerias extraidas desactivadas | `AndroidManifest.xml` | Permite mantener `.so` empaquetados en el APK y reduce copia de instalacion/espacio temporal |
 
-No se aplicaron Vulkan, DRS, frameskip automatico, 32-bit JIT, ni perfiles automaticos sin medicion real.
+No se aplicaron DRS, frameskip automatico, JIT de 32 bits ni perfiles automaticos sin medicion real.
 
 ## 16. Prueba de carrera de tres minutos en TECNO LG6n
 
@@ -277,18 +277,16 @@ Decision: **no actualizar ni reescribir melonDS**. El SHA local ya es el `master
 
 ## 20. Fase B: deteccion de capacidades del dispositivo (2026-12-14)
 
-La app consulta GLES mediante un contexto EGL pbuffer temporal y enumera Vulkan con el loader del sistema. La consulta corre en `Dispatchers.IO`; los resultados se escriben en logcat y no cambian la configuracion, el renderer, `.sav` ni savestates.
+La app consulta GLES mediante un contexto EGL pbuffer temporal en `Dispatchers.IO`; el resultado se escribe en logcat y no cambia la configuracion, el renderer, `.sav` ni savestates.
 
 | Capacidad observada en TECNO LG6n | Resultado |
 |---|---|
 | Android | 12 / API 31 |
 | EGL / GLES | EGL 1.0; OpenGL ES 3.2 |
 | GPU / driver GLES | ARM Mali-G52 MC2 / `v1.r32p1-01eac0.2a893c04ca0026c2e6802dbe7d7af5c5` |
-| Vulkan | API 1.1.177; Mali-G52 MC2; `driverVersion=0x8001000` |
-| Extensiones Vulkan consultadas | `VK_KHR_surface` y `VK_KHR_android_surface` presentes; timeline semaphore disponible |
-| Features Android | `android.hardware.vulkan.level=1`, `android.hardware.vulkan.version=4198400` |
+| Ruta grafica activa | OpenGL ES; el render 3D del juego puede usar Software o el renderer OpenGL ES de melonDS |
 
-Esto confirma que el dispositivo expone Vulkan 1.1 y las extensiones consultadas, pero no que PenguinDS pueda renderizar el 3D de DS con Vulkan: aun no existe el backend, swapchain, presentacion ni ruta de recuperacion de dispositivo/superficie. GLES 3.2 sigue siendo la ruta de presentacion de los frames de `SoftRenderer`, no un backend de emulacion. OpenGL y Vulkan permanecen deshabilitados en el selector. No se deben activar por hardware detectado solamente.
+La capacidad EGL/GLES observada no demuestra por si sola rendimiento o estabilidad de OpenGL ES en otras familias de GPU. Si la inicializacion del renderer falla, melonDS restaura Software.
 
 La auditoria del renderer OpenGL upstream encontro otra incompatibilidad: `ComputeRenderer3D` construye shaders con `#version 430 core` y llama a compute/SSBO desktop GL. GLES 3.2 del telefono no ejecuta esos shaders tal cual; hace falta portar el codigo a GLSL ES, adaptar funciones/recursos y resolver el acceso al contexto EGL desde el hilo de emulacion. El renderer no se puede activar con solo cambiar `ENABLE_OGLRENDERER`.
 
