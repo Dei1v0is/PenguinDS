@@ -35,23 +35,21 @@ Primero se importó la base limpia y después se aplicaron los cambios locales e
 - Se importó el árbol `src/` del commit base a `core/engine/`: 515 archivos.
 - Se copió `LICENSE` de melonDS a `core/engine/LICENSE`.
 - Se copiaron los módulos CMake necesarios a `core/cmake/`: `FixInterfaceIncludes.cmake`, `MakeEmbed.cmake` y `FindVTune.cmake`. Son archivos de build sin cambios; su licencia es la del proyecto melonDS.
-- Se excluyó `src/frontend/` completo. No se conservó ningún archivo de ese directorio: el build de Android define `MELONDS_GL_HEADER=<GLES3/gl32.h>`, el build de PC desactiva el renderer OpenGL y `core/engine/CMakeLists.txt` no referencia ningún frontend. Por eso `frontend/glad/glad.h` no se importó y su cambio local (retirar una typedef no usada) no aplica.
+- Se excluyó `src/frontend/` completo. No se conservó ningún archivo de ese directorio. El renderer 3D OpenGL del motor fue eliminado el 2026-12-15; el build conserva GLES solo en la capa de presentación Android. Por eso `frontend/glad/glad.h` no se importó y su cambio local (retirar una typedef no usada) no aplica.
 - Las bibliotecas de terceros incluidas en el árbol de melonDS se conservan con sus licencias: ver `../THIRD_PARTY_NOTICES.md`.
 
 ## Cambios locales sobre la base upstream
 
-Hay 28 archivos del motor modificados. Todos conservan su encabezado original cuando existe y llevan un aviso de modificación fechado: `GPU3D_Soft.h` el 2026-12-14 y el port GLES con sus shaders el 2026-12-15.
+Hay archivos locales modificados y archivos históricos eliminados por PenguinDS. `GPU3D_Soft.h` conserva su aviso de modificación fechado 2026-12-14.
 
 1. `core/engine/GPU3D_Soft.h`: `Interpolator::Setup` precalcula un recíproco para la interpolación lineal y conserva una ruta de división entera de respaldo. Su equivalencia aritmética se documenta en `ANALISIS_RENDIMIENTO.md`, sección 18. La ganancia no quedó demostrada por una comparación A/B reproducible, por lo que no se considera una optimización validada.
-2. Port GLES 3.2 y presentación por textura compartida:
-   - `core/engine/GPU_OpenGL.cpp`, `core/engine/GPU_OpenGL.h`
-   - `core/engine/GPU2D_OpenGL.cpp`, `core/engine/GPU2D_OpenGL.h`
-   - `core/engine/GPU3D_OpenGL.cpp`
-   - `core/engine/OpenGLSupport.cpp`, `core/engine/OpenGLSupport.h`
-   - 20 shaders: `2DCompositorFS.glsl`, `2DCompositorVS.glsl`, `2DLayerPreFS.glsl`, `2DLayerPreVS.glsl`, `2DSpriteFS.glsl`, `2DSpritePreFS.glsl`, `2DSpritePreVS.glsl`, `2DSpriteVS.glsl`, `3DClearBitmapFS.glsl`, `3DClearFS.glsl`, `3DFinalPassEdgeFS.glsl`, `3DFinalPassFogFS.glsl`, `3DRenderFS.glsl`, `3DRenderVS.glsl`, `CaptureDownscaleFS.glsl`, `CaptureDownscaleVS.glsl`, `CaptureFS.glsl`, `CaptureVS.glsl`, `FinalPassFS.glsl`, `FinalPassVS.glsl`.
-   - Los shaders `3DClearBitmapVS.glsl`, `3DClearVS.glsl` y `3DFinalPassVS.glsl` no se modificaron y permanecen intactos.
+2. Eliminación histórica del renderer 3D OpenGL realizada el 2026-12-15:
+   - `core/engine/GPU_OpenGL.{cpp,h}`, `core/engine/GPU2D_OpenGL.{cpp,h}`, `core/engine/GPU3D_OpenGL.cpp`, `core/engine/OpenGLSupport.{cpp,h}`
+   - `core/engine/GPU3D_Compute.{cpp,h}`, `core/engine/GPU3D_Compute_shaders.h`, `core/engine/GPU3D_TexcacheOpenGL.{cpp,h}`, `core/engine/PlatformOGL.h`
+   - `core/engine/OpenGL_shaders/` completo.
+   - Archivos compartidos editados: `core/CMakeLists.txt`, `core/engine/CMakeLists.txt`, `core/src/Emulator.cpp`, `core/include/penguinds/Emulator.h` y el puente JNI Android.
 
-El detalle funcional del port GLES, los fences y el readback está en `ANALISIS_RENDIMIENTO.md`, sección 26. No se renombró el namespace `melonDS::` ni se refactorizó lógica del emulador.
+No se renombró el namespace `melonDS::` ni se refactorizó lógica ajena. La presentación Android `gl_renderer.cpp` conserva GLES 3.0 para mostrar frames y aplicar Nearest/Lineal.
 
 ## Auditoría de encabezados
 
@@ -60,11 +58,10 @@ El detalle funcional del port GLES, los fences y el readback está en `ANALISIS_
 - 223 archivos no tienen un encabezado explícito de copyright o licencia en sus primeras líneas. Todos provienen sin cambios de upstream y se agrupan así:
   - `net/`: 91 (libslirp y cabeceras de libpcap; llevan SPDX o texto de licencia en los archivos principales).
   - `teakra/`: 79 (MIT en `teakra/LICENSE`).
-  - `OpenGL_shaders/`: 24 (20 shaders modificados con aviso; los otros 4 archivos son 3 shaders y `CMakeLists.txt` de upstream, intactos).
   - `debug/`: 10 (GDB stub de melonDS; no se compila porque `ENABLE_GDBSTUB` está desactivado).
   - `fatfs/`: 5 (FatFs License en `fatfs/LICENSE.txt`).
   - `tiny-AES-c/`: 4 (Unlicense en `tiny-AES-c/unlicense.txt`).
-  - Un archivo cada uno: `ARMJIT_Global.cpp`, `blip-buf/blip_buf.h`, `CMakeLists.txt`, `FreeBIOS_Data.h`, `GPU3D_Texcache.cpp`, `GPU3D_Texcache.h`, `GPU3D_TexcacheOpenGL.cpp`, `GPU3D_TexcacheOpenGL.h`, `PlatformOGL.h` y `sha1/sha1.c` (dominio público).
+  - Un archivo cada uno: `ARMJIT_Global.cpp`, `blip-buf/blip_buf.h`, `CMakeLists.txt`, `FreeBIOS_Data.h`, `GPU3D_Texcache.cpp`, `GPU3D_Texcache.h` y `sha1/sha1.c` (dominio público).
 - La ausencia de encabezado por archivo en esos casos es una decisión de upstream (archivos de build, datos generados, shaders y bibliotecas con licencia aparte). No se añadieron ni quitaron encabezados ajenos.
 
 ## Bibliotecas incluidas en el motor
@@ -81,7 +78,7 @@ El detalle funcional del port GLES, los fences y el readback está en `ANALISIS_
 | libslirp | `core/engine/net/libslirp/` | BSD-3-Clause; algunos archivos MIT |
 | Cabeceras de libpcap | `core/engine/net/pcap/` | BSD-style (ver cada cabecera) |
 
-`core/engine/net/` está importado pero no se compila en los builds actuales; melonDS lo usa para LAN/netplay/WFC opcional. `core/engine/debug/` tampoco se compila. Los shaders de `core/engine/OpenGL_shaders/` son código de melonDS bajo GPL-3.0-or-later.
+`core/engine/net/` está importado pero no se compila en los builds actuales; melonDS lo usa para LAN/netplay/WFC opcional. `core/engine/debug/` tampoco se compila. Los shaders históricos eliminados formaron parte del port del motor bajo GPL-3.0-or-later.
 
 ## Política de cambios
 

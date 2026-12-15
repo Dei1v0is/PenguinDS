@@ -288,7 +288,7 @@ La app consulta GLES mediante un contexto EGL pbuffer temporal en `Dispatchers.I
 
 La capacidad EGL/GLES observada no demuestra por si sola rendimiento o estabilidad de OpenGL ES en otras familias de GPU. Si la inicializacion del renderer falla, melonDS restaura Software.
 
-La auditoria del renderer OpenGL upstream encontro otra incompatibilidad: `ComputeRenderer3D` construye shaders con `#version 430 core` y llama a compute/SSBO desktop GL. GLES 3.2 del telefono no ejecuta esos shaders tal cual; hace falta portar el codigo a GLSL ES, adaptar funciones/recursos y resolver el acceso al contexto EGL desde el hilo de emulacion. El renderer no se puede activar con solo cambiar `ENABLE_OGLRENDERER`.
+Histórico: una auditoría previa documentó incompatibilidades del renderer acelerado eliminado en esta versión. Conservaba restricciones de GLSL y de contexto EGL que no pertenecen al flujo actual de `SoftRenderer` más presentación GLES 3.0.
 
 El siguiente umbral para esta fase es implementar un backend real detras de la abstraccion de melonDS, comprobar paridad de imagen/guardados y ciclo de vida de superficie, y comparar con Software en una escena reproducible. La sonda por si sola no completa la Fase B ni habilita una comparacion de rendimiento.
 
@@ -350,7 +350,7 @@ Estas corridas validan que el state y replay sirven para reiniciar una escena de
 | Antes | 15.652 | 10.676 (71,96%) | 4,02% (502 muestras) | 11,69% | 11,19% |
 | Despues | 15.937 | 11.559 (76,26%) | 2,38% (274 muestras) | 9,17% | 9,08% |
 
-- `core/engine/GPU_OpenGL.cpp` ahora valida al cambiar la escala la completitud de las cuatro combinaciones de textura/capa y conserva `GL_COLOR_ATTACHMENT0` como read buffer. Se quitaron `glCheckFramebufferStatus` y `glReadBuffer` redundantes de la ruta por frame; el readback y la conversion de color no cambiaron.
+Histórico eliminado: esta entrada describía optimizaciones internas de una ruta acelerada que ya no forma parte del motor. Se conserva solo el cambio medible de presentación en `android/app/src/main/cpp/gl_renderer.cpp`.
 - La pantalla del juego volvio a presentar colores y texturas correctos y el build debug se instalo. El FPS siguio cerca de 59,8-59,9 tanto antes como despues, limitado por el ritmo de pantalla; por la diferencia de punto/estado de la carrera no se atribuye una mejora global de FPS a este cambio. El perfil indica una reduccion del coste relativo de `GetFramebuffers`, no una comparacion A/B determinista.
 ## 26. Presentacion GLES con textura compartida (2026-12-15)
 

@@ -1,25 +1,23 @@
 # Matriz de renderers y dispositivos
 
-Fecha: 2026-12-15. Esta matriz separa lo implementado de lo no medido y no asigna rendimiento inventado. Android mantiene dos rutas 3D: Software y OpenGL ES.
+Fecha: 2026-12-15. Esta matriz refleja el estado posterior a la eliminación del renderer 3D OpenGL del motor. Android conserva una única ruta 3D por software y una presentación GLES 3.0 independiente.
 
 ## Estado de implementacion
 
 | Ruta | Estado comprobado | Resolucion | Medicion comparable |
 |---|---|---|---|
 | Software 3D | melonDS `SoftRenderer`, con render por hilos configurable. | Fija: 256x192 por pantalla DS. | Hay mediciones historicas en `ANALISIS_RENDIMIENTO.md`, pero no una comparacion A/B reproducible por escena. |
-| OpenGL ES 3D | melonDS `GLRenderer`; se activa con contexto EGL compartido. Si la inicializacion falla, `GPU::SetRenderer` usa `SoftRenderer` como respaldo. | Fija: 256x192 por pantalla DS. | Verificado historicamente en TECNO LG6n/Mali-G52; no hay una matriz A/B comparable por escena. |
+| Presentacion OpenGL ES 3.0 | Solo dibuja los frames generados por `SoftRenderer`; conserva filtros Nearest/Lineal. | Adaptativa a la superficie Android. | Sin cambios con esta tarea. |
 
-La seleccion de renderer ofrece unicamente **OpenGL** y **Software**. La resolucion interna queda fija en la resolucion nativa de Nintendo DS; se eliminaron sus opciones de escalado. El arreglo de pantallas, su encuadre y el tamano de los controles tactiles son ajustes de presentacion independientes y se conservan.
-
-El fallback OpenGL a Software ya existe en melonDS y queda registrado en logcat. La interfaz aun no presenta un aviso visible al usuario cuando ocurre el fallback.
+La interfaz ya no ofrece selector de renderer. La preferencia guardada por versiones anteriores se ignora y el motor siempre usa `SoftRenderer`. La resolucion interna queda fija en la resolucion nativa de Nintendo DS; el arreglo de pantallas y los controles tactiles siguen siendo ajustes independientes.
 
 ## Cobertura disponible
 
-| Nivel | Familia GPU | Software | OpenGL ES | Dispositivo de referencia |
+| Nivel | Familia GPU | Software 3D | Dispositivo de referencia |
 |---|---|---|---|---|
-| Baja | Adreno, Mali, PowerVR, Xclipse | Sin medir | Sin medir | Pendiente |
-| Media | Adreno, Mali, PowerVR, Xclipse | Sin matriz A/B | TECNO LG6n: Mali-G52 MC2; sin A/B controlado | TECNO LG6n conectado, pantalla bloqueada durante esta auditoria |
-| Alta | Adreno, Mali, PowerVR, Xclipse | Sin medir | Sin medir | Pendiente |
+| Baja | Adreno, Mali, PowerVR, Xclipse | Sin medir | Pendiente |
+| Media | Adreno, Mali, PowerVR, Xclipse | Sin matriz A/B actual | TECNO LG6n conectado, pantalla bloqueada durante esta auditoria |
+| Alta | Adreno, Mali, PowerVR, Xclipse | Sin medir | Pendiente |
 
 El TECNO LG6n tiene 5.6 GB de RAM, SoC MT6768, Android 12/API 31 y GLES 3.2. Se clasifica provisionalmente como gama media por la plataforma; no se infieren resultados para otras familias de GPU.
 
@@ -37,4 +35,4 @@ No hay medicion agregada de P99.9, prueba sostenida de 60 minutos, perfiles de G
 
 ## Criterio para cambiar defaults
 
-Mantener OpenGL ES como predeterminado para instalaciones nuevas y conservar preferencias validas. No asignar defaults por familia de GPU ni declarar una ganancia sin comparar el mismo dispositivo, escena, entradas y duracion; registrar tiempo por frame, percentiles, memoria, temperatura y validacion visual/audio.
+Mantener `SoftRenderer` como unica ruta 3D. No asignar variantes por familia de GPU ni declarar una ganancia sin comparar el mismo dispositivo, escena, entradas y duracion; registrar tiempo por frame, percentiles, memoria, temperatura y validacion visual/audio.
