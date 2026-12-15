@@ -241,6 +241,7 @@ fun SettingsScreen(
         onSetUseJit = viewModel::setUseJit,
         onSetSyncRtc = viewModel::setSyncRtc,
         onSetThreadedRender = viewModel::setThreadedRender,
+        onSetEdgeMarkingEnabled = viewModel::setEdgeMarkingEnabled,
         onSetVideoFilter = viewModel::setVideoFilter,
         onSetShowFpsCounter = viewModel::setShowFpsCounter,
         onSetFpsPosition = viewModel::setFpsPosition,
@@ -321,6 +322,7 @@ fun SettingsScreenContent(
     onSetUseJit: (Boolean) -> Unit = {},
     onSetSyncRtc: (Boolean) -> Unit = {},
     onSetThreadedRender: (Boolean) -> Unit = {},
+    onSetEdgeMarkingEnabled: (Boolean) -> Unit = {},
     onSetVideoFilter: (VideoFilterMode) -> Unit = {},
     onSetShowFpsCounter: (Boolean) -> Unit = {},
     onSetFpsPosition: (FpsCounterPosition) -> Unit = {},
@@ -461,6 +463,7 @@ fun SettingsScreenContent(
                             SettingsPane.VIDEO -> VideoSettingsPane(
                                 config = config,
                                 onSetThreadedRender = onSetThreadedRender,
+                                onSetEdgeMarkingEnabled = onSetEdgeMarkingEnabled,
                                 onSetVideoFilter = onSetVideoFilter,
                                 onSetShowFpsCounter = onSetShowFpsCounter,
                                 onSetFpsPosition = onSetFpsPosition,
@@ -1018,6 +1021,7 @@ fun VideoSettingsScreen(
         VideoSettingsPane(
             config = config,
             onSetThreadedRender = viewModel::setThreadedRender,
+            onSetEdgeMarkingEnabled = viewModel::setEdgeMarkingEnabled,
             onSetVideoFilter = viewModel::setVideoFilter,
             onSetShowFpsCounter = viewModel::setShowFpsCounter,
             onSetFpsPosition = viewModel::setFpsPosition,
@@ -1032,6 +1036,7 @@ fun VideoSettingsScreen(
 fun VideoSettingsPane(
     config: PenguinDSConfig,
     onSetThreadedRender: (Boolean) -> Unit,
+    onSetEdgeMarkingEnabled: (Boolean) -> Unit = {},
     onSetVideoFilter: (VideoFilterMode) -> Unit,
     onSetShowFpsCounter: (Boolean) -> Unit,
     onSetFpsPosition: (FpsCounterPosition) -> Unit,
@@ -1093,6 +1098,13 @@ fun VideoSettingsPane(
                             )
                         },
                         onCheckedChange = onSetThreadedRender,
+                    )
+                    SettingsSwitchItem(
+                        title = stringResource(id = R.string.settings_video_edge_marking_title),
+                        subtitle = stringResource(id = R.string.settings_video_edge_marking_sub),
+                        iconPainter = painterResource(id = R.drawable.ic_layers),
+                        checked = config.edgeMarkingEnabled,
+                        onCheckedChange = onSetEdgeMarkingEnabled,
                     )
                     val filterLabel = when (config.videoFilter) {
                         VideoFilterMode.NEAREST -> stringResource(id = R.string.settings_video_filter_nearest)

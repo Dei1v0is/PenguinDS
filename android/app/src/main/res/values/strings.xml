@@ -146,7 +146,7 @@
     <!-- System -->
     <string name="settings_advanced_options">Advanced options</string>
     <string name="settings_system_advanced_sub">Custom BIOS, JIT compiler and RTC synchronization</string>
-    <string name="settings_video_advanced_sub">Renderer, threaded rendering and screen filter</string>
+    <string name="settings_video_advanced_sub">Software renderer options and screen filter</string>
     <string name="settings_section_firmware">Firmware settings</string>
     <string name="settings_username_title">Username</string>
     <string name="settings_username_label">Console username (max. 10 characters)</string>
@@ -184,6 +184,8 @@
     <!-- Video -->
     <string name="settings_video_threaded_title">Threaded rendering</string>
     <string name="settings_video_threaded_sub">Runs software 3D rendering on a dedicated thread.</string>
+    <string name="settings_video_edge_marking_title">3D edge marking</string>
+    <string name="settings_video_edge_marking_sub">Apply outlines requested by games. Turning this off may change the image; performance impact is pending device testing.</string>
     <string name="settings_video_filter_title">Screen filter</string>
     <string name="settings_video_filter_nearest">Nearest neighbor (sharp pixels)</string>
     <string name="settings_video_filter_linear">Linear (smooth)</string>

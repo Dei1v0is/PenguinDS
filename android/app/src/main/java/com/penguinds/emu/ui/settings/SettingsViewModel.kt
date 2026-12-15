@@ -222,6 +222,10 @@ class SettingsViewModel(
         preferences.setThreadedRender(enabled)
     }
 
+    fun setEdgeMarkingEnabled(enabled: Boolean) = launchUpdate {
+        preferences.setEdgeMarkingEnabled(enabled)
+    }
+
     fun setVideoFilter(filter: VideoFilterMode) = launchUpdate {
         preferences.setVideoFilter(filter)
     }

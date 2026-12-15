@@ -40,10 +40,11 @@ Primero se importó la base limpia y después se aplicaron los cambios locales e
 
 ## Cambios locales sobre la base upstream
 
-Hay archivos locales modificados y archivos históricos eliminados por PenguinDS. `GPU3D_Soft.h` conserva su aviso de modificación fechado 2026-12-14.
+Hay archivos locales modificados y archivos históricos eliminados por PenguinDS. Cada cambio nuevo conserva el aviso original y añade su fecha de modificación.
 
 1. `core/engine/GPU3D_Soft.h`: `Interpolator::Setup` precalcula un recíproco para la interpolación lineal y conserva una ruta de división entera de respaldo. Su equivalencia aritmética se documenta en `ANALISIS_RENDIMIENTO.md`, sección 18. La ganancia no quedó demostrada por una comparación A/B reproducible, por lo que no se considera una optimización validada.
-2. Eliminación histórica del renderer 3D OpenGL realizada el 2026-12-15:
+2. El 2026-12-15 se añadió una opción de ejecución para omitir el pase de marcado de bordes del rasterizador por software. El valor predeterminado conserva el render actual. Se modificaron `core/engine/GPU.h`, `core/engine/GPU_Soft.cpp`, `core/engine/GPU3D_Soft.cpp` y `core/engine/GPU3D_Soft.h`; el efecto de rendimiento queda pendiente de medir en dispositivo.
+3. Eliminación histórica del renderer 3D OpenGL realizada el 2026-12-15:
    - `core/engine/GPU_OpenGL.{cpp,h}`, `core/engine/GPU2D_OpenGL.{cpp,h}`, `core/engine/GPU3D_OpenGL.cpp`, `core/engine/OpenGLSupport.{cpp,h}`
    - `core/engine/GPU3D_Compute.{cpp,h}`, `core/engine/GPU3D_Compute_shaders.h`, `core/engine/GPU3D_TexcacheOpenGL.{cpp,h}`, `core/engine/PlatformOGL.h`
    - `core/engine/OpenGL_shaders/` completo.
@@ -54,7 +55,7 @@ No se renombró el namespace `melonDS::` ni se refactorizó lógica ajena. La pr
 ## Auditoría de encabezados
 
 - `core/engine/` contiene 516 archivos (515 del árbol `src/` más `LICENSE`).
-- Los 28 archivos modificados conservan su encabezado original cuando existe y llevan el aviso de modificación fechado.
+- Los 31 archivos modificados conservan su encabezado original cuando existe y llevan el aviso de modificación fechado.
 - 223 archivos no tienen un encabezado explícito de copyright o licencia en sus primeras líneas. Todos provienen sin cambios de upstream y se agrupan así:
   - `net/`: 91 (libslirp y cabeceras de libpcap; llevan SPDX o texto de licencia en los archivos principales).
   - `teakra/`: 79 (MIT en `teakra/LICENSE`).

@@ -146,7 +146,7 @@
     <!-- Sistema -->
     <string name="settings_advanced_options">Opciones avanzadas</string>
     <string name="settings_system_advanced_sub">BIOS personalizada, compilador JIT y sincronización RTC</string>
-    <string name="settings_video_advanced_sub">Renderer, renderizado con hilos y filtro de pantalla</string>
+    <string name="settings_video_advanced_sub">Opciones del renderer de software y filtro de pantalla</string>
     <string name="settings_section_firmware">Configuración del firmware</string>
     <string name="settings_username_title">Nombre de usuario</string>
     <string name="settings_username_label">Nombre de usuario de la consola (máx. 10 caracteres)</string>
@@ -184,6 +184,8 @@
     <!-- Video -->
     <string name="settings_video_threaded_title">Renderizado con hilos</string>
     <string name="settings_video_threaded_sub">Ejecuta el renderizado 3D por software en un hilo dedicado.</string>
+    <string name="settings_video_edge_marking_title">Marcado de bordes 3D</string>
+    <string name="settings_video_edge_marking_sub">Aplica los contornos que solicitan los juegos. Desactivarlo puede cambiar la imagen; su efecto en el rendimiento está pendiente de medir en un dispositivo.</string>
     <string name="settings_video_filter_title">Filtro de pantalla</string>
     <string name="settings_video_filter_nearest">Vecino más cercano (píxeles nítidos)</string>
     <string name="settings_video_filter_linear">Lineal (suavizado)</string>

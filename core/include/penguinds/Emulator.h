@@ -48,6 +48,7 @@ struct Config {
     bool useJit = true;                      // activo en arm64 cuando JIT_ENABLED esta definido
     bool syncRtc = true;                     // sincronizar reloj RTC con la hora del sistema
     bool threadedRender = true;              // renderer 3D por software en hilo aparte
+    bool disableEdgeMarking = false;         // conservar el pase de contornos por defecto
     int audioSampleRate = 48000;
     int audioInterpolation = 0;              // 0=None, 1=Linear, 2=Cosine, 3=Cubic
     int audioBitDepth = 0;                   // 0=Auto, 1=10-bit, 2=16-bit

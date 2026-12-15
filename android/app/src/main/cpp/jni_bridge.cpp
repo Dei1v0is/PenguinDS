@@ -297,6 +297,7 @@ Java_com_penguinds_emu_NativeBridge_configureEngine(
     jobject,
     jboolean useJit,
     jboolean threadedRender,
+    jboolean disableEdgeMarking,
     jint fastForwardMultiplier,
     jboolean audioEnabled,
     jint audioInterpolation,
@@ -317,6 +318,7 @@ Java_com_penguinds_emu_NativeBridge_configureEngine(
     const std::string username = ToStd(env, firmwareUsername);
     g_lastConfig.useJit = (useJit == JNI_TRUE);
     g_lastConfig.threadedRender = (threadedRender == JNI_TRUE);
+    g_lastConfig.disableEdgeMarking = (disableEdgeMarking == JNI_TRUE);
     g_lastConfig.fastForwardMultiplier = fastForwardMultiplier;
     g_lastConfig.audioInterpolation = std::clamp<int>(audioInterpolation, 0, 3);
     g_lastConfig.audioBitDepth = std::clamp<int>(audioBitDepth, 0, 2);

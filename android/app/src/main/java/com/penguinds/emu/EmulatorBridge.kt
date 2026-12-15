@@ -84,6 +84,7 @@ object NativeEmulatorBridge : EmulatorBridge {
         NativeBridge.configureEngine(
             useJit = config.useJit,
             threadedRender = config.threadedRender,
+            disableEdgeMarking = !config.edgeMarkingEnabled,
             fastForwardMultiplier = config.fastForwardMultiplier,
             audioEnabled = config.audioEnabled,
             audioInterpolation = config.audioInterpolation.nativeCode,

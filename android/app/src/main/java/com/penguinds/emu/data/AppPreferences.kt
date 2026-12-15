@@ -92,6 +92,7 @@ class AppPreferences(private val context: Context) {
         // Video
         val INTERNAL_RESOLUTION = internalResolutionPreferenceKey
         val THREADED_RENDER = booleanPreferencesKey("threaded_render")
+        val EDGE_MARKING_ENABLED = booleanPreferencesKey("edge_marking_enabled")
         val VIDEO_FILTER = stringPreferencesKey("video_filter")
         val SHOW_FPS = booleanPreferencesKey("show_fps")
         val FPS_POSITION = stringPreferencesKey("fps_position")
@@ -146,6 +147,7 @@ class AppPreferences(private val context: Context) {
             SYNC_RTC.name to Boolean::class.javaObjectType,
             INTERNAL_RESOLUTION.name to Int::class.javaObjectType,
             THREADED_RENDER.name to Boolean::class.javaObjectType,
+            EDGE_MARKING_ENABLED.name to Boolean::class.javaObjectType,
             VIDEO_FILTER.name to String::class.java,
             SHOW_FPS.name to Boolean::class.javaObjectType,
             FPS_POSITION.name to String::class.java,
@@ -250,6 +252,7 @@ class AppPreferences(private val context: Context) {
             useJit = prefs[Keys.USE_JIT] ?: true,
             syncRtc = prefs[Keys.SYNC_RTC] ?: true,
             threadedRender = prefs[Keys.THREADED_RENDER] ?: true,
+            edgeMarkingEnabled = prefs[Keys.EDGE_MARKING_ENABLED] ?: true,
             videoFilter = filter,
             showFpsCounter = prefs[Keys.SHOW_FPS] ?: false,
             fpsPosition = fpsPos,
@@ -448,6 +451,10 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setThreadedRender(enabled: Boolean) {
         context.penguindsDataStore.edit { it[Keys.THREADED_RENDER] = enabled }
+    }
+
+    suspend fun setEdgeMarkingEnabled(enabled: Boolean) {
+        context.penguindsDataStore.edit { it[Keys.EDGE_MARKING_ENABLED] = enabled }
     }
 
     suspend fun setVideoFilter(filter: VideoFilterMode) {

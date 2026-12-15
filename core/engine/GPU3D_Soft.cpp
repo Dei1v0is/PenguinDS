@@ -14,6 +14,8 @@
 
     You should have received a copy of the GNU General Public License along
     with melonDS. If not, see http://www.gnu.org/licenses/.
+
+    Modified by PenguinDS (2026-12-15): added a runtime switch for edge marking.
 */
 
 #include "GPU3D_Soft.h"
@@ -136,6 +138,11 @@ void SoftRenderer3D::SetThreaded(bool threaded) noexcept
         SetupRenderThread();
         EnableRenderThread();
     }
+}
+
+void SoftRenderer3D::SetEdgeMarkingEnabled(bool enabled) noexcept
+{
+    EdgeMarkingEnabled.store(enabled, std::memory_order_relaxed);
 }
 
 void SoftRenderer3D::TextureLookup(u32 texparam, u32 texpal, s16 s, s16 t, u16* color, u8* alpha) const
@@ -1456,7 +1463,8 @@ void SoftRenderer3D::ScanlineFinalPass(s32 y)
     // clearing all polygon fog flags if the master flag isn't set?
     // merging all final pass loops into one?
 
-    if (GPU3D.RenderDispCnt & (1<<5))
+    if (EdgeMarkingEnabled.load(std::memory_order_relaxed) &&
+        (GPU3D.RenderDispCnt & (1<<5)))
     {
         // edge marking
         // only applied to topmost pixels
