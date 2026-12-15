@@ -86,7 +86,7 @@ Build tooling (Android Gradle Plugin 9.5.3, Kotlin 2.2.10, Gradle 9.6.0, SDK CMa
 
 ## Access from the app
 
-The Android build bundles this document as an asset (`THIRD_PARTY_NOTICES.md`) and the GPLv3 text as `res/raw/gplv3_license.txt`. The About screen exposes both: "Source code and license" opens the license (or the repository URL once configured) and "Third-party notices" opens this document (or the repository copy once configured).
+The Android build bundles this document as an asset (`THIRD_PARTY_NOTICES.md`) and the GPLv3 text as `res/raw/gplv3_license.txt`. The About screen links "Source code and license" to https://github.com/Dei1v0is/PenguinDS and "Third-party notices" to https://github.com/Dei1v0is/PenguinDS/blob/main/THIRD_PARTY_NOTICES.md. If those URLs are cleared from the resources, it opens the bundled copies instead.
 
 ## Not distributed
 

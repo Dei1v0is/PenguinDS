@@ -334,8 +334,8 @@
     <string name="about_source_pending">El repositorio aún no tiene una URL pública. Mientras tanto, estos botones abren la licencia GPLv3 y los avisos de terceros incluidos en la app.</string>
     <string name="about_notices_title">Avisos de terceros</string>
     <string name="about_document_error">No se pudo abrir el documento.</string>
-    <string name="penguinds_source_url" translatable="false" />
-    <string name="penguinds_notices_url" translatable="false" />
+    <string name="penguinds_source_url" translatable="false">https://github.com/Dei1v0is/PenguinDS</string>
+    <string name="penguinds_notices_url" translatable="false">https://github.com/Dei1v0is/PenguinDS/blob/main/THIRD_PARTY_NOTICES.md</string>
     <string name="license_title">Licencia GNU GPLv3</string>
 
     <!-- Accesibilidad -->
