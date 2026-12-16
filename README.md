@@ -1,14 +1,20 @@
 # PenguinDS
 
-Emulador de Nintendo DS para Android, simple, rápido y optimizado para gama baja (`arm64-v8a`).
+**PenguinDS** es un emulador de Nintendo DS (NDS) para Android, enfocado en ser simple, rápido y usable en dispositivos de gama baja (`arm64-v8a`).
 
-> PenguinDS es un proyecto independiente, sin relación oficial con Nintendo ni con melonDS. Su motor de emulación (`core/engine/`) se deriva de [melonDS](https://github.com/melonDS-emu/melonDS) y conserva sus avisos de copyright y su licencia, **GNU GPL v3 o posterior**.
+> Proyecto independiente, sin relación oficial con Nintendo ni con melonDS. El motor de emulación (`core/engine/`) se deriva de [melonDS](https://github.com/melonDS-emu/melonDS) y conserva sus avisos de copyright y su licencia, **GNU GPL v3 o posterior**.
 > Código fuente: [`core/`](core/) y [`android/`](android/) · Licencia: [LICENSE](LICENSE) ([GNU GPLv3](https://www.gnu.org/licenses/gpl-3.0.html)) · Avisos: [NOTICE.md](NOTICE.md) · Terceros: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## Descarga
+
+- Última versión (APK): https://github.com/Dei1v0is/PenguinDS/releases/latest
+- Requiere Android en un dispositivo **arm64-v8a**.
+- No se incluyen ROMs, BIOS ni firmware propietarios.
 
 ## Características principales
 
 - **Interfaz Material 3 en Jetpack Compose** con identidad azul PenguinDS (modo claro, oscuro y sistema; interfaz completamente en español).
-- **Biblioteca de ROMs**: escaneo en segundo plano por SAF (`ACTION_OPEN_DOCUMENT_TREE`), lectura rápida de título e ícono 32×32 desde el banner `.nds`, búsqueda en vivo, orden A–Z / Z–A y caché en disco + memoria para arranque instantáneo.
+- **Biblioteca de ROMs**: escaneo en segundo plano por SAF (`ACTION_OPEN_DOCUMENT_TREE`), lectura rápida de título e ícono 32x32 desde el banner `.nds`, búsqueda en vivo, orden A-Z / Z-A y caché en disco + memoria para arranque instantáneo.
 - **Emulación optimizada**: JIT ARM64 + FastMemory, `SoftRenderer` con render 3D por hilos y opción para omitir el marcado de bordes 3D, presentación OpenGL ES 3.0 con filtro Nearest/Lineal, audio Oboe de baja latencia y micrófono configurable (silencio, ruido blanco o micrófono del dispositivo).
 - **Menú de pausa y estados**: 5 ranuras de savestates por juego con miniatura y fecha, ajustes rápidos en vivo, reinicio y volcado automático + forzado de `.sav` al pausar, pasar a segundo plano y salir.
 - **Configuración completa con DataStore**: General, ROMs, Archivos de guardado (incluida opción *Usar carpeta de la ROM*), Sistema (firmware, BIOS/firmware personalizado opcional aportado por el usuario, JIT, RTC), Video (filtro, omisión de fotogramas, marcado de bordes y diagnóstico), Audio y Entrada (diseño/escala/opacidad táctil, háptica y mapeo de teclas físicas).
@@ -34,7 +40,7 @@ PenguinDS/
 
 El namespace `melonDS::` se mantiene por ahora en el motor y en `Platform.cpp`; renombrarlo es una tarea planificada aparte.
 
-## Primeros pasos (Windows)
+## Compilar (Windows)
 
 1. Instala **Git para Windows** y **Android Studio**.
 2. Clona el repositorio. No se necesitan submódulos: el motor ya está en `core/engine/`.
