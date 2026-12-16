@@ -32,12 +32,12 @@ namespace NDSCart
 {
 
 CartRetailIR::CartRetailIR(const u8* rom, u32 len, u32 chipid, u32 irversion, bool badDSiDump, ROMListEntry romparams, std::unique_ptr<u8[]>&& sram, u32 sramlen, void* userdata) :
-    CartRetailIR(CopyToUnique(rom, len), len, chipid, irversion, badDSiDump, romparams, std::move(sram), sramlen, userdata)
+    CartRetailIR(penguinds::MakeRomBuffer(CopyToUnique(rom, len)), len, chipid, irversion, badDSiDump, romparams, std::move(sram), sramlen, userdata)
 {
 }
 
 CartRetailIR::CartRetailIR(
-    std::unique_ptr<u8[]>&& rom,
+    penguinds::RomBuffer&& rom,
     u32 len,
     u32 chipid,
     u32 irversion,

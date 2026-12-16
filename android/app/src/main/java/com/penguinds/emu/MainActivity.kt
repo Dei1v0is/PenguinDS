@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.content.pm.ActivityInfo
 import android.content.ComponentCallbacks2
+import android.content.Intent
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -26,6 +27,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.MutableStateFlow
 import com.penguinds.emu.ui.navigation.PenguinDSNavGraph
 import com.penguinds.emu.ui.romlist.RomListViewModel
 import com.penguinds.emu.ui.settings.SettingsViewModel
@@ -34,6 +36,7 @@ import com.penguinds.emu.ui.updates.AutomaticUpdatePrompt
 import com.penguinds.emu.data.RomCache
 
 class MainActivity : AppCompatActivity() {
+    private val resumeShortcut = MutableStateFlow<ResumeRomRequest?>(null)
 
     object GameOrientationPolicy {
         fun requestedOrientation(): Int = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
@@ -63,6 +66,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
+        resumeShortcut.value = LastPlayedRomShortcut.request(intent)
         requestedOrientation = GameOrientationPolicy.requestedOrientation()
         normalizeApplicationLocale()
         val startupTime = SystemClock.uptimeMillis()
@@ -86,6 +90,7 @@ class MainActivity : AppCompatActivity() {
         setContent {
             val config by settingsViewModel.config.collectAsStateWithLifecycle()
             val isConfigLoaded by settingsViewModel.isConfigLoaded.collectAsStateWithLifecycle()
+            val shortcutRequest by resumeShortcut.collectAsStateWithLifecycle()
 
             PenguinDSTheme(themeMode = config.themeMode) {
                 if (!NativeEmulatorBridge.isAvailable) {
@@ -108,6 +113,8 @@ class MainActivity : AppCompatActivity() {
                     PenguinDSNavGraph(
                         settingsViewModel = settingsViewModel,
                         romListViewModel = romListViewModel,
+                        resumeShortcut = shortcutRequest,
+                        onResumeShortcutHandled = { resumeShortcut.value = null },
                     )
                     AutomaticUpdatePrompt(
                         isConfigLoaded = isConfigLoaded,
@@ -117,5 +124,11 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        resumeShortcut.value = LastPlayedRomShortcut.request(intent)
     }
 }

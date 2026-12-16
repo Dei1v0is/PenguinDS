@@ -380,10 +380,15 @@ bool ValidateROM(u32 romlen, NDSHeader& header)
 
 std::unique_ptr<CartCommon> ParseROM(const u8* romdata, u32 romlen, void* userdata, std::optional<NDSCartArgs>&& args)
 {
-    return ParseROM(CopyToUnique(romdata, romlen), romlen, userdata, std::move(args));
+    return ParseROM(penguinds::MakeRomBuffer(CopyToUnique(romdata, romlen)), romlen, userdata, std::move(args));
 }
 
 std::unique_ptr<CartCommon> ParseROM(std::unique_ptr<u8[]>&& romdata, u32 romlen, void* userdata, std::optional<NDSCartArgs>&& args)
+{
+    return ParseROM(penguinds::MakeRomBuffer(std::move(romdata)), romlen, userdata, std::move(args));
+}
+
+std::unique_ptr<CartCommon> ParseROM(penguinds::RomBuffer&& romdata, u32 romlen, void* userdata, std::optional<NDSCartArgs>&& args)
 {
     if (romdata == nullptr)
     {

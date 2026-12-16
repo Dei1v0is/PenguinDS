@@ -14,6 +14,8 @@
 
     You should have received a copy of the GNU General Public License along
     with melonDS. If not, see http://www.gnu.org/licenses/.
+
+    Modified by PenguinDS (2026-12-15): added optional SRAM payloads in version 14.1.
 */
 
 #ifndef SAVESTATE_H
@@ -25,7 +27,7 @@
 #include "types.h"
 
 #define SAVESTATE_MAJOR 14
-#define SAVESTATE_MINOR 0
+#define SAVESTATE_MINOR 1
 
 // bitmask for the savestate config word
 enum
@@ -48,6 +50,8 @@ public:
     bool Error;
 
     bool Saving;
+    bool IncludeSRAM = true;
+    bool SRAMIncluded = true;
 
     u32 CurSection;
 

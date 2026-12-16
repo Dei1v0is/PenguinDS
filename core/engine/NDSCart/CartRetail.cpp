@@ -33,11 +33,11 @@ namespace NDSCart
 // SRAM TODO: emulate write delays???
 
 CartRetail::CartRetail(const u8* rom, u32 len, u32 chipid, bool badDSiDump, ROMListEntry romparams, std::unique_ptr<u8[]>&& sram, u32 sramlen, void* userdata, melonDS::NDSCart::CartType type) :
-    CartRetail(CopyToUnique(rom, len), len, chipid, badDSiDump, romparams, std::move(sram), sramlen, userdata, type)
+    CartRetail(penguinds::MakeRomBuffer(CopyToUnique(rom, len)), len, chipid, badDSiDump, romparams, std::move(sram), sramlen, userdata, type)
 {
 }
 
-CartRetail::CartRetail(std::unique_ptr<u8[]>&& rom, u32 len, u32 chipid, bool badDSiDump, ROMListEntry romparams, std::unique_ptr<u8[]>&& sram, u32 sramlen, void* userdata, melonDS::NDSCart::CartType type) :
+CartRetail::CartRetail(penguinds::RomBuffer&& rom, u32 len, u32 chipid, bool badDSiDump, ROMListEntry romparams, std::unique_ptr<u8[]>&& sram, u32 sramlen, void* userdata, melonDS::NDSCart::CartType type) :
     CartCommon(std::move(rom), len, chipid, badDSiDump, romparams, type, userdata)
 {
     LenientAddressing = false;
@@ -111,22 +111,31 @@ void CartRetail::DoSavestate(Savestate* file)
 {
     CartCommon::DoSavestate(file);
 
-    // we reload the SRAM contents.
-    // it should be the same file, but the contents may change
-
-    u32 oldlen = SRAMLength;
-
-    file->Var32(&SRAMLength);
-    if (SRAMLength != oldlen)
+    bool includeSram = file->Saving ? file->IncludeSRAM : true;
+    if (file->IsAtLeastVersion(14, 1))
     {
-        Log(LogLevel::Warn, "savestate: VERY BAD!!!! SRAM LENGTH DIFFERENT. %d -> %d\n", oldlen, SRAMLength);
-        Log(LogLevel::Warn, "oh well. loading it anyway. adsfgdsf\n");
-
-        SRAM = SRAMLength ? std::make_unique<u8[]>(SRAMLength) : nullptr;
+        u8 savedSramIncluded = file->Saving && includeSram ? 1 : 0;
+        file->Var8(&savedSramIncluded);
+        includeSram = savedSramIncluded != 0;
     }
-    if (SRAMLength)
+
+    file->SRAMIncluded = includeSram;
+    if (includeSram)
     {
-        file->VarArray(SRAM.get(), SRAMLength);
+        const u32 oldlen = SRAMLength;
+        file->Var32(&SRAMLength);
+        if (SRAMLength != oldlen)
+        {
+            Log(LogLevel::Warn, "savestate: SRAM LENGTH DIFFERENT. %d -> %d\n", oldlen, SRAMLength);
+            SRAM = SRAMLength ? std::make_unique<u8[]>(SRAMLength) : nullptr;
+        }
+        if (SRAMLength)
+            file->VarArray(SRAM.get(), SRAMLength);
+    }
+    else
+    {
+        u32 savedSramLength = SRAMLength;
+        file->Var32(&savedSramLength);
     }
 
     // SPI status shito
@@ -139,7 +148,12 @@ void CartRetail::DoSavestate(Savestate* file)
     file->Var32(&SRAMSaveAddr);
     file->Var32(&SRAMSaveLen);
 
-    if ((!file->Saving) && SRAM)
+    if (!file->Saving && !includeSram)
+    {
+        SRAMSaveAddr = 0;
+        SRAMSaveLen = 0;
+    }
+    else if (!file->Saving && SRAM)
         Platform::WriteNDSSave(SRAM.get(), SRAMLength, 0, SRAMLength, UserData);
 }
 

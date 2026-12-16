@@ -54,6 +54,7 @@ import com.penguinds.emu.ui.theme.PenguinDSDestructiveConfirmDialog
 import com.penguinds.emu.ui.theme.PenguinDSTheme
 import org.junit.Rule
 import org.junit.Test
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.runner.RunWith
 import org.robolectric.RuntimeEnvironment
@@ -377,7 +378,6 @@ class ResponsiveScreenshotTest {
                     config = PenguinDSConfig(),
                     isSustainedPerformanceSupported = true,
                     onSetThemeMode = {},
-                    onSetFastForwardMultiplier = {},
                     onSetSustainedPerformanceMode = {},
                     contentPadding = settingsContentPadding(innerPadding),
                     onSetReceiveUpdates = { updatesEnabled = it },
@@ -514,7 +514,7 @@ class ResponsiveScreenshotTest {
             "Ajustes rápidos",
             "Reiniciar",
             "Salir",
-        ).forEach { composeRule.onNodeWithText(it).assertIsDisplayed() }
+        ).forEach { composeRule.onNodeWithText(it).performScrollTo().assertIsDisplayed() }
         composeRule.onNodeWithText("Mostrar pantallas: Ambas").assertDoesNotExist()
         composeRule.onNodeWithText("Controles: Debajo").assertDoesNotExist()
         composeRule.onRoot().captureRoboImage()
@@ -660,6 +660,32 @@ class ResponsiveScreenshotTest {
             .assertHeightIsAtLeast(48.dp)
         composeRule.onNodeWithText("Cerrar").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
         composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    @Config(qualifiers = "es-w360dp-h780dp-port-xhdpi")
+    fun videoSettingsExposePercentageFastForwardSpeeds() {
+        var selectedSpeed: Int? = null
+        setPenguinDSContent {
+            SettingsScaffold(title = "Video", onNavigateBack = {}) { innerPadding ->
+                VideoSettingsPane(
+                    config = PenguinDSConfig(),
+                    onSetThreadedRender = {},
+                    onSetFastForwardMultiplier = { selectedSpeed = it },
+                    onSetVideoFilter = {},
+                    onSetShowFpsCounter = {},
+                    onSetFpsPosition = {},
+                    contentPadding = settingsContentPadding(innerPadding),
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Velocidad de avance rápido")
+            .performScrollTo()
+            .performClick()
+        composeRule.onNodeWithText("50%").assertIsDisplayed()
+        composeRule.onNodeWithText("150%").performClick()
+        composeRule.runOnIdle { assertEquals(150, selectedSpeed) }
     }
 
     @Test

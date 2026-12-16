@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.BoxWithConstraintsScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -43,6 +44,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -60,7 +62,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -79,6 +81,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -647,6 +650,7 @@ fun PenguinDSListRow(
     } else {
         Color.Transparent
     }
+    val hasLeadingContent = leadingContent != null || iconVector != null || iconPainter != null
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -669,7 +673,7 @@ fun PenguinDSListRow(
                     contentAlignment = Alignment.Center,
                     content = leadingContent,
                 )
-            } else {
+            } else if (iconVector != null || iconPainter != null) {
                 PenguinDSIconBox(
                     iconVector = iconVector,
                     iconPainter = iconPainter,
@@ -679,8 +683,9 @@ fun PenguinDSListRow(
                     enabled = enabled,
                 )
             }
-
-            Spacer(modifier = Modifier.width(iconSpacing))
+            if (hasLeadingContent) {
+                Spacer(modifier = Modifier.width(iconSpacing))
+            }
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -732,7 +737,9 @@ fun PenguinDSListRow(
 
         if (showDivider) {
             HorizontalDivider(
-                modifier = Modifier.padding(start = PenguinDSDimens.RowDividerInset),
+                modifier = Modifier.padding(
+                    start = if (hasLeadingContent) PenguinDSDimens.RowDividerInset else 0.dp,
+                ),
                 thickness = 0.5.dp,
                 color = MaterialTheme.colorScheme.outlineVariant,
             )
@@ -873,8 +880,6 @@ fun PenguinDSAccordionSection(
         PenguinDSListRow(
             title = title,
             subtitle = subtitle,
-            iconVector = iconVector,
-            iconPainter = iconPainter,
             showDivider = expanded,
             rowModifier = Modifier.semantics { stateDescription = stateLabel },
             onClick = { expanded = !expanded },
@@ -932,7 +937,7 @@ fun PenguinDSSearchField(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
-                imageVector = Icons.Rounded.Search,
+                imageVector = Icons.Outlined.Search,
                 contentDescription = null,
                 tint = extendedColors.onBrand.copy(alpha = 0.92f),
                 modifier = Modifier.size(PenguinDSDimens.ButtonIconSize),
@@ -992,6 +997,7 @@ fun PenguinDSModalDialog(
     alignment: Alignment = Alignment.Center,
     scrimAlpha: Float = 0.6f,
     surfaceAlpha: Float = 1f,
+    overlay: (@Composable BoxWithConstraintsScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Dialog(
@@ -999,12 +1005,23 @@ fun PenguinDSModalDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+        DisposableEffect(dialogWindow) {
+            val originalDimAmount = dialogWindow?.attributes?.dimAmount
+            onDispose {
+                if (originalDimAmount != null) {
+                    dialogWindow?.setDimAmount(originalDimAmount)
+                }
+            }
+        }
         SideEffect {
             dialogWindow?.setDimAmount(scrimAlpha)
             dialogWindow?.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
         }
         BoxWithConstraints(
-            modifier = Modifier.fillMaxSize().imePadding(),
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .imePadding(),
             contentAlignment = alignment,
         ) {
             val isCompactWidth = maxWidth < PenguinDSDimens.CompactWidthThreshold
@@ -1033,6 +1050,7 @@ fun PenguinDSModalDialog(
                     content = content,
                 )
             }
+            overlay?.invoke(this)
         }
     }
 }
@@ -1085,20 +1103,14 @@ fun PenguinDSActionDialog(
                     )
                 }
             }
-            PenguinDSCard(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f, fill = false),
-                containerAlpha = actionsContainerAlpha,
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(8.dp)
-                        .verticalScroll(rememberScrollState()),
-                    content = actions,
-                )
-            }
+                    .weight(1f, fill = false)
+                    .graphicsLayer { alpha = actionsContainerAlpha }
+                    .verticalScroll(rememberScrollState()),
+                content = actions,
+            )
             Row(
                 modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = footerAlpha },
                 horizontalArrangement = Arrangement.End,
@@ -1241,6 +1253,8 @@ fun PenguinDSEmptyState(
     iconVector: ImageVector? = null,
     iconPainter: Painter? = null,
     tintIconPainter: Boolean = true,
+    iconContainerSize: Dp = PenguinDSDimens.EmptyStateIconContainer,
+    iconSize: Dp = PenguinDSDimens.EmptyStateIconSize,
     isError: Boolean = false,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
@@ -1260,7 +1274,7 @@ fun PenguinDSEmptyState(
         ) {
             Box(
                 modifier = Modifier
-                    .size(PenguinDSDimens.EmptyStateIconContainer)
+                    .size(iconContainerSize)
                     .clip(CircleShape)
                     .background(circleBg),
                 contentAlignment = Alignment.Center,
@@ -1270,14 +1284,14 @@ fun PenguinDSEmptyState(
                         imageVector = iconVector,
                         contentDescription = null,
                         tint = circleFg,
-                        modifier = Modifier.size(PenguinDSDimens.EmptyStateIconSize),
+                        modifier = Modifier.size(iconSize),
                     )
                 } else if (iconPainter != null) {
                     Icon(
                         painter = iconPainter,
                         contentDescription = null,
                         tint = if (tintIconPainter) circleFg else Color.Unspecified,
-                        modifier = Modifier.size(PenguinDSDimens.EmptyStateIconSize),
+                        modifier = Modifier.size(iconSize),
                     )
                 }
             }

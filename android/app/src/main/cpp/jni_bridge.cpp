@@ -4,6 +4,7 @@
 #include <EGL/egl.h>
 #include <fcntl.h>
 #include <jni.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -75,7 +76,7 @@ struct JniThreadAttacher {
     }
 };
 
-// Se llama desde el hilo de emulacion al terminar cada frame.
+// Se llama desde el hilo de emulacion al terminar cada frame presentado.
 void OnFrameReady(const uint32_t* top, const uint32_t* bottom) {
     g_glRenderer.SubmitFrame(top, bottom);
     if (!g_glRenderer.TryRequestRender()) return;
@@ -204,7 +205,13 @@ void BindMicCallbacks(penguinds::Emulator* emu) {
     );
 }
 
-std::unique_ptr<uint8_t[]> ReadWholeFd(int fd, uint32_t& outSize) {
+void UnmapRomBuffer(uint8_t* data, size_t length) noexcept {
+    if (munmap(data, length) != 0) {
+        LOGE("UnmapRomBuffer: munmap failed errno=%d", errno);
+    }
+}
+
+penguinds::RomBuffer ReadWholeFd(int fd, uint32_t& outSize) {
     lseek(fd, 0, SEEK_SET);
     struct stat st{};
     if (fstat(fd, &st) == 0) {
@@ -214,6 +221,20 @@ std::unique_ptr<uint8_t[]> ReadWholeFd(int fd, uint32_t& outSize) {
         }
         if (st.st_size > 0) {
             size_t len = (size_t)st.st_size;
+            if (len > 512u * 1024u * 1024u) {
+                LOGE("ReadWholeFd: ROM exceeds the 512 MiB core limit");
+                return nullptr;
+            }
+            if (S_ISREG(st.st_mode)) {
+                void* mapping = mmap(nullptr, len, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+                if (mapping != MAP_FAILED) {
+                    outSize = static_cast<uint32_t>(len);
+                    return penguinds::RomBuffer(
+                        static_cast<uint8_t*>(mapping),
+                        penguinds::RomBufferDeleter(&UnmapRomBuffer, len));
+                }
+                LOGE("ReadWholeFd: mmap failed errno=%d, falling back to read", errno);
+            }
             auto buf = std::make_unique<uint8_t[]>(len);
             size_t off = 0;
             while (off < len) {
@@ -225,7 +246,10 @@ std::unique_ptr<uint8_t[]> ReadWholeFd(int fd, uint32_t& outSize) {
                 }
                 off += (size_t)r;
             }
-            if (off == len) { outSize = (uint32_t)len; return buf; }
+            if (off == len) {
+                outSize = (uint32_t)len;
+                return penguinds::MakeRomBuffer(std::move(buf));
+            }
             lseek(fd, 0, SEEK_SET);   // algo fallo: probamos leyendo hasta EOF
         }
     }
@@ -249,7 +273,7 @@ std::unique_ptr<uint8_t[]> ReadWholeFd(int fd, uint32_t& outSize) {
     auto buf = std::make_unique<uint8_t[]>(v.size());
     std::copy(v.begin(), v.end(), buf.get());
     outSize = (uint32_t)v.size();
-    return buf;
+    return penguinds::MakeRomBuffer(std::move(buf));
 }
 
 std::string ToStd(JNIEnv* env, jstring s) {
@@ -298,6 +322,11 @@ Java_com_penguinds_emu_NativeBridge_configureEngine(
     jboolean useJit,
     jboolean threadedRender,
     jboolean disableEdgeMarking,
+    jboolean keepMainScreenTop,
+    jboolean includeSavestateSram,
+    jint frameSkipMode,
+    jint maxConsecutiveFrameSkips,
+    jboolean safeFrameSkip,
     jint fastForwardMultiplier,
     jboolean audioEnabled,
     jint audioInterpolation,
@@ -319,6 +348,12 @@ Java_com_penguinds_emu_NativeBridge_configureEngine(
     g_lastConfig.useJit = (useJit == JNI_TRUE);
     g_lastConfig.threadedRender = (threadedRender == JNI_TRUE);
     g_lastConfig.disableEdgeMarking = (disableEdgeMarking == JNI_TRUE);
+    g_lastConfig.keepMainScreenTop = (keepMainScreenTop == JNI_TRUE);
+    g_lastConfig.includeSavestateSram = (includeSavestateSram == JNI_TRUE);
+    g_lastConfig.frameSkipMode = static_cast<penguinds::FrameSkipMode>(
+        std::clamp<int>(frameSkipMode, 0, 2));
+    g_lastConfig.maxConsecutiveFrameSkips = std::clamp<int>(maxConsecutiveFrameSkips, 0, 9);
+    g_lastConfig.safeFrameSkip = (safeFrameSkip == JNI_TRUE);
     g_lastConfig.fastForwardMultiplier = fastForwardMultiplier;
     g_lastConfig.audioInterpolation = std::clamp<int>(audioInterpolation, 0, 3);
     g_lastConfig.audioBitDepth = std::clamp<int>(audioBitDepth, 0, 2);
@@ -467,6 +502,31 @@ Java_com_penguinds_emu_NativeBridge_getPresentFps(JNIEnv*, jobject) {
     return g_emu ? g_emu->GetCurrentPresentFps() : 0.0f;
 }
 
+JNIEXPORT jfloat JNICALL
+Java_com_penguinds_emu_NativeBridge_getFrameTimeAverageMs(JNIEnv*, jobject) {
+    return g_emu ? g_emu->GetCurrentFrameTimeAverageMs() : 0.0f;
+}
+
+JNIEXPORT jfloat JNICALL
+Java_com_penguinds_emu_NativeBridge_getFrameTimeP95Ms(JNIEnv*, jobject) {
+    return g_emu ? g_emu->GetCurrentFrameTimeP95Ms() : 0.0f;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_penguinds_emu_NativeBridge_getAudioBufferFrames(JNIEnv*, jobject) {
+    return g_emu ? g_emu->GetAudioBufferFrames() : 0;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_penguinds_emu_NativeBridge_isAudioActive(JNIEnv*, jobject) {
+    return g_emu && g_emu->IsAudioActive() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_penguinds_emu_NativeBridge_isEmulationActive(JNIEnv*, jobject) {
+    return g_emulationActive.load(std::memory_order_relaxed) ? JNI_TRUE : JNI_FALSE;
+}
+
 // Devuelve null si todo va bien, o un mensaje de error.
 JNIEXPORT jstring JNICALL
 Java_com_penguinds_emu_NativeBridge_loadRom(JNIEnv* env, jobject, jint fd, jstring romName, jstring savePath) {
@@ -496,20 +556,43 @@ Java_com_penguinds_emu_NativeBridge_setRenderTarget(JNIEnv* env, jobject, jobjec
     if (g_renderTarget) {
         env->DeleteGlobalRef(g_renderTarget);
         g_renderTarget = nullptr;
+    }
+    g_requestRenderMid = nullptr;
+    g_captureScreenshotMid = nullptr;
+    g_screenshotReadyMid = nullptr;
+
+    if (!target) return;
+
+    jclass cls = env->GetObjectClass(target);
+    if (!cls) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        LOGE("Cannot resolve GameLayout class for JNI callbacks");
+        return;
+    }
+
+    auto findMethod = [&](const char* name, const char* signature) -> jmethodID {
+        jmethodID method = env->GetMethodID(cls, name, signature);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            LOGE("Missing GameLayout JNI callback: %s %s", name, signature);
+            return nullptr;
+        }
+        return method;
+    };
+
+    g_requestRenderMid = findMethod("requestRender", "()V");
+    g_captureScreenshotMid = findMethod("captureScreenshotSync", "()[I");
+    g_screenshotReadyMid = findMethod("onScreenshotCaptured", "([I)V");
+    env->DeleteLocalRef(cls);
+
+    if (!g_requestRenderMid || !g_captureScreenshotMid || !g_screenshotReadyMid) {
         g_requestRenderMid = nullptr;
+        g_captureScreenshotMid = nullptr;
+        g_screenshotReadyMid = nullptr;
+        return;
     }
-    if (target) {
-        jclass cls = env->FindClass("com/penguinds/emu/GameLayout");
-        if (cls) {
-            g_requestRenderMid = env->GetMethodID(cls, "requestRender", "()V");
-            g_captureScreenshotMid = env->GetMethodID(cls, "captureScreenshotSync", "()[I");
-            g_screenshotReadyMid = env->GetMethodID(cls, "onScreenshotCaptured", "([I)V");
-            env->DeleteLocalRef(cls);
-        }
-        if (g_requestRenderMid) {
-            g_renderTarget = env->NewGlobalRef(target);
-        }
-    }
+
+    g_renderTarget = env->NewGlobalRef(target);
 }
 
 JNIEXPORT void JNICALL
@@ -654,6 +737,7 @@ Java_com_penguinds_emu_NativeBridge_touch(JNIEnv*, jobject, jint x, jint y, jboo
 JNIEXPORT void JNICALL
 Java_com_penguinds_emu_NativeBridge_setFastForward(JNIEnv*, jobject, jboolean on) {
     if (g_emu) g_emu->SetFastForward(on);
+    if (g_audio) g_audio->SetFastForward(on == JNI_TRUE);
 }
 
 JNIEXPORT void JNICALL

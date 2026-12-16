@@ -61,6 +61,9 @@ private inline fun <reified T : Enum<T>> enumPreference(value: String?, default:
     value?.let { runCatching { enumValueOf<T>(it) }.getOrNull() } ?: default
 
 class AppPreferences(private val context: Context) {
+    private val storageDirectories = PenguinDSStorageDirectories(context).apply {
+        ensureCreated()
+    }
 
     private object Keys {
         // General
@@ -68,6 +71,7 @@ class AppPreferences(private val context: Context) {
         val RECEIVE_UPDATES = booleanPreferencesKey("receive_updates")
         val LAST_UPDATE_CHECK = longPreferencesKey("last_update_check")
         val FAST_FORWARD_MULTIPLIER = intPreferencesKey("fast_forward_multiplier")
+        val SHOW_FAST_FORWARD_INDICATOR = booleanPreferencesKey("show_fast_forward_indicator")
         val SUSTAINED_PERFORMANCE = booleanPreferencesKey("sustained_performance")
 
         // ROMs
@@ -78,6 +82,9 @@ class AppPreferences(private val context: Context) {
         val USE_ROM_FOLDER_SAVES = booleanPreferencesKey("use_rom_folder_saves")
         val SAVE_DIRECTORY_URI = stringPreferencesKey("save_directory_uri")
         val SAVESTATE_DIRECTORY_URI = stringPreferencesKey("savestate_directory_uri")
+        val CONFIRM_SAVESTATE_OVERWRITE = booleanPreferencesKey("confirm_savestate_overwrite")
+        val CONFIRM_SAVESTATE_LOAD = booleanPreferencesKey("confirm_savestate_load")
+        val INCLUDE_SAVESTATE_SRAM = booleanPreferencesKey("include_savestate_sram")
 
         // System
         val FIRMWARE_USERNAME = stringPreferencesKey("firmware_username")
@@ -92,11 +99,13 @@ class AppPreferences(private val context: Context) {
         // Video
         val INTERNAL_RESOLUTION = internalResolutionPreferenceKey
         val THREADED_RENDER = booleanPreferencesKey("threaded_render")
-        val EDGE_MARKING_ENABLED = booleanPreferencesKey("edge_marking_enabled")
+        val FRAME_SKIP_MODE = stringPreferencesKey("frame_skip_mode")
+        val MAX_CONSECUTIVE_FRAME_SKIPS = intPreferencesKey("max_consecutive_frame_skips")
         val VIDEO_FILTER = stringPreferencesKey("video_filter")
         val SHOW_FPS = booleanPreferencesKey("show_fps")
         val FPS_POSITION = stringPreferencesKey("fps_position")
         val SCREEN_ARRANGEMENT = stringPreferencesKey("screen_arrangement")
+        val KEEP_MAIN_SCREEN_TOP = booleanPreferencesKey("keep_main_screen_top")
         val SCREEN_ROTATION = stringPreferencesKey("screen_rotation")
         val SCREEN_SIZING = stringPreferencesKey("screen_sizing")
         val SCREEN_GAP_PX = intPreferencesKey("screen_gap_px")
@@ -119,24 +128,32 @@ class AppPreferences(private val context: Context) {
         val HAPTIC_FEEDBACK = booleanPreferencesKey("haptic_feedback")
         val LEFT_HANDED_MODE = booleanPreferencesKey("left_handed_mode")
         val HIDE_CONTROLS_WITH_GAMEPAD = booleanPreferencesKey("hide_controls_with_gamepad")
+        val DISABLE_BACK_BUTTON = booleanPreferencesKey("disable_back_button")
+        val DISABLE_MENU_BUTTON = booleanPreferencesKey("disable_menu_button")
         val CUSTOM_PLACEMENTS_PORTRAIT = stringPreferencesKey("custom_placements_portrait")
         val CUSTOM_PLACEMENTS_LANDSCAPE = stringPreferencesKey("custom_placements_landscape")
         val TOUCH_LAYOUT_PROFILES = stringPreferencesKey("touch_layout_profiles")
         val ACTIVE_TOUCH_LAYOUT_ID = stringPreferencesKey("active_touch_layout_id")
         val KEY_MAPPINGS = stringPreferencesKey("key_mappings")
         val ROM_LAST_PLAYED = stringPreferencesKey("rom_last_played")
+        val LAST_PLAYED_ROM_URI = stringPreferencesKey("last_played_rom_uri")
+        val LAST_PLAYED_ROM_NAME = stringPreferencesKey("last_played_rom_name")
 
         val expectedTypes = mapOf(
             THEME_MODE.name to String::class.java,
             RECEIVE_UPDATES.name to Boolean::class.javaObjectType,
             LAST_UPDATE_CHECK.name to Long::class.javaObjectType,
             FAST_FORWARD_MULTIPLIER.name to Int::class.javaObjectType,
+            SHOW_FAST_FORWARD_INDICATOR.name to Boolean::class.javaObjectType,
             SUSTAINED_PERFORMANCE.name to Boolean::class.javaObjectType,
             ROM_DIRECTORY_URI.name to String::class.java,
             ROM_SORT_ORDER.name to String::class.java,
             USE_ROM_FOLDER_SAVES.name to Boolean::class.javaObjectType,
             SAVE_DIRECTORY_URI.name to String::class.java,
             SAVESTATE_DIRECTORY_URI.name to String::class.java,
+            CONFIRM_SAVESTATE_OVERWRITE.name to Boolean::class.javaObjectType,
+            CONFIRM_SAVESTATE_LOAD.name to Boolean::class.javaObjectType,
+            INCLUDE_SAVESTATE_SRAM.name to Boolean::class.javaObjectType,
             FIRMWARE_USERNAME.name to String::class.java,
             FIRMWARE_LANGUAGE.name to Int::class.javaObjectType,
             FIRMWARE_BIRTHDAY_MONTH.name to Int::class.javaObjectType,
@@ -147,11 +164,13 @@ class AppPreferences(private val context: Context) {
             SYNC_RTC.name to Boolean::class.javaObjectType,
             INTERNAL_RESOLUTION.name to Int::class.javaObjectType,
             THREADED_RENDER.name to Boolean::class.javaObjectType,
-            EDGE_MARKING_ENABLED.name to Boolean::class.javaObjectType,
+            FRAME_SKIP_MODE.name to String::class.java,
+            MAX_CONSECUTIVE_FRAME_SKIPS.name to Int::class.javaObjectType,
             VIDEO_FILTER.name to String::class.java,
             SHOW_FPS.name to Boolean::class.javaObjectType,
             FPS_POSITION.name to String::class.java,
             SCREEN_ARRANGEMENT.name to String::class.java,
+            KEEP_MAIN_SCREEN_TOP.name to Boolean::class.javaObjectType,
             SCREEN_ROTATION.name to String::class.java,
             SCREEN_SIZING.name to String::class.java,
             SCREEN_GAP_PX.name to Int::class.javaObjectType,
@@ -170,12 +189,16 @@ class AppPreferences(private val context: Context) {
             HAPTIC_FEEDBACK.name to Boolean::class.javaObjectType,
             LEFT_HANDED_MODE.name to Boolean::class.javaObjectType,
             HIDE_CONTROLS_WITH_GAMEPAD.name to Boolean::class.javaObjectType,
+            DISABLE_BACK_BUTTON.name to Boolean::class.javaObjectType,
+            DISABLE_MENU_BUTTON.name to Boolean::class.javaObjectType,
             CUSTOM_PLACEMENTS_PORTRAIT.name to String::class.java,
             CUSTOM_PLACEMENTS_LANDSCAPE.name to String::class.java,
             TOUCH_LAYOUT_PROFILES.name to String::class.java,
             ACTIVE_TOUCH_LAYOUT_ID.name to String::class.java,
             KEY_MAPPINGS.name to String::class.java,
             ROM_LAST_PLAYED.name to String::class.java,
+            LAST_PLAYED_ROM_URI.name to String::class.java,
+            LAST_PLAYED_ROM_NAME.name to String::class.java,
         )
     }
 
@@ -235,14 +258,19 @@ class AppPreferences(private val context: Context) {
         PenguinDSConfig(
             themeMode = theme,
             receiveUpdates = prefs[Keys.RECEIVE_UPDATES] ?: true,
-            fastForwardMultiplier = (prefs[Keys.FAST_FORWARD_MULTIPLIER] ?: 2)
-                .takeIf { it == 0 || it in 2..4 } ?: 2,
+            fastForwardMultiplier = FastForwardSpeed.normalize(
+                prefs[Keys.FAST_FORWARD_MULTIPLIER] ?: 200,
+            ),
+            showFastForwardIndicator = prefs[Keys.SHOW_FAST_FORWARD_INDICATOR] ?: false,
             sustainedPerformanceMode = prefs[Keys.SUSTAINED_PERFORMANCE] ?: false,
-            romDirectoryUri = prefs[Keys.ROM_DIRECTORY_URI],
+            romDirectoryUri = prefs[Keys.ROM_DIRECTORY_URI] ?: storageDirectories.defaultRomsUri(),
             romSortOrder = sort,
             useRomFolderForSaves = prefs[Keys.USE_ROM_FOLDER_SAVES] ?: false,
             saveDirectoryUri = prefs[Keys.SAVE_DIRECTORY_URI],
             savestateDirectoryUri = prefs[Keys.SAVESTATE_DIRECTORY_URI],
+            confirmSavestateOverwrite = prefs[Keys.CONFIRM_SAVESTATE_OVERWRITE] ?: false,
+            confirmSavestateLoad = prefs[Keys.CONFIRM_SAVESTATE_LOAD] ?: false,
+            includeSavestateSram = prefs[Keys.INCLUDE_SAVESTATE_SRAM] ?: true,
             firmwareUsername = prefs[Keys.FIRMWARE_USERNAME] ?: PenguinDSSettings.getFirmwareUsername(context),
             firmwareLanguage = FirmwareLanguage.fromCode(prefs[Keys.FIRMWARE_LANGUAGE] ?: FirmwareLanguage.SPANISH.code),
             firmwareBirthdayMonth = (prefs[Keys.FIRMWARE_BIRTHDAY_MONTH] ?: 1).coerceIn(1, 12),
@@ -252,7 +280,10 @@ class AppPreferences(private val context: Context) {
             useJit = prefs[Keys.USE_JIT] ?: true,
             syncRtc = prefs[Keys.SYNC_RTC] ?: true,
             threadedRender = prefs[Keys.THREADED_RENDER] ?: true,
-            edgeMarkingEnabled = prefs[Keys.EDGE_MARKING_ENABLED] ?: true,
+            edgeMarkingEnabled = true,
+            frameSkipMode = enumPreference(prefs[Keys.FRAME_SKIP_MODE], FrameSkipMode.NONE),
+            maxConsecutiveFrameSkips = (prefs[Keys.MAX_CONSECUTIVE_FRAME_SKIPS] ?: 0).coerceIn(0, 9),
+            safeFrameSkip = true,
             videoFilter = filter,
             showFpsCounter = prefs[Keys.SHOW_FPS] ?: false,
             fpsPosition = fpsPos,
@@ -260,6 +291,7 @@ class AppPreferences(private val context: Context) {
                 prefs[Keys.SCREEN_ARRANGEMENT],
                 ScreenArrangement.NATURAL,
             ),
+            keepMainScreenTop = prefs[Keys.KEEP_MAIN_SCREEN_TOP] ?: false,
             screenRotation = enumPreference(
                 prefs[Keys.SCREEN_ROTATION],
                 ScreenRotation.DEG_0,
@@ -301,6 +333,8 @@ class AppPreferences(private val context: Context) {
             hapticFeedback = prefs[Keys.HAPTIC_FEEDBACK] ?: true,
             leftHandedMode = prefs[Keys.LEFT_HANDED_MODE] ?: false,
             hideControlsWithGamepad = prefs[Keys.HIDE_CONTROLS_WITH_GAMEPAD] ?: true,
+            disableBackButton = prefs[Keys.DISABLE_BACK_BUTTON] ?: false,
+            disableMenuButton = prefs[Keys.DISABLE_MENU_BUTTON] ?: false,
             customPlacementsPortrait = activePortraitPlacements,
             customPlacementsLandscape = activeLandscapePlacements,
             touchLayoutProfiles = touchLayoutProfiles,
@@ -379,7 +413,13 @@ class AppPreferences(private val context: Context) {
     }
 
     suspend fun setFastForwardMultiplier(multiplier: Int) {
-        context.penguindsDataStore.edit { it[Keys.FAST_FORWARD_MULTIPLIER] = multiplier }
+        context.penguindsDataStore.edit {
+            it[Keys.FAST_FORWARD_MULTIPLIER] = FastForwardSpeed.normalize(multiplier)
+        }
+    }
+
+    suspend fun setShowFastForwardIndicator(enabled: Boolean) {
+        context.penguindsDataStore.edit { it[Keys.SHOW_FAST_FORWARD_INDICATOR] = enabled }
     }
 
     suspend fun setSustainedPerformanceMode(enabled: Boolean) {
@@ -413,6 +453,18 @@ class AppPreferences(private val context: Context) {
             if (uri.isNullOrBlank()) prefs.remove(Keys.SAVESTATE_DIRECTORY_URI)
             else prefs[Keys.SAVESTATE_DIRECTORY_URI] = uri
         }
+    }
+
+    suspend fun setConfirmSavestateOverwrite(enabled: Boolean) {
+        context.penguindsDataStore.edit { it[Keys.CONFIRM_SAVESTATE_OVERWRITE] = enabled }
+    }
+
+    suspend fun setConfirmSavestateLoad(enabled: Boolean) {
+        context.penguindsDataStore.edit { it[Keys.CONFIRM_SAVESTATE_LOAD] = enabled }
+    }
+
+    suspend fun setIncludeSavestateSram(enabled: Boolean) {
+        context.penguindsDataStore.edit { it[Keys.INCLUDE_SAVESTATE_SRAM] = enabled }
     }
 
     suspend fun setFirmwareUsername(rawName: String) {
@@ -453,8 +505,12 @@ class AppPreferences(private val context: Context) {
         context.penguindsDataStore.edit { it[Keys.THREADED_RENDER] = enabled }
     }
 
-    suspend fun setEdgeMarkingEnabled(enabled: Boolean) {
-        context.penguindsDataStore.edit { it[Keys.EDGE_MARKING_ENABLED] = enabled }
+    suspend fun setFrameSkipMode(mode: FrameSkipMode) {
+        context.penguindsDataStore.edit { it[Keys.FRAME_SKIP_MODE] = mode.name }
+    }
+
+    suspend fun setMaxConsecutiveFrameSkips(count: Int) {
+        context.penguindsDataStore.edit { it[Keys.MAX_CONSECUTIVE_FRAME_SKIPS] = count.coerceIn(0, 9) }
     }
 
     suspend fun setVideoFilter(filter: VideoFilterMode) {
@@ -471,6 +527,10 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setScreenArrangement(arrangement: ScreenArrangement) {
         context.penguindsDataStore.edit { it[Keys.SCREEN_ARRANGEMENT] = arrangement.name }
+    }
+
+    suspend fun setKeepMainScreenTop(enabled: Boolean) {
+        context.penguindsDataStore.edit { it[Keys.KEEP_MAIN_SCREEN_TOP] = enabled }
     }
 
     suspend fun setScreenRotation(rotation: ScreenRotation) {
@@ -553,6 +613,14 @@ class AppPreferences(private val context: Context) {
         context.penguindsDataStore.edit { it[Keys.HIDE_CONTROLS_WITH_GAMEPAD] = enabled }
     }
 
+    suspend fun setDisableBackButton(enabled: Boolean) {
+        context.penguindsDataStore.edit { it[Keys.DISABLE_BACK_BUTTON] = enabled }
+    }
+
+    suspend fun setDisableMenuButton(enabled: Boolean) {
+        context.penguindsDataStore.edit { it[Keys.DISABLE_MENU_BUTTON] = enabled }
+    }
+
     suspend fun setCustomPlacements(
         isLandscape: Boolean,
         placements: Map<ControlId, CustomControlPlacement>,
@@ -607,6 +675,13 @@ class AppPreferences(private val context: Context) {
             val current = deserializeLastPlayed(prefs[Keys.ROM_LAST_PLAYED]).toMutableMap()
             current[uriString] = timestampMs
             prefs[Keys.ROM_LAST_PLAYED] = serializeLastPlayed(current)
+        }
+    }
+
+    suspend fun setLastPlayedRom(uriString: String, fileName: String) {
+        context.penguindsDataStore.edit { prefs ->
+            prefs[Keys.LAST_PLAYED_ROM_URI] = uriString
+            prefs[Keys.LAST_PLAYED_ROM_NAME] = fileName
         }
     }
 
