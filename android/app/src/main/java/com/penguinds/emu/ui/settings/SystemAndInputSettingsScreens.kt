@@ -714,6 +714,8 @@ fun InputSettingsScreen(
             onSetLeftHanded = viewModel::setLeftHandedMode,
             onSetHideGamepad = viewModel::setHideControlsWithGamepad,
             onSetHaptic = viewModel::setHapticFeedback,
+            onSetDisableBackButton = viewModel::setDisableBackButton,
+            onSetDisableMenuButton = viewModel::setDisableMenuButton,
             onOpenControlLayout = onOpenControlLayout,
             onOpenKeyMapping = onOpenKeyMapping,
             contentPadding = settingsContentPadding(innerPadding),
@@ -731,6 +733,8 @@ fun InputSettingsPane(
     onOpenControlLayout: () -> Unit = {},
     onOpenKeyMapping: () -> Unit = {},
     contentPadding: PaddingValues,
+    onSetDisableBackButton: (Boolean) -> Unit = {},
+    onSetDisableMenuButton: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     LazyColumn(
@@ -758,7 +762,6 @@ fun InputSettingsPane(
                         title = stringResource(id = R.string.settings_input_keys_section),
                         subtitle = stringResource(id = R.string.settings_input_mapping_sub),
                         iconPainter = painterResource(id = R.drawable.ic_tune),
-                        showDivider = false,
                         onClick = onOpenKeyMapping,
                     )
                 }
@@ -796,6 +799,27 @@ fun InputSettingsPane(
             PenguinDSMaxWidthContainer {
                 PenguinDSCard {
                     SettingsSwitchItem(
+                        title = stringResource(id = R.string.settings_input_disable_back_title),
+                        subtitle = stringResource(id = R.string.settings_input_disable_back_sub),
+                        iconPainter = painterResource(id = R.drawable.ic_pause),
+                        checked = config.disableBackButton,
+                        onCheckedChange = onSetDisableBackButton,
+                    )
+                    SettingsSwitchItem(
+                        title = stringResource(id = R.string.settings_input_disable_menu_title),
+                        subtitle = stringResource(id = R.string.settings_input_disable_menu_sub),
+                        iconPainter = painterResource(id = R.drawable.ic_pause),
+                        checked = config.disableMenuButton,
+                        showDivider = false,
+                        onCheckedChange = onSetDisableMenuButton,
+                    )
+                }
+            }
+        }
+        item {
+            PenguinDSMaxWidthContainer {
+                PenguinDSCard {
+                    SettingsSwitchItem(
                         title = stringResource(id = R.string.settings_input_left_handed_title),
                         subtitle = stringResource(id = R.string.settings_input_left_handed_sub),
                         iconPainter = painterResource(id = R.drawable.ic_swap_screens),
@@ -807,6 +831,7 @@ fun InputSettingsPane(
             }
         }
     }
+
 }
 
 @PreviewScreenSizes

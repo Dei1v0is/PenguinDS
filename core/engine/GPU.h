@@ -14,6 +14,8 @@
 
     You should have received a copy of the GNU General Public License along
     with melonDS. If not, see http://www.gnu.org/licenses/.
+
+    Modified by PenguinDS (2026-12-15): added configurable edge-marking suppression, frame skipping and main-screen presentation.
 */
 
 #ifndef GPU_H
@@ -828,6 +830,12 @@ struct RendererSettings
 
     // "improved polygon splitting" (regular OpenGL renderer)
     bool BetterPolygons;
+
+    // Disable the software renderer's optional edge-marking pass.
+    bool DisableEdgeMarking = false;
+
+    // Keep the 3D-capable engine on the top display when games request a screen swap.
+    bool KeepMainScreenTop = false;
 };
 
 class Renderer
@@ -843,6 +851,7 @@ public:
     virtual void PostSavestate() {}
 
     virtual void SetRenderSettings(RendererSettings& settings) = 0;
+    virtual void SetFrameSkipped(bool skipped) {}
 
     virtual void DrawScanline(u32 line) = 0;
     virtual void DrawSprites(u32 line) = 0;

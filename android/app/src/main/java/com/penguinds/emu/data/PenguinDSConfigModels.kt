@@ -33,36 +33,33 @@ enum class FirmwareLanguage(val code: Int) {
     }
 }
 
-data class VideoRendererOption(
-    val id: String,
-    val name: String,
-    val description: String,
-    val available: Boolean,
-)
-
-object VideoRendererRegistry {
-    val options = listOf(
-        VideoRendererOption(
-            id = "software",
-            name = "Software",
-            description = "Renderizado compatible por software.",
-            available = true,
-        ),
-        VideoRendererOption(
-            id = "opengl",
-            name = "OpenGL",
-            description = "Renderizado 3D por OpenGL ES.",
-            available = true,
-        ),
-    )
-
-    fun normalizeId(id: String?): String =
-        options.firstOrNull { it.id == id && it.available }?.id ?: "opengl"
-}
-
 enum class VideoFilterMode {
     NEAREST,
     LINEAR,
+}
+
+enum class FrameSkipMode(val nativeCode: Int) {
+    NONE(0),
+    MANUAL(1),
+    AUTOMATIC(2),
+    ;
+
+    companion object {
+        fun fromNative(code: Int): FrameSkipMode =
+            entries.firstOrNull { it.nativeCode == code } ?: NONE
+    }
+}
+
+object FastForwardSpeed {
+    val options = listOf(50, 150, 200, 300, 400, 0)
+
+    fun normalize(value: Int): Int = when (value) {
+        0, 50, 150, 200, 300, 400 -> value
+        2 -> 200
+        3 -> 300
+        4 -> 400
+        else -> 200
+    }
 }
 
 enum class FpsCounterPosition {
@@ -126,6 +123,7 @@ enum class ScreenArrangement {
     VERTICAL,
     HORIZONTAL,
     HYBRID,
+    SINGLE_SCREEN,
 }
 
 enum class ScreenRotation {
@@ -240,7 +238,8 @@ data class PenguinDSConfig(
     // General
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val receiveUpdates: Boolean = true,
-    val fastForwardMultiplier: Int = 2, // 2, 3, 4 o 0 (ilimitado)
+    val fastForwardMultiplier: Int = 200, // porcentaje; 0 = sin límite
+    val showFastForwardIndicator: Boolean = false,
     val sustainedPerformanceMode: Boolean = false,
 
     // ROMs
@@ -251,6 +250,9 @@ data class PenguinDSConfig(
     val useRomFolderForSaves: Boolean = false,
     val saveDirectoryUri: String? = null,
     val savestateDirectoryUri: String? = null,
+    val confirmSavestateOverwrite: Boolean = false,
+    val confirmSavestateLoad: Boolean = false,
+    val includeSavestateSram: Boolean = true,
 
     // Sistema
     val firmwareUsername: String = PenguinDSSettings.DEFAULT_USERNAME,
@@ -263,12 +265,16 @@ data class PenguinDSConfig(
     val syncRtc: Boolean = true,
 
     // Video
-    val rendererId: String = "opengl",
     val threadedRender: Boolean = true,
+    val edgeMarkingEnabled: Boolean = true,
+    val frameSkipMode: FrameSkipMode = FrameSkipMode.NONE,
+    val maxConsecutiveFrameSkips: Int = 0,
+    val safeFrameSkip: Boolean = true,
     val videoFilter: VideoFilterMode = VideoFilterMode.LINEAR,
     val showFpsCounter: Boolean = false,
     val fpsPosition: FpsCounterPosition = FpsCounterPosition.TOP_LEFT,
     val screenArrangement: ScreenArrangement = ScreenArrangement.NATURAL,
+    val keepMainScreenTop: Boolean = false,
     val screenRotation: ScreenRotation = ScreenRotation.DEG_0,
     val screenSizing: ScreenSizing = ScreenSizing.EVEN,
     val screenGapPx: Int = 12,
@@ -295,6 +301,8 @@ data class PenguinDSConfig(
     val hapticFeedback: Boolean = true,
     val leftHandedMode: Boolean = false,
     val hideControlsWithGamepad: Boolean = true,
+    val disableBackButton: Boolean = false,
+    val disableMenuButton: Boolean = false,
     val customPlacementsPortrait: Map<ControlId, CustomControlPlacement> = emptyMap(),
     val customPlacementsLandscape: Map<ControlId, CustomControlPlacement> = emptyMap(),
     val touchLayoutProfiles: List<TouchLayoutProfile> = listOf(TouchLayoutProfile.default()),
@@ -302,6 +310,8 @@ data class PenguinDSConfig(
     val keyMappings: Map<Int, Int> = DefaultKeyMappings,
 ) {
     companion object {
+        const val FAST_FORWARD_ACTION = -1
+
         val DefaultKeyMappings: Map<Int, Int> = linkedMapOf(
             Buttons.UP to KeyEvent.KEYCODE_DPAD_UP,
             Buttons.DOWN to KeyEvent.KEYCODE_DPAD_DOWN,

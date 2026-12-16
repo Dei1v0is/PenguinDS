@@ -22,6 +22,10 @@ public:
         penguinds::Emulator* emu = owner_->emu_.load(std::memory_order_acquire);
         if (emu) {
             emu->ReadAudio(out, numFrames);
+            if (owner_->fastForward_.load(std::memory_order_relaxed)) {
+                std::fill_n(out, numFrames * 2, static_cast<int16_t>(0));
+                return oboe::DataCallbackResult::Continue;
+            }
             const int scale = owner_->volumeScaleQ12_.load(std::memory_order_relaxed);
             if (scale <= 0) {
                 std::fill_n(out, numFrames * 2, static_cast<int16_t>(0));
@@ -55,6 +59,10 @@ private:
 void AudioOutput::SetVolume(int volumePercent) {
     const int clamped = std::clamp(volumePercent, 0, 100);
     volumeScaleQ12_.store((clamped * 4096) / 100, std::memory_order_relaxed);
+}
+
+void AudioOutput::SetFastForward(bool active) {
+    fastForward_.store(active, std::memory_order_relaxed);
 }
 
 void AudioOutput::SetLatencyMode(int latencyMode) {
@@ -149,6 +157,7 @@ bool AudioOutput::Start(penguinds::Emulator* emu) {
 }
 
 void AudioOutput::Stop() {
+    fastForward_.store(false, std::memory_order_relaxed);
     std::shared_ptr<oboe::AudioStream> s;
     {
         std::lock_guard<std::mutex> lk(mutex_);

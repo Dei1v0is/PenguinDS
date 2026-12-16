@@ -47,12 +47,7 @@ detect_architecture("__arm__" ARM)
 detect_architecture("__aarch64__" ARM64)
 
 # --- Opciones del motor ------------------------------------------------------
-# Solo queremos la libreria 'core' (sin Qt/SDL). Android usa el backend GLES.
-if(ANDROID)
-    set(ENABLE_OGLRENDERER ON CACHE BOOL "" FORCE)
-else()
-    set(ENABLE_OGLRENDERER OFF CACHE BOOL "" FORCE)
-endif()
+# Solo queremos la libreria 'core' (sin Qt/SDL). El renderer 3D es SoftRenderer.
 set(ENABLE_GDBSTUB      OFF CACHE BOOL "" FORCE)
 set(ENABLE_JIT_PROFILING OFF CACHE BOOL "" FORCE)
 
@@ -80,10 +75,6 @@ option(PENGUINDS_ENABLE_JIT "Compilar el JIT de melonDS (arm64)" ON)
 set(ENABLE_JIT ${PENGUINDS_ENABLE_JIT} CACHE BOOL "" FORCE)
 
 add_subdirectory("${MELONDS_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/engine" EXCLUDE_FROM_ALL)
-
-if(ANDROID)
-    target_compile_definitions(core PUBLIC MELONDS_GL_HEADER=<GLES3/gl32.h>)
-endif()
 
 # --- Nuestra libreria -------------------------------------------------------
 add_library(penguinds_core STATIC

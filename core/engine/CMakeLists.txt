@@ -94,20 +94,6 @@ if (ENABLE_GDBSTUB)
     )
 endif()
 
-if (ENABLE_OGLRENDERER)
-    add_subdirectory(OpenGL_shaders)
-    target_sources(core PRIVATE
-        GPU_OpenGL.cpp
-        GPU2D_OpenGL.cpp
-        GPU3D_OpenGL.cpp
-        GPU3D_Compute.cpp
-        GPU3D_TexcacheOpenGL.cpp
-        GPU3D_TexcacheOpenGL.h
-        OpenGLSupport.cpp)
-
-    target_compile_definitions(core PUBLIC OGLRENDERER_ENABLED)
-endif()
-
 if (ENABLE_JIT)
     enable_language(ASM)
 

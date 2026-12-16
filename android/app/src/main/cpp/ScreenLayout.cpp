@@ -14,6 +14,8 @@
 
     You should have received a copy of the GNU General Public License along
     with melonDS. If not, see http://www.gnu.org/licenses/.
+
+    Modified by PenguinDS (2026-12-15): added single-screen presentation and exact touch-transform inversion.
 */
 
 #include <string.h>
@@ -105,6 +107,22 @@ void M23_Transform(float* m, float& x, float& y)
     y = (vx * m[1]) + (vy * m[3]) + m[5];
 }
 
+bool M23_Invert(float* inverse, const float* m)
+{
+    const float determinant = m[0] * m[3] - m[1] * m[2];
+    if (!std::isfinite(determinant) || std::abs(determinant) < 1e-8f)
+        return false;
+
+    M23_Identity(inverse);
+    inverse[0] = m[3] / determinant;
+    inverse[1] = -m[1] / determinant;
+    inverse[2] = -m[2] / determinant;
+    inverse[3] = m[0] / determinant;
+    inverse[4] = -(inverse[0] * m[4] + inverse[2] * m[5]);
+    inverse[5] = -(inverse[1] * m[4] + inverse[3] * m[5]);
+    return true;
+}
+
 
 ScreenLayout::ScreenLayout()
 {
@@ -129,6 +147,59 @@ void ScreenLayout::Setup(int screenWidth, int screenHeight,
     bool swapScreens,
     float topAspect, float botAspect)
 {
+    if (screenLayout == screenLayout_Single)
+    {
+        HybEnable = false;
+        HybPrevTouchScreen = 0;
+        const bool showBottom = !swapScreens;
+        TopEnable = !showBottom;
+        BotEnable = showBottom;
+
+        float* matrix = showBottom ? BotScreenMtx : TopScreenMtx;
+        const float aspect = showBottom ? botAspect : topAspect;
+        M23_Identity(matrix);
+        M23_Translate(matrix, -256 / 2, -192 / 2);
+        M23_Scale(matrix, aspect, 1);
+
+        float rotationMatrix[6];
+        M23_Identity(rotationMatrix);
+        M23_RotateFast(rotationMatrix, rotation);
+        M23_Multiply(matrix, rotationMatrix, matrix);
+
+        float bounds[4][2] = {{0, 0}, {256, 0}, {0, 192}, {256, 192}};
+        for (auto& point : bounds)
+            M23_Transform(matrix, point[0], point[1]);
+
+        float minX = bounds[0][0], maxX = minX;
+        float minY = bounds[0][1], maxY = minY;
+        for (int i = 1; i < 4; i++)
+        {
+            minX = std::min(minX, bounds[i][0]);
+            maxX = std::max(maxX, bounds[i][0]);
+            minY = std::min(minY, bounds[i][1]);
+            maxY = std::max(maxY, bounds[i][1]);
+        }
+
+        float scale = std::min(
+            screenWidth / (maxX - minX),
+            screenHeight / (maxY - minY));
+        if (integerScale && scale >= 1.0f)
+        {
+            const float integerScaleFactor = floorf(scale);
+            if (integerScaleFactor >= 1.0f)
+                scale = integerScaleFactor;
+        }
+        M23_Scale(matrix, scale);
+        M23_Translate(
+            matrix,
+            screenWidth / 2.0f - ((minX + maxX) * scale / 2.0f),
+            screenHeight / 2.0f - ((minY + maxY) * scale / 2.0f));
+
+        if (showBottom)
+            M23_Invert(TouchMtx, matrix);
+        return;
+    }
+
     HybEnable = screenLayout == 3;
     if (HybEnable)
     {
@@ -151,9 +222,7 @@ void ScreenLayout::Setup(int screenWidth, int screenHeight,
         ? rotation % 2
         : screenLayout - 1;
 
-    float botScale = 1;
     float hybScale = 1;
-    float botTrans[4] = {0};
     float hybTrans[2] = {0};
 
     M23_Identity(TopScreenMtx);
@@ -210,7 +279,6 @@ void ScreenLayout::Setup(int screenWidth, int screenHeight,
             refpoints[2][idx] += offsetBot;
             refpoints[3][idx] += offsetBot;
 
-            botTrans[idx] = offsetBot;
         }
 
         // scale
@@ -260,8 +328,6 @@ void ScreenLayout::Setup(int screenWidth, int screenHeight,
                     refpoints[i][1] *= scale;
                 }
 
-                botScale = scale;
-
                 // move screens aside
                 if (HybEnable)
                 {
@@ -278,8 +344,6 @@ void ScreenLayout::Setup(int screenWidth, int screenHeight,
                     refpoints[1][layout] += hybWidth;
                     refpoints[2][layout] += hybWidth;
                     refpoints[3][layout] += hybWidth;
-
-                    botTrans[2+layout] += hybWidth;
 
                     hybTrans[0] = scale * (rotation == screenRot_0Deg || rotation == screenRot_270Deg ? minX : maxX);
                     hybTrans[1] = scale * (rotation == screenRot_0Deg || rotation == screenRot_90Deg ? minY : maxY);
@@ -355,7 +419,6 @@ void ScreenLayout::Setup(int screenWidth, int screenHeight,
                 refpoints[secOffset+1][0] *= secScale;
                 refpoints[secOffset+1][1] *= secScale;
 
-                botScale = (sizing == screenSizing_EmphTop) ? secScale : primScale;
             }
         }
     }
@@ -383,8 +446,6 @@ void ScreenLayout::Setup(int screenWidth, int screenHeight,
         M23_Translate(BotScreenMtx, tx, ty);
         M23_Translate(HybScreenMtx, tx, ty);
 
-        botTrans[2] += tx; botTrans[3] += ty;
-        hybTrans[0] += tx; hybTrans[1] += ty;
     }
 
     // prepare a 'reverse' matrix for the touchscreen
@@ -392,28 +453,10 @@ void ScreenLayout::Setup(int screenWidth, int screenHeight,
     // and can be used to calculate touchscreen coords from host screen coords
     if (BotEnable)
     {
-        M23_Identity(TouchMtx);
-
-        M23_Translate(TouchMtx, -botTrans[2], -botTrans[3]);
-        M23_Scale(TouchMtx, 1.f / botScale);
-        M23_Translate(TouchMtx, -botTrans[0], -botTrans[1]);
-
-        float rotmtx[6];
-        M23_Identity(rotmtx);
-        M23_RotateFast(rotmtx, (4-rotation) & 3);
-        M23_Multiply(TouchMtx, rotmtx, TouchMtx);
-
-        M23_Scale(TouchMtx, 1.f/botAspect, 1);
-        M23_Translate(TouchMtx, 256/2, 192/2);
+        M23_Invert(TouchMtx, BotScreenMtx);
 
         if (HybEnable && HybScreen == 1)
-        {
-            M23_Identity(HybTouchMtx);
-
-            M23_Translate(HybTouchMtx, -hybTrans[0], -hybTrans[1]);
-            M23_Scale(HybTouchMtx, 1.f/hybScale);
-            M23_Multiply(HybTouchMtx, rotmtx, HybTouchMtx);
-        }
+            M23_Invert(HybTouchMtx, HybScreenMtx);
     }
 }
 

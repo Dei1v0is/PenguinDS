@@ -8,6 +8,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.penguinds.emu.EmulatorBridge
 import com.penguinds.emu.NativeEmulatorBridge
+import com.penguinds.emu.PerformanceSnapshot
 import com.penguinds.emu.data.AppPreferences
 import com.penguinds.emu.data.AudioInterpolationMode
 import com.penguinds.emu.data.AudioBitDepthMode
@@ -18,6 +19,7 @@ import com.penguinds.emu.data.BiosManager
 import com.penguinds.emu.data.CustomBiosStatus
 import com.penguinds.emu.data.ControlsScreenMode
 import com.penguinds.emu.data.FirmwareLanguage
+import com.penguinds.emu.data.FrameSkipMode
 import com.penguinds.emu.data.FpsCounterPosition
 import com.penguinds.emu.data.MicSourceMode
 import com.penguinds.emu.data.RomCache
@@ -35,6 +37,8 @@ import com.penguinds.emu.data.VideoFilterMode
 import com.penguinds.emu.ui.emulator.layout.ControlId
 import com.penguinds.emu.ui.emulator.layout.CustomControlPlacement
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -121,6 +125,10 @@ class SettingsViewModel(
         preferences.setFastForwardMultiplier(multiplier)
     }
 
+    fun setShowFastForwardIndicator(enabled: Boolean) = launchUpdate {
+        preferences.setShowFastForwardIndicator(enabled)
+    }
+
     fun setSustainedPerformanceMode(enabled: Boolean) = launchUpdate {
         preferences.setSustainedPerformanceMode(enabled)
     }
@@ -141,6 +149,18 @@ class SettingsViewModel(
 
     fun setUseRomFolderForSaves(enabled: Boolean) = launchUpdate {
         preferences.setUseRomFolderForSaves(enabled)
+    }
+
+    fun setConfirmSavestateOverwrite(enabled: Boolean) = launchUpdate {
+        preferences.setConfirmSavestateOverwrite(enabled)
+    }
+
+    fun setConfirmSavestateLoad(enabled: Boolean) = launchUpdate {
+        preferences.setConfirmSavestateLoad(enabled)
+    }
+
+    fun setIncludeSavestateSram(enabled: Boolean) = launchUpdate {
+        preferences.setIncludeSavestateSram(enabled)
     }
 
     fun onSaveDirectoryPicked(uri: Uri?) {
@@ -218,12 +238,16 @@ class SettingsViewModel(
         preferences.setSyncRtc(enabled)
     }
 
-    fun setRenderer(id: String) = launchUpdate {
-        preferences.setRenderer(id)
-    }
-
     fun setThreadedRender(enabled: Boolean) = launchUpdate {
         preferences.setThreadedRender(enabled)
+    }
+
+    fun setFrameSkipMode(mode: FrameSkipMode) = launchUpdate {
+        preferences.setFrameSkipMode(mode)
+    }
+
+    fun setMaxConsecutiveFrameSkips(count: Int) = launchUpdate {
+        preferences.setMaxConsecutiveFrameSkips(count)
     }
 
     fun setVideoFilter(filter: VideoFilterMode) = launchUpdate {
@@ -240,6 +264,10 @@ class SettingsViewModel(
 
     fun setScreenArrangement(arrangement: ScreenArrangement) = launchUpdate {
         preferences.setScreenArrangement(arrangement)
+    }
+
+    fun setKeepMainScreenTop(enabled: Boolean) = launchUpdate {
+        preferences.setKeepMainScreenTop(enabled)
     }
 
     fun setScreenRotation(rotation: ScreenRotation) = launchUpdate {
@@ -312,6 +340,14 @@ class SettingsViewModel(
 
     fun setHideControlsWithGamepad(enabled: Boolean) = launchUpdate {
         preferences.setHideControlsWithGamepad(enabled)
+    }
+
+    fun setDisableBackButton(enabled: Boolean) = launchUpdate {
+        preferences.setDisableBackButton(enabled)
+    }
+
+    fun setDisableMenuButton(enabled: Boolean) = launchUpdate {
+        preferences.setDisableMenuButton(enabled)
     }
 
     fun saveCustomPlacements(
