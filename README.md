@@ -3,7 +3,7 @@
 Emulador de Nintendo DS para Android, simple, rápido y optimizado para gama baja (`arm64-v8a`).
 
 > PenguinDS es un proyecto independiente, sin relación oficial con Nintendo ni con melonDS. Su motor de emulación (`core/engine/`) se deriva de [melonDS](https://github.com/melonDS-emu/melonDS) y conserva sus avisos de copyright y su licencia, **GNU GPL v3 o posterior**.
-> Código fuente: [`core/`](core/) y [`android/`](android/) · Licencia: [LICENSE](LICENSE) ([GNU GPLv3](https://www.gnu.org/licenses/gpl-3.0.html)) · Avisos: [NOTICE.md](NOTICE.md) · Terceros: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) · Origen del motor: [docs/ORIGEN.md](docs/ORIGEN.md).
+> Código fuente: [`core/`](core/) y [`android/`](android/) · Licencia: [LICENSE](LICENSE) ([GNU GPLv3](https://www.gnu.org/licenses/gpl-3.0.html)) · Avisos: [NOTICE.md](NOTICE.md) · Terceros: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Características principales
 
@@ -27,17 +27,6 @@ PenguinDS/
 │   ├── src/Emulator.cpp               # hilo de emulación, JIT, SoftRenderer, savestates y guardado
 │   ├── src/Platform.cpp               # implementa melonDS::Platform (archivos, hilos, logs, mic)
 │   └── tests/headless_main.cpp        # runner headless para pruebas en PC (Linux/WSL)
-├── docs/
-│   ├── ARQUITECTURA.md                # capas, flujo de un frame y responsabilidades
-│   ├── ORIGEN.md                      # procedencia del motor, commit base y cambios locales
-│   ├── ANALISIS_RENDIMIENTO.md
-│   ├── RENDIMIENTO.md
-│   ├── ESTUDIO_RESOLUCION_3D.md
-│   ├── CATALOGO_ESCENAS.md
-│   ├── ESTUDIO_REPOSITORIOS.md
-│   ├── MATRIZ_RENDERERS.md
-│   └── ROADMAP.md                     # hoja de ruta técnica
-├── scripts/
 ├── LICENSE
 ├── NOTICE.md
 └── THIRD_PARTY_NOTICES.md
@@ -71,4 +60,4 @@ cmake --build build --target penguinds_headless
 
 ## Licencia y origen
 
-PenguinDS se distribuye bajo **GNU GPL v3**. El motor de emulación es una obra derivada de melonDS (GPL-3.0-or-later); sus avisos de copyright se conservan en cada archivo. Los detalles de procedencia, el commit base y los archivos modificados están en [docs/ORIGEN.md](docs/ORIGEN.md). Si distribuyes un APK, debes ofrecer el código fuente completo de esa versión (ver [NOTICE.md](NOTICE.md)).
+PenguinDS se distribuye bajo **GNU GPL v3**. El motor de emulación es una obra derivada de melonDS (GPL-3.0-or-later); sus avisos de copyright se conservan en cada archivo. Si distribuyes un APK, debes ofrecer el código fuente completo de esa versión (ver [NOTICE.md](NOTICE.md)).

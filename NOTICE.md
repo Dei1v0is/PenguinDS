@@ -13,7 +13,6 @@ Consecuencias prácticas (resumen, no es asesoría legal):
 
 ## Dónde encontrar el detalle
 
-- Procedencia del motor, commit base y archivos modificados: [docs/ORIGEN.md](docs/ORIGEN.md).
 - Código y bibliotecas de terceros, con su licencia: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Agradecimientos
