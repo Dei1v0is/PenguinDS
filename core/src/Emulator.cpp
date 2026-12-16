@@ -47,6 +47,19 @@ void SetLocalDataDir(const std::string& dir);   // definido en Platform.cpp
 
 namespace {
 constexpr int64_t kFrameNs = 16715000;  // 1 / 59.8261 Hz (frecuencia real de la DS)
+// Si el hilo se atrasa mas de esto, se resincroniza en lugar de recuperar a toda velocidad
+// (recuperar hasta 100 ms producia acelerones audibles y visibles).
+constexpr int64_t kMaxCatchUpNs = 33000000;
+// Salto automatico: se activa si el fotograma empieza mas tarde que esto respecto a su reloj
+// y se desactiva al volver por debajo del segundo umbral (histeresis).
+constexpr int64_t kAutoSkipStartLagNs = 3000000;
+constexpr int64_t kAutoSkipStopLagNs = 1000000;
+// Sincronizacion de audio: nivel objetivo del buffer de salida del SPU (muestras estereo) y
+// variacion maxima de velocidad de remuestreo (+-0,5 % no se aprecia en el tono).
+constexpr int kAudioTargetFrames = 1024;
+constexpr int kAudioTrimThresholdFrames = 1792;
+constexpr double kAudioMaxSkew = 0.005;
+constexpr double kAudioSkewSmoothing = 0.1;
 
 int64_t NowNs() {
     return duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
@@ -216,56 +229,72 @@ void ConfigureEmulationThread() {
     }
     const int actualPrio = ::getpriority(PRIO_PROCESS, 0);
 
-    // Detectar nucleos grandes leyendo /sys/devices/system/cpu/cpu*/cpufreq/cpuinfo_max_freq.
+    // Detectar nucleos rapidos. Se prefiere cpu_capacity (normalizada por el kernel, distingue
+    // clusteres aunque compartan frecuencia) y se cae a cpuinfo_max_freq si no existe.
+    // Se queda con todo lo que NO sea el cluster mas lento: con un umbral del 90 % de la
+    // frecuencia maxima, chips 2+6 como Helio G85 (2,0/1,8 GHz) o G99 (2,2/2,0 GHz) dejaban
+    // pasar los A55 y se seleccionaban los 8 nucleos.
     long ncpus = ::sysconf(_SC_NPROCESSORS_CONF);
     if (ncpus <= 0) ncpus = 8;
     if (ncpus > CPU_SETSIZE) ncpus = CPU_SETSIZE;
 
+    auto readSysfsLL = [](int cpu, const char* leaf) -> long long {
+        char path[160];
+        std::snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/%s", cpu, leaf);
+        FILE* f = std::fopen(path, "r");
+        if (!f) return -1;
+        long long v = -1;
+        if (std::fscanf(f, "%lld", &v) != 1) v = -1;
+        std::fclose(f);
+        return v;
+    };
+
     long long freqs[CPU_SETSIZE];
-    bool valid[CPU_SETSIZE]{};
-    long long maxFreq = 0;
-    long long minFreq = -1;
+    long long caps[CPU_SETSIZE];
+    bool online[CPU_SETSIZE]{};
+    bool allHaveCapacity = true;
+    int onlineCount = 0;
     std::string freqSummary;
 
     for (int cpu = 0; cpu < (int)ncpus; ++cpu) {
-        char onlinePath[128];
-        std::snprintf(onlinePath, sizeof(onlinePath),
-                      "/sys/devices/system/cpu/cpu%d/online", cpu);
-        if (FILE* of = std::fopen(onlinePath, "r")) {
-            int online = 1;
-            if (std::fscanf(of, "%d", &online) == 1 && online == 0) {
-                std::fclose(of);
-                continue;
-            }
-            std::fclose(of);
-        }
+        freqs[cpu] = -1;
+        caps[cpu] = -1;
+        const long long on = readSysfsLL(cpu, "online");
+        if (on == 0) continue;  // si no existe el archivo (cpu0), se asume en linea
 
-        char freqPath[128];
-        std::snprintf(freqPath, sizeof(freqPath),
-                      "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", cpu);
-        FILE* ff = std::fopen(freqPath, "r");
-        if (!ff) continue;
-        long long khz = 0;
-        if (std::fscanf(ff, "%lld", &khz) == 1 && khz > 0) {
-            freqs[cpu] = khz;
-            valid[cpu] = true;
-            if (khz > maxFreq) maxFreq = khz;
-            if (minFreq < 0 || khz < minFreq) minFreq = khz;
-            char entry[32];
-            std::snprintf(entry, sizeof(entry), "cpu%d=%lld ", cpu, khz);
-            freqSummary += entry;
-        }
-        std::fclose(ff);
+        freqs[cpu] = readSysfsLL(cpu, "cpufreq/cpuinfo_max_freq");
+        caps[cpu] = readSysfsLL(cpu, "cpu_capacity");
+        if (freqs[cpu] <= 0 && caps[cpu] <= 0) continue;
+
+        online[cpu] = true;
+        ++onlineCount;
+        if (caps[cpu] <= 0) allHaveCapacity = false;
+        char entry[48];
+        std::snprintf(entry, sizeof(entry), "cpu%d=%lld/%lld ", cpu, freqs[cpu], caps[cpu]);
+        freqSummary += entry;
     }
 
-    if (maxFreq > 0 && minFreq >= 0 && maxFreq > minFreq) {
+    // Metrica elegida: capacidad si todos los nucleos en linea la tienen; si no, frecuencia.
+    const long long* metric = allHaveCapacity ? caps : freqs;
+    long long minMetric = -1;
+    long long maxMetric = 0;
+    bool metricComplete = onlineCount > 0;
+    for (int cpu = 0; cpu < (int)ncpus; ++cpu) {
+        if (!online[cpu]) continue;
+        if (metric[cpu] <= 0) { metricComplete = false; break; }
+        if (metric[cpu] > maxMetric) maxMetric = metric[cpu];
+        if (minMetric < 0 || metric[cpu] < minMetric) minMetric = metric[cpu];
+    }
+
+    if (metricComplete && maxMetric > minMetric) {
         cpu_set_t set;
         CPU_ZERO(&set);
         std::string bigMask;
         int bigCount = 0;
-        const long long threshold = (maxFreq * 90) / 100;
+        // Excluye unicamente el cluster mas lento (conserva medios + prime en 1+3+4, etc.).
+        const long long threshold = minMetric + 1;
         for (int cpu = 0; cpu < (int)ncpus; ++cpu) {
-            if (valid[cpu] && freqs[cpu] >= threshold) {
+            if (online[cpu] && metric[cpu] >= threshold) {
                 CPU_SET(cpu, &set);
                 char b[16];
                 std::snprintf(b, sizeof(b), "cpu%d ", cpu);
@@ -276,15 +305,16 @@ void ConfigureEmulationThread() {
         if (bigCount > 0) {
             const int res = ::sched_setaffinity(0, sizeof(set), &set);
             __android_log_print(ANDROID_LOG_INFO, "PenguinDS",
-                "Emu thread: nice=%d | freqs=[%s] | bigCores=[%s] | sched_setaffinity=%s (errno=%d)",
-                actualPrio, freqSummary.c_str(), bigMask.c_str(),
+                "Emu thread: nice=%d | metric=%s | cpus(freq/cap)=[%s] | fastCores=[%s] | sched_setaffinity=%s (errno=%d)",
+                actualPrio, allHaveCapacity ? "cpu_capacity" : "max_freq",
+                freqSummary.c_str(), bigMask.c_str(),
                 res == 0 ? "OK" : "FAILED", res == 0 ? 0 : errno);
             return;
         }
     }
 
     __android_log_print(ANDROID_LOG_INFO, "PenguinDS",
-        "Emu thread: nice=%d | freqs=[%s] | big-core affinity not applied (homogeneous or unreadable)",
+        "Emu thread: nice=%d | cpus(freq/cap)=[%s] | fast-core affinity not applied (homogeneous or unreadable)",
         actualPrio, freqSummary.empty() ? "unavailable" : freqSummary.c_str());
 }
 #endif
@@ -845,14 +875,13 @@ bool Emulator::ShouldSkipFrame(const Config& cfg) {
     if (mode == FrameSkipMode::kManual) {
         wantsSkip = manualFrameSkipsRemaining_ > 0;
     } else {
-        const float fps = currentEmuFps_.load(std::memory_order_relaxed);
-        const float targetFps = 1.0e9f / static_cast<float>(kFrameNs);
-        if (fps <= 0.0f) {
+        // Se decide en cada fotograma segun cuanto se ha atrasado el hilo respecto a su reloj
+        // (pacingLagNs_), no con los FPS medidos en el ultimo segundo, que reaccionaban tarde
+        // y oscilaban. Con histeresis para no alternar saltos y dibujos.
+        if (pacingLagNs_ > kAutoSkipStartLagNs) {
+            automaticFrameSkipActive_ = true;
+        } else if (pacingLagNs_ < kAutoSkipStopLagNs) {
             automaticFrameSkipActive_ = false;
-        } else if (automaticFrameSkipActive_) {
-            automaticFrameSkipActive_ = fps < targetFps;
-        } else {
-            automaticFrameSkipActive_ = fps < targetFps * 0.98f;
         }
         wantsSkip = automaticFrameSkipActive_ &&
             consecutiveFrameSkips_ < maxSkips;
@@ -894,9 +923,29 @@ void Emulator::RunOneFrame() {
     ApplyInput();
     nds_->RunFrame();
 
-    // Evita acumulacion excesiva en el ring buffer de audio sin bloquear el hilo de emulacion.
-    if (audioActive_.load(std::memory_order_relaxed) && nds_->SPU.GetOutputSize() > 1792) {
-        nds_->SPU.TrimOutput();
+    // Sincronizacion de audio sin bloquear el hilo de emulacion: se ajusta ligeramente la
+    // velocidad de remuestreo del SPU segun el nivel del buffer (buffer lleno -> se producen
+    // menos muestras; casi vacio -> mas). Evita que TrimOutput descarte ~16 ms de golpe o que
+    // el hilo de audio repita la ultima muestra. Solo corrige derivas de reloj: si la emulacion
+    // va mas lenta que el tiempo real, el buffer seguira vaciandose.
+    if (audioActive_.load(std::memory_order_relaxed)) {
+        const int queued = nds_->SPU.GetOutputSize();
+        double desired = 1.0;
+        if (!fastForward_.load(std::memory_order_relaxed)) {
+            const double error = std::clamp(
+                (queued - kAudioTargetFrames) / static_cast<double>(kAudioTargetFrames), -1.0, 1.0);
+            desired = 1.0 + error * kAudioMaxSkew;
+        }
+        audioSkew_ += (desired - audioSkew_) * kAudioSkewSmoothing;
+        nds_->SPU.SetOutputSkew(audioSkew_);
+
+        // Red de seguridad si aun asi se llena (p. ej. avance rapido o pausa del hilo de audio).
+        if (queued > kAudioTrimThresholdFrames) {
+            nds_->SPU.TrimOutput();
+        }
+    } else if (audioSkew_ != 1.0) {
+        audioSkew_ = 1.0;
+        nds_->SPU.SetOutputSkew(1.0);
     }
 
     if (skipFrame) return;
@@ -943,8 +992,8 @@ void Emulator::PaceFrame() {
         const steady_clock::time_point deadline =
             steady_clock::time_point(nanoseconds(nextFrameNs_));
         std::this_thread::sleep_until(deadline);
-    } else if (now - nextFrameNs_ > 100000000) {
-        nextFrameNs_ = now;  // nos atrasamos mucho: resincroniza
+    } else if (now - nextFrameNs_ > kMaxCatchUpNs) {
+        nextFrameNs_ = now;  // nos atrasamos mas de ~2 fotogramas: resincroniza sin acelerar
     }
 }
 
@@ -993,6 +1042,7 @@ void Emulator::ThreadMain() {
             std::unique_lock<std::mutex> lk(pauseMutex_);
             pauseCv_.wait(lk, [this] { return !paused_ || !running_; });
             nextFrameNs_ = NowNs();
+            pacingLagNs_ = 0;
             statsLastLogNs = nextFrameNs_;
             emuFrames = 0;
             emuWorkTotalNs = 0;
@@ -1004,6 +1054,8 @@ void Emulator::ThreadMain() {
         }
 
         const int64_t t0 = NowNs();
+        // Retraso del inicio real respecto al previsto (lo usa el salto automatico).
+        pacingLagNs_ = std::max<int64_t>(0, t0 - nextFrameNs_);
         {
             std::lock_guard<std::mutex> stepLk(emuStepMutex_);
             RunOneFrame();

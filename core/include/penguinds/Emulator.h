@@ -171,6 +171,8 @@ private:
     int manualFrameSkipsRemaining_ = 0;
     int consecutiveFrameSkips_ = 0;
     bool automaticFrameSkipActive_ = false;
+    int64_t pacingLagNs_ = 0;   // solo hilo de emulacion; 0 en el runner headless (sin salto automatico)
+    double audioSkew_ = 1.0;    // velocidad de remuestreo actual del SPU (1.0 = nominal)
 
     std::unique_ptr<melonDS::NDS> nds_;
     std::mutex ndsMutex_;       // protege el reemplazo de nds_ frente al hilo de audio

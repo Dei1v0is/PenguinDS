@@ -122,17 +122,14 @@ void SoftRenderer::SwapBuffers()
 
 void SoftRenderer::DrawScanline(u32 line)
 {
-    line = GPU.VCount;
+    // Fotograma saltado: no se va a presentar, asi que no hace falta componer BG/OBJ ni
+    // leer el 3D. El estado por linea del 2D (mosaico, puntos de referencia afines,
+    // ventanas) lo actualiza GPU (UpdateRegistersPreDraw/PostDraw y UpdateWindows), no
+    // este metodo, y la VRAM sucia se acumula y se resuelve en el siguiente dibujado.
     if (SkipFrame)
-    {
-        // Keep 2D scanline state current, but do not compose an unpresented frame.
-        if (line < 192)
-        {
-            Rend2D_A->DrawScanline(line);
-            Rend2D_B->DrawScanline(line);
-        }
         return;
-    }
+
+    line = GPU.VCount;
 
     u32 *dstA, *dstB;
     u32 dstoffset = 256 * line;
