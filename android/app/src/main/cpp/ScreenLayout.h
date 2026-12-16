@@ -14,6 +14,8 @@
 
     You should have received a copy of the GNU General Public License along
     with melonDS. If not, see http://www.gnu.org/licenses/.
+
+    Modified by PenguinDS (2026-12-15): added single-screen presentation and touch-transform inversion.
 */
 
 #ifndef SCREENLAYOUT_H
@@ -25,6 +27,7 @@ enum ScreenLayoutType
     screenLayout_Vertical,
     screenLayout_Horizontal,
     screenLayout_Hybrid,
+    screenLayout_Single,
     screenLayout_MAX,
 };
 

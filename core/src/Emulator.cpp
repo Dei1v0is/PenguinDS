@@ -1,5 +1,5 @@
 // PenguinDS - capa propia sobre el nucleo de melonDS (GPLv3).
-// Modificado por PenguinDS (2026-12-15): fijo SoftRenderer y retiro la seleccion OpenGL.
+// Modificado por PenguinDS (2026-12-15): SoftRenderer, pantalla principal arriba y SRAM opcional en estados.
 #include "penguinds/Emulator.h"
 
 #include <algorithm>
@@ -288,12 +288,33 @@ void ConfigureEmulationThread() {
         actualPrio, freqSummary.empty() ? "unavailable" : freqSummary.c_str());
 }
 #endif
+
+int NormalizeFastForwardPercent(int value) noexcept {
+    switch (value) {
+        case 0:
+        case 50:
+        case 150:
+        case 200:
+        case 300:
+        case 400:
+            return value;
+        case 2:
+            return 200;
+        case 3:
+            return 300;
+        case 4:
+            return 400;
+        default:
+            return 200;
+    }
+}
 } // namespace
 
 Emulator::Emulator(const Config& cfg)
     : cfg_(cfg),
-      fastForwardMultiplier_(cfg.fastForwardMultiplier),
+      fastForwardMultiplier_(NormalizeFastForwardPercent(cfg.fastForwardMultiplier)),
       micSource_(static_cast<int>(cfg.micSource)) {
+    cfg_.fastForwardMultiplier = NormalizeFastForwardPercent(cfg.fastForwardMultiplier);
     SetLocalDataDir(cfg.dataDir);
 }
 
@@ -323,9 +344,13 @@ void Emulator::ApplyConfig(const Config& cfg) {
         cfg_.syncRtc = cfg.syncRtc;
         cfg_.threadedRender = cfg.threadedRender;
         cfg_.disableEdgeMarking = cfg.disableEdgeMarking;
+        cfg_.frameSkipMode = static_cast<FrameSkipMode>(
+            std::clamp(static_cast<int>(cfg.frameSkipMode), 0, 2));
+        cfg_.maxConsecutiveFrameSkips = std::clamp(cfg.maxConsecutiveFrameSkips, 0, 9);
+        cfg_.safeFrameSkip = cfg.safeFrameSkip;
         cfg_.audioInterpolation = std::clamp(cfg.audioInterpolation, 0, 3);
         cfg_.audioBitDepth = std::clamp(cfg.audioBitDepth, 0, 2);
-        cfg_.fastForwardMultiplier = cfg.fastForwardMultiplier;
+        cfg_.fastForwardMultiplier = NormalizeFastForwardPercent(cfg.fastForwardMultiplier);
         cfg_.micSource = cfg.micSource;
 
         fastForwardMultiplier_.store(cfg_.fastForwardMultiplier, std::memory_order_relaxed);
@@ -491,6 +516,7 @@ bool Emulator::InitConsole(std::string& error) {
     rs.ScaleFactor = 1;
     rs.Threaded = localCfg.threadedRender;
     rs.DisableEdgeMarking = localCfg.disableEdgeMarking;
+    rs.KeepMainScreenTop = localCfg.keepMainScreenTop;
     rs.HiresCoordinates = false;
     rs.BetterPolygons = false;
     nds->GetRenderer().SetRenderSettings(rs);
@@ -525,7 +551,16 @@ bool Emulator::InitConsole(std::string& error) {
 bool Emulator::LoadRom(std::unique_ptr<uint8_t[]> data, uint32_t size,
                        const std::string& romName, const std::string& savePath,
                        std::string& error) {
+    return LoadRom(MakeRomBuffer(std::move(data)), size, romName, savePath, error);
+}
+
+bool Emulator::LoadRom(RomBuffer data, uint32_t size,
+                       const std::string& romName, const std::string& savePath,
+                       std::string& error) {
     Stop();   // detiene el hilo de emulacion si estaba corriendo
+    manualFrameSkipsRemaining_ = 0;
+    consecutiveFrameSkips_ = 0;
+    automaticFrameSkipActive_ = false;
 
     // Leer el .sav existente (si lo hay)
     std::unique_ptr<uint8_t[]> sram;
@@ -594,6 +629,9 @@ void Emulator::Reset() {
     std::lock_guard<std::mutex> stepLk(emuStepMutex_);
     std::lock_guard<std::mutex> lk(ndsMutex_);
     if (!nds_) return;
+    manualFrameSkipsRemaining_ = 0;
+    consecutiveFrameSkips_ = 0;
+    automaticFrameSkipActive_ = false;
     bool syncRtc = false;
     {
         std::lock_guard<std::mutex> cfgLk(configMutex_);
@@ -641,6 +679,10 @@ bool Emulator::SaveStateToFile(const std::string& path) {
 
     melonDS::Savestate state(melonDS::Savestate::DEFAULT_SIZE);
     if (state.Error) return false;
+    {
+        std::lock_guard<std::mutex> configLk(configMutex_);
+        state.IncludeSRAM = cfg_.includeSavestateSram;
+    }
     if (!nds_->DoSavestate(&state) || state.Error) return false;
     state.Finish();
     if (state.Error || !state.Buffer() || state.Length() == 0) return false;
@@ -680,7 +722,8 @@ bool Emulator::LoadStateFromFile(const std::string& path) {
     if (state.Error) return false;
     if (!nds_->DoSavestate(&state) || state.Error) return false;
 
-    WriteFullSaveLocked();
+    if (state.SRAMIncluded)
+        WriteFullSaveLocked();
 
     void* top = nullptr;
     void* bottom = nullptr;
@@ -749,6 +792,7 @@ void Emulator::ApplyPendingRuntimeSettings() {
     rs.ScaleFactor = 1;
     rs.Threaded = localCfg.threadedRender;
     rs.DisableEdgeMarking = localCfg.disableEdgeMarking;
+    rs.KeepMainScreenTop = localCfg.keepMainScreenTop;
     rs.HiresCoordinates = false;
     rs.BetterPolygons = false;
     nds_->GetRenderer().SetRenderSettings(rs);
@@ -762,8 +806,8 @@ void Emulator::ApplyPendingRuntimeSettings() {
 }
 
 void Emulator::ApplyInput() {
-    // active-low: 1 = suelto
-    nds_->SetKeyMask(~buttons_.load() & 0xFFF);
+    uint32_t pressed = buttons_.load(std::memory_order_relaxed);
+    nds_->SetKeyMask(~pressed & 0xFFF);
 
     bool touching = touching_;
     if (touching) {
@@ -777,6 +821,60 @@ void Emulator::ApplyInput() {
     wasTouching_ = touching;
 }
 
+bool Emulator::ShouldSkipFrame(const Config& cfg) {
+    const auto mode = static_cast<FrameSkipMode>(
+        std::clamp(static_cast<int>(cfg.frameSkipMode), 0, 2));
+    const int maxSkips = std::clamp(cfg.maxConsecutiveFrameSkips, 0, 9);
+    if (mode != lastFrameSkipMode_ ||
+        maxSkips != lastMaxConsecutiveFrameSkips_) {
+        lastFrameSkipMode_ = mode;
+        lastMaxConsecutiveFrameSkips_ = maxSkips;
+        manualFrameSkipsRemaining_ = 0;
+        consecutiveFrameSkips_ = 0;
+        automaticFrameSkipActive_ = false;
+    }
+
+    if (mode == FrameSkipMode::kNone || maxSkips == 0) {
+        manualFrameSkipsRemaining_ = 0;
+        consecutiveFrameSkips_ = 0;
+        automaticFrameSkipActive_ = false;
+        return false;
+    }
+
+    bool wantsSkip = false;
+    if (mode == FrameSkipMode::kManual) {
+        wantsSkip = manualFrameSkipsRemaining_ > 0;
+    } else {
+        const float fps = currentEmuFps_.load(std::memory_order_relaxed);
+        const float targetFps = 1.0e9f / static_cast<float>(kFrameNs);
+        if (fps <= 0.0f) {
+            automaticFrameSkipActive_ = false;
+        } else if (automaticFrameSkipActive_) {
+            automaticFrameSkipActive_ = fps < targetFps;
+        } else {
+            automaticFrameSkipActive_ = fps < targetFps * 0.98f;
+        }
+        wantsSkip = automaticFrameSkipActive_ &&
+            consecutiveFrameSkips_ < maxSkips;
+    }
+
+    const bool captureActive = nds_ &&
+        (nds_->GPU.CaptureEnable || (nds_->GPU.CaptureCnt & (1u << 31)));
+    const bool skip = wantsSkip && !(cfg.safeFrameSkip && captureActive);
+    if (skip) {
+        ++consecutiveFrameSkips_;
+        if (mode == FrameSkipMode::kManual)
+            --manualFrameSkipsRemaining_;
+    } else {
+        consecutiveFrameSkips_ = 0;
+        if (mode == FrameSkipMode::kManual &&
+            !wantsSkip && maxSkips > 0) {
+            manualFrameSkipsRemaining_ = maxSkips;
+        }
+    }
+    return skip;
+}
+
 void Emulator::RunOneFrame() {
     if (!nds_) return;
     const int newRate = pendingSampleRate_.exchange(0, std::memory_order_acquire);
@@ -786,6 +884,13 @@ void Emulator::RunOneFrame() {
     }
 
     ApplyPendingRuntimeSettings();
+    Config frameCfg;
+    {
+        std::lock_guard<std::mutex> lk(configMutex_);
+        frameCfg = cfg_;
+    }
+    const bool skipFrame = ShouldSkipFrame(frameCfg);
+    nds_->GPU.GetRenderer().SetFrameSkipped(skipFrame);
     ApplyInput();
     nds_->RunFrame();
 
@@ -793,6 +898,8 @@ void Emulator::RunOneFrame() {
     if (audioActive_.load(std::memory_order_relaxed) && nds_->SPU.GetOutputSize() > 1792) {
         nds_->SPU.TrimOutput();
     }
+
+    if (skipFrame) return;
 
 #ifdef __ANDROID__
     if (fastForward_.load(std::memory_order_relaxed)) return;
@@ -813,11 +920,11 @@ void Emulator::RunOneFrame() {
 void Emulator::PaceFrame() {
     if (fastForward_) {
         const int mult = fastForwardMultiplier_.load(std::memory_order_relaxed);
-        if (mult <= 1) {
+        if (mult <= 0) {
             nextFrameNs_ = NowNs();
             return;
         }
-        nextFrameNs_ += (kFrameNs / mult);
+        nextFrameNs_ += (kFrameNs * 100 / mult);
         const int64_t now = NowNs();
         if (nextFrameNs_ > now) {
             const steady_clock::time_point deadline =
@@ -878,6 +985,8 @@ void Emulator::ThreadMain() {
     size_t emuFrameTimeIndex = 0;
     presentFrames_.store(0, std::memory_order_relaxed);
     presentWorkNs_.store(0, std::memory_order_relaxed);
+    currentEmuFrameAvgMs_.store(0.0f, std::memory_order_relaxed);
+    currentEmuFrameP95Ms_.store(0.0f, std::memory_order_relaxed);
 
     while (running_) {
         if (paused_) {
@@ -939,6 +1048,8 @@ void Emulator::ThreadMain() {
 
             currentEmuFps_.store(static_cast<float>(emuFps), std::memory_order_relaxed);
             currentPresentFps_.store(static_cast<float>(presFps), std::memory_order_relaxed);
+            currentEmuFrameAvgMs_.store(static_cast<float>(emuAvgMs), std::memory_order_relaxed);
+            currentEmuFrameP95Ms_.store(static_cast<float>(emuP95Ms), std::memory_order_relaxed);
 
 #ifdef __ANDROID__
             __android_log_print(ANDROID_LOG_INFO, "PenguinDS",

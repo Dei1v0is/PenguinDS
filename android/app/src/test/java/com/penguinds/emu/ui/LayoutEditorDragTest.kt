@@ -128,6 +128,23 @@ class LayoutEditorDragTest {
     }
 
     @Test
+    fun propertiesDialog_acceptIsVisibleImmediatelyAndAfterReturningFromOptions() {
+        val viewModel = SettingsViewModel(RuntimeEnvironment.getApplication(), NoOpEmulatorBridge)
+        composeRule.setContent {
+            PenguinDSTheme {
+                LayoutEditorScreen(viewModel = viewModel, onNavigateBack = {})
+            }
+        }
+
+        composeRule.onNodeWithTag("layout-editor-menu-tab").performClick()
+        composeRule.onNodeWithText("Propiedades").performClick()
+        composeRule.onNodeWithText("Aceptar").assertIsDisplayed()
+        composeRule.onNodeWithText("Tamaño individual").performClick()
+        composeRule.onNodeWithText("Volver").performClick()
+        composeRule.onNodeWithText("Aceptar").assertIsDisplayed()
+    }
+
+    @Test
     fun propertiesCancel_revertsExtraButtonChangesFromSecondaryPage() {
         val viewModel = SettingsViewModel(RuntimeEnvironment.getApplication(), NoOpEmulatorBridge)
         composeRule.setContent {

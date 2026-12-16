@@ -15,6 +15,7 @@ import com.penguinds.emu.data.RomGameCategoryCatalog
 import com.penguinds.emu.data.RomLibraryLoadState
 import com.penguinds.emu.data.RomRepository
 import com.penguinds.emu.data.RomSortOrder
+import com.penguinds.emu.LastPlayedRomShortcut
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -175,6 +176,15 @@ class RomListViewModel(
     fun onRomLaunched(rom: RomEntry) {
         viewModelScope.launch {
             preferences.recordRomLaunched(rom.uriString)
+            preferences.setLastPlayedRom(rom.uriString, rom.fileName)
+            LastPlayedRomShortcut.publish(getApplication(), rom)
+        }
+    }
+
+    fun onShortcutRomLaunched(uriString: String, fileName: String) {
+        viewModelScope.launch {
+            preferences.recordRomLaunched(uriString)
+            preferences.setLastPlayedRom(uriString, fileName)
         }
     }
 

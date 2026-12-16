@@ -18,6 +18,8 @@
     <string name="rom_list_refresh">Refresh ROM list</string>
     <string name="rom_list_loading">Loading ROM library…</string>
     <string name="rom_list_no_roms_title">No ROMs found</string>
+    <string name="rom_list_item_options">ROM options</string>
+    <string name="rom_list_properties">Properties</string>
     <string name="rom_list_scanning">Scanning ROMs…</string>
     <string name="rom_list_scanning_count">Scanning ROMs… %1$d found</string>
     <string name="rom_list_change_dir">Change ROM folder</string>
@@ -35,6 +37,7 @@
 
     <!-- Emulation -->
     <string name="emulator_loading_rom">Loading %1$s…</string>
+    <string name="emulator_fast_forward_active">FAST-FORWARD</string>
     <string name="emulator_back">Back</string>
     <string name="emulator_pause">Pause</string>
     <string name="pause_menu_title">Emulation paused</string>
@@ -50,6 +53,10 @@
     <string name="savestate_slot_empty">Empty slot</string>
     <string name="savestate_delete_title">Delete this state?</string>
     <string name="savestate_delete_message">The save in this slot will be deleted. This action cannot be undone.</string>
+    <string name="savestate_overwrite_confirm_title">Overwrite this state?</string>
+    <string name="savestate_overwrite_confirm_message">The existing state in slot %1$d will be replaced.</string>
+    <string name="savestate_load_confirm_title">Load this state?</string>
+    <string name="savestate_load_confirm_message">Slot %1$d will restore its game and saved data.</string>
     <string name="savestate_delete_action">Delete state</string>
     <string name="savestate_deleted_msg">State deleted from slot %1$d</string>
     <string name="savestate_saved_msg">State saved to slot %1$d</string>
@@ -79,6 +86,9 @@
     <string name="screen_arrangement_vertical">Vertical</string>
     <string name="screen_arrangement_horizontal">Horizontal</string>
     <string name="screen_arrangement_hybrid">Hybrid</string>
+    <string name="screen_arrangement_single">Single screen</string>
+    <string name="settings_keep_main_screen_top_title">Keep main screen on top</string>
+    <string name="settings_keep_main_screen_top_sub">Keep the 3D-capable screen above when a game swaps screens.</string>
     <string name="settings_screen_rotation_title">Rotation</string>
     <string name="settings_screen_sizing_title">Screen sizing</string>
     <string name="screen_sizing_even">Equal</string>
@@ -109,10 +119,16 @@
     <string name="settings_theme_system">System</string>
     <string name="settings_theme_light">Light</string>
     <string name="settings_theme_dark">Dark</string>
-    <string name="settings_ff_multiplier_title">Fast-forward multiplier</string>
-    <string name="settings_ff_2x">2x</string>
-    <string name="settings_ff_3x">3x</string>
-    <string name="settings_ff_4x">4x</string>
+    <string name="settings_ff_multiplier_title">Fast-forward speed</string>
+    <string name="settings_ff_indicator_title">Fast-forward indicator</string>
+    <string name="settings_ff_indicator_sub">Show an on-screen label while fast-forward is active.</string>
+    <string name="settings_ff_action_name">Fast-forward button</string>
+    <string name="settings_ff_key_unassigned">Not assigned</string>
+    <string name="settings_ff_50">50%</string>
+    <string name="settings_ff_150">150%</string>
+    <string name="settings_ff_200">200%</string>
+    <string name="settings_ff_300">300%</string>
+    <string name="settings_ff_400">400%</string>
     <string name="settings_ff_unlimited">Unlimited</string>
     <string name="settings_sustained_perf_title">Sustained performance mode</string>
     <string name="settings_sustained_perf_sub">Keeps clock speeds stable by preventing thermal throttling during long play sessions.</string>
@@ -138,6 +154,25 @@
     <!-- Save files -->
     <string name="settings_saves_use_rom_dir_title">Use ROM folder</string>
     <string name="settings_saves_use_rom_dir_sub">Save .sav files next to each game in the ROM folder.</string>
+    <string name="settings_saves_confirm_overwrite_title">Confirm overwrite</string>
+    <string name="settings_saves_confirm_overwrite_sub">Ask before replacing an existing state.</string>
+    <string name="settings_saves_confirm_load_title">Confirm loading</string>
+    <string name="settings_saves_confirm_load_sub">Ask before restoring a state.</string>
+    <string name="settings_saves_include_sram_title">Include cartridge SRAM in savestates</string>
+    <string name="settings_saves_include_sram_sub">Off keeps the current .sav when loading a state; older states still restore their SRAM.</string>
+    <string name="rom_archive_subtitle">ZIP archive (one NDS ROM required)</string>
+    <string name="shortcut_resume_short_label">Last game</string>
+    <string name="shortcut_resume_long_label">Open %1$s</string>
+    <string name="resume_state_dialog_title">Resume from saved state?</string>
+    <string name="resume_state_dialog_message">A recent state for %1$s is available in slot %2$d. Restoring it may replace the cartridge .sav file. Continue?</string>
+    <string name="resume_state_action_restore">Restore</string>
+    <string name="resume_state_action_fresh">Start fresh</string>
+    <string name="resume_state_restored">Restored slot %1$d.</string>
+    <string name="resume_state_failed">Could not restore slot %1$d. Starting fresh.</string>
+    <string name="error_archive_invalid">The ZIP archive is invalid or could not be read.</string>
+    <string name="error_archive_no_rom">The ZIP archive does not contain an NDS ROM.</string>
+    <string name="error_archive_multiple_roms">The ZIP archive contains more than one NDS ROM. Keep only one ROM per archive.</string>
+    <string name="error_archive_too_large">The ZIP archive or extracted ROM exceeds the supported size limit.</string>
     <string name="settings_saves_dir_title">Save file folder (.sav)</string>
     <string name="settings_states_dir_title">Save state folder</string>
     <string name="settings_dir_default">Default internal folder (%1$s)</string>
@@ -146,7 +181,7 @@
     <!-- System -->
     <string name="settings_advanced_options">Advanced options</string>
     <string name="settings_system_advanced_sub">Custom BIOS, JIT compiler and RTC synchronization</string>
-    <string name="settings_video_advanced_sub">Software renderer options and screen filter</string>
+    <string name="settings_video_advanced_sub">Software renderer options and filters</string>
     <string name="settings_section_firmware">Firmware settings</string>
     <string name="settings_username_title">Username</string>
     <string name="settings_username_label">Console username (max. 10 characters)</string>
@@ -184,8 +219,13 @@
     <!-- Video -->
     <string name="settings_video_threaded_title">Threaded rendering</string>
     <string name="settings_video_threaded_sub">Runs software 3D rendering on a dedicated thread.</string>
-    <string name="settings_video_edge_marking_title">3D edge marking</string>
-    <string name="settings_video_edge_marking_sub">Apply outlines requested by games. Turning this off may change the image; performance impact is pending device testing.</string>
+    <string name="settings_video_frame_skip_mode_title">Frame skipping</string>
+    <string name="settings_video_frame_skip_none">Off</string>
+    <string name="settings_video_frame_skip_manual">Manual</string>
+    <string name="settings_video_frame_skip_automatic">Automatic</string>
+    <string name="settings_video_frame_skip_limit_title">Maximum consecutive frames to skip</string>
+    <string name="settings_video_frame_skip_limit_value">%1$d frames (0 disables skipping)</string>
+    <string name="settings_video_frame_skip_disabled">Disabled (0)</string>
     <string name="settings_video_filter_title">Screen filter</string>
     <string name="settings_video_filter_nearest">Nearest neighbor (sharp pixels)</string>
     <string name="settings_video_filter_linear">Linear (smooth)</string>
@@ -239,6 +279,10 @@
     <string name="settings_input_layout_copy_suffix">(copy)</string>
     <string name="settings_input_opacity_title">Control opacity</string>
     <string name="settings_input_haptic_title">Haptic feedback</string>
+    <string name="settings_input_disable_back_title">Disable Back during gameplay</string>
+    <string name="settings_input_disable_back_sub">Ignore the system Back button while a game is running.</string>
+    <string name="settings_input_disable_menu_title">Hide the pause button</string>
+    <string name="settings_input_disable_menu_sub">Hide the on-screen button that opens the pause menu.</string>
     <string name="settings_input_haptic_sub">Brief haptic feedback when tapping on-screen buttons.</string>
     <string name="settings_input_left_handed_title">Left-handed mode</string>
     <string name="settings_input_left_handed_sub">Flip the D-pad and action buttons horizontally.</string>
@@ -307,6 +351,7 @@
     <string name="settings_input_keys_reset_done">Key mapping reset</string>
     <string name="settings_input_press_key_title">Map button %1$s</string>
     <string name="settings_input_press_key_msg">Press a physical key or controller button now…</string>
+    <string name="settings_input_key_clear">Clear</string>
 
     <!-- DS button names -->
     <string name="ds_btn_up">D-pad Up</string>
@@ -382,6 +427,13 @@
     <string name="rom_region_italy">Italy</string>
     <string name="rom_region_spain">Spain</string>
     <string name="rom_region_netherlands">Netherlands</string>
+    <string name="rom_region_unknown">Unknown</string>
+    <string name="rom_property_file">File</string>
+    <string name="rom_property_game_code">Game code</string>
+    <string name="rom_property_region">Region</string>
+    <string name="rom_property_languages">Languages</string>
+    <string name="rom_property_size">Size</string>
+    <string name="rom_property_developer">Developer</string>
     <string name="game_category_adventure">Adventure</string>
     <string name="game_category_platform">Platformer</string>
     <string name="game_category_rpg">RPG</string>

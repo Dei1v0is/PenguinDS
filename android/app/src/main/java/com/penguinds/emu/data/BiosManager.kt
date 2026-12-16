@@ -31,13 +31,15 @@ sealed interface BiosImportResult {
 }
 
 /**
- * Gestiona BIOS y firmware opcionales aportados por el usuario en filesDir/PenguinDS/BIOS/.
+ * Gestiona BIOS y firmware opcionales aportados por el usuario en la carpeta fija de la app.
  * Nunca se incluyen archivos propietarios en la aplicación.
  */
 class BiosManager(context: Context) {
 
     private val appContext = context.applicationContext
-    private val biosDir = File(appContext.filesDir, "PenguinDS/BIOS").apply { mkdirs() }
+    private val biosDir = PenguinDSStorageDirectories(appContext).apply {
+        ensureCreated()
+    }.biosFirmwareDirectory
 
     fun getStatus(): CustomBiosStatus = CustomBiosStatus(
         hasArm9 = getFileIfValid(BiosFileKind.ARM9_BIOS) != null,

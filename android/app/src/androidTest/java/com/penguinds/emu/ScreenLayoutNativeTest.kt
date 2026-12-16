@@ -5,6 +5,7 @@ package com.penguinds.emu
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -71,6 +72,32 @@ class ScreenLayoutNativeTest {
                     assertEquals("layout=$layout rotation=$rotation y", sampleY, mapped[1], 0.5f)
                 }
             }
+        }
+    }
+
+    @Test
+    fun singleScreenDefaultsToTouchScreenAndSwapSelectsUntouchableTopScreen() {
+        val sampleX = 37.25f
+        val sampleY = 62.75f
+        for (rotation in 0..3) {
+            setup(layout = ScreenLayoutOptions.SINGLE_SCREEN, rotation = rotation)
+            val bottom = transforms()
+            assertEquals(listOf(1), bottom.kinds)
+            val bottomTransform = bottom.records.single()
+            val hostX = sampleX * bottomTransform.m0 + sampleY * bottomTransform.m2 + bottomTransform.m4
+            val hostY = sampleX * bottomTransform.m1 + sampleY * bottomTransform.m3 + bottomTransform.m5
+            val mapped = FloatArray(2)
+            assertTrue(NativeBridge.getTouchCoords(hostX, hostY, false, mapped))
+            assertEquals(sampleX, mapped[0], 0.5f)
+            assertEquals(sampleY, mapped[1], 0.5f)
+
+            setup(
+                layout = ScreenLayoutOptions.SINGLE_SCREEN,
+                rotation = rotation,
+                swapScreens = true,
+            )
+            assertEquals(listOf(0), transforms().kinds)
+            assertFalse(NativeBridge.getTouchCoords(hostX, hostY, false, mapped))
         }
     }
 

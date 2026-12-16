@@ -1,6 +1,6 @@
 /*
  * PenguinDS - capa propia sobre el nucleo de melonDS (GPLv3).
- * Modificado por PenguinDS (2026-12-12): metodos GLES 3.0, configuracion completa y FPS.
+ * Modificado por PenguinDS (2026-12-15): opciones de presentacion de pantalla y configuracion del renderer.
  */
 package com.penguinds.emu
 
@@ -25,6 +25,11 @@ object NativeBridge {
         useJit: Boolean,
         threadedRender: Boolean,
         disableEdgeMarking: Boolean,
+        keepMainScreenTop: Boolean,
+        includeSavestateSram: Boolean,
+        frameSkipMode: Int,
+        maxConsecutiveFrameSkips: Int,
+        safeFrameSkip: Boolean,
         fastForwardMultiplier: Int,
         audioEnabled: Boolean,
         audioInterpolation: Int,
@@ -75,6 +80,11 @@ object NativeBridge {
     external fun setMicSource(micSource: Int)
     external fun getEmuFps(): Float
     external fun getPresentFps(): Float
+    external fun getFrameTimeAverageMs(): Float
+    external fun getFrameTimeP95Ms(): Float
+    external fun getAudioBufferFrames(): Int
+    external fun isAudioActive(): Boolean
+    external fun isEmulationActive(): Boolean
     /** @return null si se cargo bien, o un mensaje de error. Toma posesion del fd (lo cierra). */
     external fun loadRom(fd: Int, romName: String, savePath: String): String?
 
@@ -111,6 +121,7 @@ object ScreenLayoutOptions {
     const val VERTICAL = 1
     const val HORIZONTAL = 2
     const val HYBRID = 3
+    const val SINGLE_SCREEN = 4
 
     const val ROTATION_0 = 0
     const val ROTATION_90 = 1

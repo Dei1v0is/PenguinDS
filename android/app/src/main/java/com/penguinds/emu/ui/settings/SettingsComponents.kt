@@ -139,30 +139,15 @@ fun SettingsClickItem(
     textOverflow: TextOverflow = TextOverflow.Ellipsis,
     onClick: () -> Unit,
 ) {
-    val resolvedPainter = if (iconPainter == null && iconVector == null) {
-        painterResource(id = R.drawable.ic_tune)
-    } else {
-        iconPainter
-    }
-    val containerColor: Color = if (isDestructive) {
-        PenguinDSTheme.colors.iconBoxDestructive
-    } else {
-        PenguinDSTheme.colors.iconBox
-    }
-    val iconTint: Color = PenguinDSTheme.colors.onBrand
-
     PenguinDSListRow(
         title = title,
         subtitle = subtitle.takeIf { it.isNotBlank() },
-        iconPainter = resolvedPainter,
-        iconVector = iconVector,
-        iconContainerColor = containerColor,
-        iconTint = iconTint,
         badges = badges,
         footer = footer,
         trailing = trailing,
         enabled = enabled,
         showDivider = showDivider,
+        titleMaxLines = 2,
         subtitleMaxLines = subtitleMaxLines,
         textOverflow = textOverflow,
         onClick = onClick,
@@ -182,21 +167,13 @@ fun SettingsSwitchItem(
     badges: (@Composable () -> Unit)? = null,
     onCheckedChange: (Boolean) -> Unit,
 ) {
-    val resolvedPainter = if (iconPainter == null && iconVector == null) {
-        painterResource(id = R.drawable.ic_tune)
-    } else {
-        iconPainter
-    }
-
     PenguinDSListRow(
         title = title,
         subtitle = subtitle,
-        iconPainter = resolvedPainter,
-        iconVector = iconVector,
         badges = badges,
         enabled = enabled,
         showDivider = showDivider,
-        titleMaxLines = if (wrapText) Int.MAX_VALUE else 1,
+        titleMaxLines = if (wrapText) Int.MAX_VALUE else 2,
         subtitleMaxLines = if (wrapText) Int.MAX_VALUE else 2,
         textOverflow = if (wrapText) TextOverflow.Clip else TextOverflow.Ellipsis,
         rowModifier = Modifier.toggleable(
@@ -273,12 +250,6 @@ fun SnoSlider(
         }
     }
 
-    val resolvedPainter = if (iconPainter == null && iconVector == null) {
-        painterResource(id = R.drawable.ic_tune)
-    } else {
-        iconPainter
-    }
-
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -289,12 +260,6 @@ fun SnoSlider(
                 ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            PenguinDSIconBox(
-                iconPainter = resolvedPainter,
-                iconVector = iconVector,
-                enabled = enabled,
-            )
-            Spacer(modifier = Modifier.width(PenguinDSDimens.RowIconSpacing))
             Column(modifier = Modifier.weight(1f)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),

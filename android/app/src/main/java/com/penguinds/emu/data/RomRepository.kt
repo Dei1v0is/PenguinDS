@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.core.net.toUri
+import com.penguinds.emu.R
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -11,7 +13,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 
 /**
- * Escanea la carpeta SAF configurada en segundo plano y mantiene la lista en caché.
+ * Escanea en segundo plano la carpeta SAF o local configurada y mantiene la lista en caché.
  */
 class RomRepository(
     context: Context,
@@ -38,15 +40,15 @@ class RomRepository(
             scanFoundCount = 0,
         )
 
-        refreshFromSaf(directoryUriString, previousList)
+        refreshDirectory(directoryUriString, previousList)
     }
 
-    private suspend fun refreshFromSaf(
+    private suspend fun refreshDirectory(
         directoryUriString: String,
         previousList: List<RomEntry>,
     ) {
-        val treeUri = runCatching { directoryUriString.toUri() }.getOrNull()
-        if (treeUri == null) {
+        val directoryUri = runCatching { directoryUriString.toUri() }.getOrNull()
+        if (directoryUri == null) {
             _state.value = RomLibraryLoadState.Ready(
                 directoryUri = directoryUriString,
                 roms = previousList,
@@ -57,26 +59,26 @@ class RomRepository(
         }
 
         val previousByUri = previousList.associateBy { it.uriString }
+        val onFound: (Int) -> Unit = { foundCount ->
+            _state.value = RomLibraryLoadState.Ready(
+                directoryUri = directoryUriString,
+                roms = previousList,
+                isScanning = true,
+                scanFoundCount = foundCount,
+            )
+        }
 
         val scanResult = withContext(Dispatchers.IO) {
             runCatching {
                 val scanned = ArrayList<RomEntry>()
-                val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
-                scanTreeRecursive(
-                    treeUri = treeUri,
-                    parentDocId = rootDocId,
-                    previousByUri = previousByUri,
-                    depth = 0,
-                    out = scanned,
-                    onFound = { foundCount ->
-                        _state.value = RomLibraryLoadState.Ready(
-                            directoryUri = directoryUriString,
-                            roms = previousList,
-                            isScanning = true,
-                            scanFoundCount = foundCount,
-                        )
-                    },
-                )
+                if (directoryUri.scheme == "file") {
+                    val rootDirectory = directoryUri.path?.let(::File)
+                        ?: throw SecurityException("Invalid local ROM directory")
+                    scanFileRecursive(rootDirectory, previousByUri, 0, scanned, onFound)
+                } else {
+                    val rootDocId = DocumentsContract.getTreeDocumentId(directoryUri)
+                    scanTreeRecursive(directoryUri, rootDocId, previousByUri, 0, scanned, onFound)
+                }
                 cache.saveList(directoryUriString, scanned)
                 scanned
             }
@@ -101,6 +103,37 @@ class RomRepository(
                 )
             },
         )
+    }
+
+    private fun scanFileRecursive(
+        directory: File,
+        previousByUri: Map<String, RomEntry>,
+        depth: Int,
+        out: MutableList<RomEntry>,
+        onFound: (Int) -> Unit,
+    ) {
+        if (depth > 4) return
+        val children = directory.listFiles()
+            ?: throw SecurityException("Unable to access ROM directory: ${directory.absolutePath}")
+        children.forEach { child ->
+            if (child.isDirectory) {
+                if (!child.name.startsWith(".")) {
+                    scanFileRecursive(child, previousByUri, depth + 1, out, onFound)
+                }
+                return@forEach
+            }
+            val isArchive = child.name.endsWith(".zip", ignoreCase = true)
+            if (!child.name.endsWith(".nds", ignoreCase = true) && !isArchive) return@forEach
+            appendRomEntry(
+                uri = Uri.fromFile(child),
+                fileName = child.name,
+                sizeBytes = child.length(),
+                lastModified = child.lastModified(),
+                previousByUri = previousByUri,
+                out = out,
+                onFound = onFound,
+            )
+        }
     }
 
     private fun scanTreeRecursive(
@@ -142,47 +175,89 @@ class RomRepository(
                     continue
                 }
 
-                if (!displayName.endsWith(".nds", ignoreCase = true)) continue
+                val isArchive = displayName.endsWith(".zip", ignoreCase = true)
+                if (!displayName.endsWith(".nds", ignoreCase = true) && !isArchive) continue
 
                 val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                val uriString = docUri.toString()
                 val sizeBytes = if (!cursor.isNull(sizeCol)) cursor.getLong(sizeCol) else 0L
                 val lastModified = if (!cursor.isNull(modCol)) cursor.getLong(modCol) else 0L
-
-                val cached = previousByUri[uriString]
-                if (cached != null &&
-                    cached.lastModified == lastModified &&
-                    cached.sizeBytes == sizeBytes &&
-                    (cached.iconCacheKey == null || cache.hasIcon(cached.iconCacheKey))
-                ) {
-                    out.add(cached)
-                    onFound(out.size)
-                    continue
-                }
-
-                val parsed = NdsBannerParser.parse(appContext.contentResolver, docUri, displayName)
-                val iconKey = if (parsed.iconBitmap != null) {
-                    val key = RomCache.keyFor(uriString, lastModified, sizeBytes)
-                    cache.saveIcon(key, parsed.iconBitmap)
-                    key
-                } else {
-                    null
-                }
-
-                out.add(
-                    RomEntry(
-                        uriString = uriString,
-                        fileName = displayName,
-                        title = parsed.title,
-                        subtitle = parsed.subtitle,
-                        gameCode = parsed.gameCode,
-                        sizeBytes = sizeBytes,
-                        lastModified = lastModified,
-                        iconCacheKey = iconKey,
-                    )
+                appendRomEntry(
+                    uri = docUri,
+                    fileName = displayName,
+                    sizeBytes = sizeBytes,
+                    lastModified = lastModified,
+                    previousByUri = previousByUri,
+                    out = out,
+                    onFound = onFound,
                 )
-                onFound(out.size)
             }
         }
+    }
+
+    private fun appendRomEntry(
+        uri: Uri,
+        fileName: String,
+        sizeBytes: Long,
+        lastModified: Long,
+        previousByUri: Map<String, RomEntry>,
+        out: MutableList<RomEntry>,
+        onFound: (Int) -> Unit,
+    ) {
+        val uriString = uri.toString()
+        val actualSizeBytes = resolveRomSize(uri, sizeBytes)
+        val cached = previousByUri[uriString]
+        if (cached != null &&
+            cached.lastModified == lastModified &&
+            cached.sizeBytes == actualSizeBytes &&
+            (cached.iconCacheKey == null || cache.hasIcon(cached.iconCacheKey))
+        ) {
+            out.add(cached)
+            onFound(out.size)
+            return
+        }
+
+        val isArchive = fileName.endsWith(".zip", ignoreCase = true)
+        val parsed = if (isArchive) null else {
+            NdsBannerParser.parse(appContext.contentResolver, uri, fileName)
+        }
+        val iconKey = if (parsed?.iconBitmap != null) {
+            val key = RomCache.keyFor(uriString, lastModified, actualSizeBytes)
+            cache.saveIcon(key, parsed.iconBitmap)
+            key
+        } else {
+            null
+        }
+        out.add(
+            RomEntry(
+                uriString = uriString,
+                fileName = fileName,
+                title = parsed?.title ?: fileName.substringBeforeLast('.'),
+                subtitle = parsed?.subtitle ?: appContext.getString(R.string.rom_archive_subtitle),
+                gameCode = parsed?.gameCode.orEmpty(),
+                sizeBytes = actualSizeBytes,
+                lastModified = lastModified,
+                iconCacheKey = iconKey,
+                developer = parsed?.developer.orEmpty(),
+                languages = parsed?.languages.orEmpty(),
+            ),
+        )
+        onFound(out.size)
+    }
+
+    private fun resolveRomSize(uri: Uri, reportedSize: Long): Long {
+        if (reportedSize > 0L) return reportedSize
+        val descriptorSize = appContext.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize }
+        if (descriptorSize != null && descriptorSize > 0L) return descriptorSize
+
+        var actualSize = 0L
+        appContext.contentResolver.openInputStream(uri)?.use { input ->
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            while (true) {
+                val bytesRead = input.read(buffer)
+                if (bytesRead < 0) break
+                actualSize += bytesRead
+            }
+        }
+        return actualSize
     }
 }

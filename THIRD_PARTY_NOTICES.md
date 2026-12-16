@@ -16,6 +16,7 @@ PenguinDS is distributed under the GNU GPL v3 (see `LICENSE`). This file lists t
 - Locally modified files (each keeps its upstream header where present and carries a dated `Modified by PenguinDS` marker):
   - `core/engine/GPU3D_Soft.h`: reciprocal-based linear interpolation fast path, with an integer-division fallback. Arithmetic equivalence is documented in `docs/ANALISIS_RENDIMIENTO.md`, section 18. A performance benefit has not yet been demonstrated by a comparable A/B run.
   - 2026-12-15: `core/engine/GPU.h`, `core/engine/GPU_Soft.cpp`, `core/engine/GPU3D_Soft.cpp` and `core/engine/GPU3D_Soft.h` add a runtime switch for the software rasterizer's edge-marking pass. It is enabled by default to preserve the prior output; performance benefit is pending device testing.
+  - 2026-12-15: `core/engine/GPU.h` and `core/engine/GPU_Soft.cpp` add runtime frame skipping. Configurable turbo-button pulses were subsequently removed.
   - 2026-12-15: shared build and integration files were cleaned to remove the engine OpenGL renderer, including `core/CMakeLists.txt`, `core/engine/CMakeLists.txt`, `core/src/Emulator.cpp` and `core/include/penguinds/Emulator.h`.
 - Complete provenance and history: `docs/ORIGEN.md`.
 - PenguinDS code that integrates the engine: `core/src/Emulator.cpp`, `core/src/Platform.cpp` and `core/include/penguinds/Emulator.h`.

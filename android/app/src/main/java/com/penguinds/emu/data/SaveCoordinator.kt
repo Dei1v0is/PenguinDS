@@ -25,9 +25,29 @@ class SaveCoordinator(context: Context) {
         val targetTreeUri: String?,
     )
 
-    fun prepareSaveBinding(romFileName: String, config: PenguinDSConfig): ActiveSaveBinding {
+    fun prepareSaveBinding(
+        romFileName: String,
+        config: PenguinDSConfig,
+        romUriString: String? = null,
+    ): ActiveSaveBinding {
         val baseName = romFileName.substringBeforeLast('.')
         val saveFileName = "$baseName.sav"
+
+        if (config.useRomFolderForSaves && !romUriString.isNullOrBlank()) {
+            val romUri = romUriString.toUri()
+            if (romUri.scheme == "file") {
+                val romFile = romUri.path?.let(::File)
+                    ?: throw IllegalArgumentException("Invalid local ROM file URI")
+                val romDirectory = if (romFile.isDirectory) romFile else romFile.parentFile
+                    ?: throw IllegalArgumentException("Local ROM has no parent directory")
+                val saveFile = File(romDirectory, saveFileName)
+                return ActiveSaveBinding(
+                    localPath = saveFile.absolutePath,
+                    romFileName = romFileName,
+                    targetTreeUri = null,
+                )
+            }
+        }
 
         val targetTreeUri = if (config.useRomFolderForSaves) {
             config.romDirectoryUri

@@ -11,7 +11,7 @@ import androidx.compose.ui.unit.dp
 val PenguinDSChipShape = RoundedCornerShape(8.dp)
 val PenguinDSButtonShape = RoundedCornerShape(12.dp)
 val PenguinDSCardShape = RoundedCornerShape(16.dp)
-val PenguinDSDialogShape = RoundedCornerShape(24.dp)
+val PenguinDSDialogShape = RoundedCornerShape(28.dp)
 
 val PenguinDSShapes = Shapes(
     extraSmall = RoundedCornerShape(4.dp),

@@ -18,6 +18,8 @@
     <string name="rom_list_refresh">Actualizar lista de ROM</string>
     <string name="rom_list_loading">Cargando biblioteca de ROMs…</string>
     <string name="rom_list_no_roms_title">No se encontraron ROMs</string>
+    <string name="rom_list_item_options">Opciones de la ROM</string>
+    <string name="rom_list_properties">Propiedades</string>
     <string name="rom_list_scanning">Buscando ROMs…</string>
     <string name="rom_list_scanning_count">Buscando ROMs… %1$d encontradas</string>
     <string name="rom_list_change_dir">Cambiar carpeta de ROMs</string>
@@ -35,6 +37,7 @@
 
     <!-- Emulación -->
     <string name="emulator_loading_rom">Cargando %1$s…</string>
+    <string name="emulator_fast_forward_active">AVANCE RÁPIDO</string>
     <string name="emulator_back">Volver</string>
     <string name="emulator_pause">Pausar</string>
     <string name="pause_menu_title">Emulación en pausa</string>
@@ -50,6 +53,10 @@
     <string name="savestate_slot_empty">Ranura vacía</string>
     <string name="savestate_delete_title">¿Eliminar este estado?</string>
     <string name="savestate_delete_message">Se borrará la partida guardada en esta ranura. Esta acción no se puede deshacer.</string>
+    <string name="savestate_overwrite_confirm_title">¿Sobrescribir este estado?</string>
+    <string name="savestate_overwrite_confirm_message">Se reemplazará el estado existente en la ranura %1$d.</string>
+    <string name="savestate_load_confirm_title">¿Cargar este estado?</string>
+    <string name="savestate_load_confirm_message">La ranura %1$d restaurará la partida y los datos guardados.</string>
     <string name="savestate_delete_action">Eliminar estado</string>
     <string name="savestate_deleted_msg">Estado eliminado de la ranura %1$d</string>
     <string name="savestate_saved_msg">Estado guardado en ranura %1$d</string>
@@ -79,6 +86,9 @@
     <string name="screen_arrangement_vertical">Vertical</string>
     <string name="screen_arrangement_horizontal">Horizontal</string>
     <string name="screen_arrangement_hybrid">Híbrida</string>
+    <string name="screen_arrangement_single">Una pantalla</string>
+    <string name="settings_keep_main_screen_top_title">Mantener arriba la pantalla principal</string>
+    <string name="settings_keep_main_screen_top_sub">Mantiene arriba la pantalla con 3D cuando el juego intercambia las pantallas.</string>
     <string name="settings_screen_rotation_title">Giro</string>
     <string name="settings_screen_sizing_title">Tamaño de pantallas</string>
     <string name="screen_sizing_even">Iguales</string>
@@ -109,10 +119,16 @@
     <string name="settings_theme_system">Sistema</string>
     <string name="settings_theme_light">Claro</string>
     <string name="settings_theme_dark">Oscuro</string>
-    <string name="settings_ff_multiplier_title">Multiplicador de avance rápido</string>
-    <string name="settings_ff_2x">2x</string>
-    <string name="settings_ff_3x">3x</string>
-    <string name="settings_ff_4x">4x</string>
+    <string name="settings_ff_multiplier_title">Velocidad de avance rápido</string>
+    <string name="settings_ff_indicator_title">Indicador de avance rápido</string>
+    <string name="settings_ff_indicator_sub">Mostrar una etiqueta mientras esté activo el avance rápido.</string>
+    <string name="settings_ff_action_name">Botón de avance rápido</string>
+    <string name="settings_ff_key_unassigned">Sin asignar</string>
+    <string name="settings_ff_50">50%</string>
+    <string name="settings_ff_150">150%</string>
+    <string name="settings_ff_200">200%</string>
+    <string name="settings_ff_300">300%</string>
+    <string name="settings_ff_400">400%</string>
     <string name="settings_ff_unlimited">Sin límite</string>
     <string name="settings_sustained_perf_title">Modo de rendimiento sostenido</string>
     <string name="settings_sustained_perf_sub">Mantiene frecuencias estables evitando estrangulamiento térmico durante partidas largas.</string>
@@ -138,6 +154,25 @@
     <!-- Archivos de guardado -->
     <string name="settings_saves_use_rom_dir_title">Usar la carpeta de la ROM</string>
     <string name="settings_saves_use_rom_dir_sub">Guarda los archivos .sav junto a cada juego dentro de la carpeta de ROMs.</string>
+    <string name="settings_saves_confirm_overwrite_title">Confirmar sobrescritura</string>
+    <string name="settings_saves_confirm_overwrite_sub">Pedir confirmación antes de reemplazar un estado existente.</string>
+    <string name="settings_saves_confirm_load_title">Confirmar carga</string>
+    <string name="settings_saves_confirm_load_sub">Pedir confirmación antes de restaurar un estado.</string>
+    <string name="settings_saves_include_sram_title">Incluir SRAM del cartucho en savestates</string>
+    <string name="settings_saves_include_sram_sub">Desactivado conserva el .sav actual al cargar; los estados antiguos siguen restaurando su SRAM.</string>
+    <string name="rom_archive_subtitle">Archivo ZIP (requiere una ROM NDS)</string>
+    <string name="shortcut_resume_short_label">Último</string>
+    <string name="shortcut_resume_long_label">Abrir %1$s</string>
+    <string name="resume_state_dialog_title">¿Reanudar desde el estado guardado?</string>
+    <string name="resume_state_dialog_message">Hay un estado reciente de %1$s en la ranura %2$d. Restaurarlo puede reemplazar el archivo .sav del cartucho. ¿Continuar?</string>
+    <string name="resume_state_action_restore">Restaurar</string>
+    <string name="resume_state_action_fresh">Empezar de cero</string>
+    <string name="resume_state_restored">Ranura %1$d restaurada.</string>
+    <string name="resume_state_failed">No se pudo restaurar la ranura %1$d. Se iniciará el juego desde cero.</string>
+    <string name="error_archive_invalid">El archivo ZIP no es válido o no se pudo leer.</string>
+    <string name="error_archive_no_rom">El archivo ZIP no contiene una ROM NDS.</string>
+    <string name="error_archive_multiple_roms">El archivo ZIP contiene más de una ROM NDS. Deja solo una ROM por archivo.</string>
+    <string name="error_archive_too_large">El archivo ZIP o la ROM extraída supera el límite de tamaño admitido.</string>
     <string name="settings_saves_dir_title">Carpeta de partidas (.sav)</string>
     <string name="settings_states_dir_title">Carpeta de estados de guardado</string>
     <string name="settings_dir_default">Carpeta interna predeterminada (%1$s)</string>
@@ -146,7 +181,7 @@
     <!-- Sistema -->
     <string name="settings_advanced_options">Opciones avanzadas</string>
     <string name="settings_system_advanced_sub">BIOS personalizada, compilador JIT y sincronización RTC</string>
-    <string name="settings_video_advanced_sub">Opciones del renderer de software y filtro de pantalla</string>
+    <string name="settings_video_advanced_sub">Opciones del renderer de software y filtros</string>
     <string name="settings_section_firmware">Configuración del firmware</string>
     <string name="settings_username_title">Nombre de usuario</string>
     <string name="settings_username_label">Nombre de usuario de la consola (máx. 10 caracteres)</string>
@@ -184,8 +219,13 @@
     <!-- Video -->
     <string name="settings_video_threaded_title">Renderizado con hilos</string>
     <string name="settings_video_threaded_sub">Ejecuta el renderizado 3D por software en un hilo dedicado.</string>
-    <string name="settings_video_edge_marking_title">Marcado de bordes 3D</string>
-    <string name="settings_video_edge_marking_sub">Aplica los contornos que solicitan los juegos. Desactivarlo puede cambiar la imagen; su efecto en el rendimiento está pendiente de medir en un dispositivo.</string>
+    <string name="settings_video_frame_skip_mode_title">Omisión de fotogramas</string>
+    <string name="settings_video_frame_skip_none">Desactivada</string>
+    <string name="settings_video_frame_skip_manual">Manual</string>
+    <string name="settings_video_frame_skip_automatic">Automática</string>
+    <string name="settings_video_frame_skip_limit_title">Máximo de fotogramas consecutivos que se omiten</string>
+    <string name="settings_video_frame_skip_limit_value">%1$d fotogramas (0 desactiva la omisión)</string>
+    <string name="settings_video_frame_skip_disabled">Desactivada (0)</string>
     <string name="settings_video_filter_title">Filtro de pantalla</string>
     <string name="settings_video_filter_nearest">Vecino más cercano (píxeles nítidos)</string>
     <string name="settings_video_filter_linear">Lineal (suavizado)</string>
@@ -240,6 +280,10 @@
     <string name="settings_input_opacity_title">Opacidad de los controles</string>
     <string name="settings_input_haptic_title">Vibración háptica</string>
     <string name="settings_input_haptic_sub">Respuesta táctil breve al pulsar botones en pantalla.</string>
+    <string name="settings_input_disable_back_title">Desactivar Atrás durante la partida</string>
+    <string name="settings_input_disable_back_sub">Ignorar el botón Atrás del sistema mientras se ejecuta un juego.</string>
+    <string name="settings_input_disable_menu_title">Ocultar el botón de pausa</string>
+    <string name="settings_input_disable_menu_sub">Ocultar el botón en pantalla que abre el menú de pausa.</string>
     <string name="settings_input_left_handed_title">Modo zurdo</string>
     <string name="settings_input_left_handed_sub">Invierte horizontalmente la cruceta y los botones de acción.</string>
     <string name="settings_input_hide_gamepad_title">Ocultar con mando físico</string>
@@ -306,6 +350,7 @@
     <string name="settings_input_keys_reset_done">Mapeo de teclas restablecido</string>
     <string name="settings_input_press_key_title">Asignar botón %1$s</string>
     <string name="settings_input_press_key_msg">Pulsa ahora una tecla física o un botón del mando…</string>
+    <string name="settings_input_key_clear">Limpiar</string>
 
     <!-- Nombres de botones DS -->
     <string name="ds_btn_up">Cruceta Arriba</string>
@@ -381,6 +426,13 @@
     <string name="rom_region_italy">Italia</string>
     <string name="rom_region_spain">España</string>
     <string name="rom_region_netherlands">Países Bajos</string>
+    <string name="rom_region_unknown">Desconocida</string>
+    <string name="rom_property_file">Archivo</string>
+    <string name="rom_property_game_code">Código del juego</string>
+    <string name="rom_property_region">Región</string>
+    <string name="rom_property_languages">Idiomas</string>
+    <string name="rom_property_size">Tamaño</string>
+    <string name="rom_property_developer">Desarrollador</string>
     <string name="game_category_adventure">Aventura</string>
     <string name="game_category_platform">Plataformas</string>
     <string name="game_category_rpg">RPG</string>

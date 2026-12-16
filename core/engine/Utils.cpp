@@ -40,6 +40,24 @@ std::pair<std::unique_ptr<u8[]>, u32> PadToPowerOf2(std::unique_ptr<u8[]>&& data
     return {std::move(newdata), newlen};
 }
 
+std::pair<penguinds::RomBuffer, u32> PadToPowerOf2(penguinds::RomBuffer&& data, u32 len) noexcept
+{
+    if (data == nullptr || len == 0)
+        return {nullptr, 0};
+
+    if ((len & (len - 1)) == 0)
+        return {std::move(data), len};
+
+    u32 newlen = 1;
+    while (newlen < len)
+        newlen <<= 1;
+
+    auto newdata = std::make_unique<u8[]>(newlen);
+    memcpy(newdata.get(), data.get(), len);
+    data = nullptr;
+    return {penguinds::MakeRomBuffer(std::move(newdata)), newlen};
+}
+
 std::pair<std::unique_ptr<u8[]>, u32> PadToPowerOf2(const u8* data, u32 len) noexcept
 {
     if (len == 0)

@@ -5,6 +5,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -32,6 +33,7 @@ import com.penguinds.emu.ui.settings.SettingsViewModel
 import com.penguinds.emu.ui.settings.SystemSettingsScreen
 import com.penguinds.emu.ui.settings.VideoSettingsScreen
 import com.penguinds.emu.ui.theme.PenguinDSDimens
+import com.penguinds.emu.ResumeRomRequest
 
 object PenguinDSRoutes {
     const val ROM_LIST = "rom_list"
@@ -47,14 +49,14 @@ object PenguinDSRoutes {
     const val SETTINGS_KEY_MAPPING = "settings/input/mapping"
     const val LAYOUT_EDITOR = "settings/input/layout_editor/{layoutId}"
     const val ABOUT = "about"
-    const val EMULATOR = "emulator/{romUri}/{romName}"
+    const val EMULATOR = "emulator/{romUri}/{romName}?resumeLatestState={resumeLatestState}"
 
     private const val ROUTE_B64_FLAGS = Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
 
-    fun emulator(romUri: String, romName: String): String {
+    fun emulator(romUri: String, romName: String, resumeLatestState: Boolean = false): String {
         val encodedUri = Base64.encodeToString(romUri.toByteArray(Charsets.UTF_8), ROUTE_B64_FLAGS)
         val encodedName = Base64.encodeToString(romName.toByteArray(Charsets.UTF_8), ROUTE_B64_FLAGS)
-        return "emulator/$encodedUri/$encodedName"
+        return "emulator/$encodedUri/$encodedName?resumeLatestState=$resumeLatestState"
     }
 
     fun decodeArg(encoded: String): String = runCatching {
@@ -80,6 +82,8 @@ fun PenguinDSNavGraph(
     settingsViewModel: SettingsViewModel,
     navController: NavHostController = rememberNavController(),
     romListViewModel: RomListViewModel? = null,
+    resumeShortcut: ResumeRomRequest? = null,
+    onResumeShortcutHandled: () -> Unit = {},
 ) {
     val activeRomListViewModel = romListViewModel ?: viewModel<RomListViewModel>()
     val config by settingsViewModel.config.collectAsStateWithLifecycle()
@@ -253,6 +257,10 @@ fun PenguinDSNavGraph(
             arguments = listOf(
                 navArgument("romUri") { type = NavType.StringType },
                 navArgument("romName") { type = NavType.StringType },
+                navArgument("resumeLatestState") {
+                    type = NavType.BoolType
+                    defaultValue = false
+                },
             ),
         ) { backStackEntry ->
             val encodedUri = backStackEntry.arguments?.getString("romUri").orEmpty()
@@ -260,6 +268,7 @@ fun PenguinDSNavGraph(
             EmulatorScreen(
                 romUriString = PenguinDSRoutes.decodeArg(encodedUri),
                 romFileName = PenguinDSRoutes.decodeArg(encodedName),
+                resumeLatestState = backStackEntry.arguments?.getBoolean("resumeLatestState") ?: false,
                 config = config,
                 biosManager = settingsViewModel.biosManager,
                 onThreadedRenderChange = settingsViewModel::setThreadedRender,
@@ -269,5 +278,18 @@ fun PenguinDSNavGraph(
                 onExit = { navController.popBackStack() },
             )
         }
+
+    }
+
+    LaunchedEffect(resumeShortcut) {
+        val request = resumeShortcut ?: return@LaunchedEffect
+        activeRomListViewModel.onShortcutRomLaunched(request.uri, request.fileName)
+        navController.navigate(
+            PenguinDSRoutes.emulator(request.uri, request.fileName, resumeLatestState = true),
+        ) {
+            popUpTo(PenguinDSRoutes.ROM_LIST)
+            launchSingleTop = true
+        }
+        onResumeShortcutHandled()
     }
 }
