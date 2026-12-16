@@ -20,6 +20,7 @@
 #define MELONDS_UTILS_H
 
 #include <memory>
+#include "../include/penguinds/RomBuffer.h"
 #include "types.h"
 #include <utility>
 
@@ -33,6 +34,7 @@ namespace melonDS
 /// Otherwise, return a copy of \c data with zero-padding to the next power of 2.
 /// @post \c data is \c nullptr, even if it doesn't need to be copied.
 std::pair<std::unique_ptr<u8[]>, u32> PadToPowerOf2(std::unique_ptr<u8[]>&& data, u32 len) noexcept;
+std::pair<penguinds::RomBuffer, u32> PadToPowerOf2(penguinds::RomBuffer&& data, u32 len) noexcept;
 
 std::pair<std::unique_ptr<u8[]>, u32> PadToPowerOf2(const u8* data, u32 len) noexcept;
 

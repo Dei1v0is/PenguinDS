@@ -30,3 +30,7 @@ Desktop.ini
 bios*.bin
 firmware*.bin
 roms/
+
+*.jks
+*.keystore
+keystore.properties

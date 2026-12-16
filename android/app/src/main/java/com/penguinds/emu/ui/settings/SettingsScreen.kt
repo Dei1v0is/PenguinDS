@@ -57,15 +57,18 @@ import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.penguinds.emu.R
 import com.penguinds.emu.NativeBridge
+import com.penguinds.emu.PerformanceSnapshot
 import com.penguinds.emu.data.AudioInterpolationMode
 import com.penguinds.emu.data.AudioBitDepthMode
 import com.penguinds.emu.data.AudioLatencyMode
 import com.penguinds.emu.data.BiosFileKind
 import com.penguinds.emu.data.CustomBiosStatus
+import com.penguinds.emu.data.FastForwardSpeed
+import com.penguinds.emu.data.FrameSkipMode
 import com.penguinds.emu.data.FpsCounterPosition
 import com.penguinds.emu.data.MicSourceMode
-import com.penguinds.emu.data.VideoRendererRegistry
 import com.penguinds.emu.data.PenguinDSConfig
+import com.penguinds.emu.data.ScreenArrangement
 import com.penguinds.emu.data.ThemeMode
 import com.penguinds.emu.data.VideoFilterMode
 import com.penguinds.emu.ui.about.AboutContent
@@ -211,6 +214,7 @@ fun SettingsScreen(
         onNavigateBack = onNavigateBack,
         onSetThemeMode = viewModel::setThemeMode,
         onSetFastForwardMultiplier = viewModel::setFastForwardMultiplier,
+        onSetShowFastForwardIndicator = viewModel::setShowFastForwardIndicator,
         onSetSustainedPerformanceMode = viewModel::setSustainedPerformanceMode,
         onSetReceiveUpdates = viewModel::setReceiveUpdates,
         onPickRomDirectory = { romDirPicker.launch(null) },
@@ -222,6 +226,9 @@ fun SettingsScreen(
         },
         onClearIconCache = { viewModel.clearIconCache(onRefreshRomList) },
         onSetUseRomFolderForSaves = viewModel::setUseRomFolderForSaves,
+        onSetConfirmSavestateOverwrite = viewModel::setConfirmSavestateOverwrite,
+        onSetConfirmSavestateLoad = viewModel::setConfirmSavestateLoad,
+        onSetIncludeSavestateSram = viewModel::setIncludeSavestateSram,
         onPickSaveDirectory = { saveDirPicker.launch(null) },
         onClearCustomSaveDirectory = viewModel::clearCustomSaveDirectory,
         onPickSavestateDirectory = { stateDirPicker.launch(null) },
@@ -241,11 +248,14 @@ fun SettingsScreen(
         onClearBiosFile = viewModel::clearBiosFile,
         onSetUseJit = viewModel::setUseJit,
         onSetSyncRtc = viewModel::setSyncRtc,
-        onSetRenderer = viewModel::setRenderer,
         onSetThreadedRender = viewModel::setThreadedRender,
+        onSetFrameSkipMode = viewModel::setFrameSkipMode,
+        onSetMaxConsecutiveFrameSkips = viewModel::setMaxConsecutiveFrameSkips,
         onSetVideoFilter = viewModel::setVideoFilter,
         onSetShowFpsCounter = viewModel::setShowFpsCounter,
         onSetFpsPosition = viewModel::setFpsPosition,
+        onSetScreenArrangement = viewModel::setScreenArrangement,
+        onSetKeepMainScreenTop = viewModel::setKeepMainScreenTop,
         onSetAudioVolume = viewModel::setAudioVolume,
         onPreviewAudioVolume = { NativeBridge.setAudioVolume(it.roundToInt()) },
         onSetAudioEnabled = viewModel::setAudioEnabled,
@@ -270,6 +280,8 @@ fun SettingsScreen(
         onSetLeftHandedMode = viewModel::setLeftHandedMode,
         onSetHideControlsWithGamepad = viewModel::setHideControlsWithGamepad,
         onSetHapticFeedback = viewModel::setHapticFeedback,
+        onSetDisableBackButton = viewModel::setDisableBackButton,
+        onSetDisableMenuButton = viewModel::setDisableMenuButton,
         onOpenControlLayout = onOpenControlLayout,
         onOpenKeyMapping = onOpenKeyMapping,
         onViewLicense = { showLicenseDialog = true },
@@ -303,12 +315,16 @@ fun SettingsScreenContent(
     initialPane: SettingsPane = SettingsPane.GENERAL,
     onSetThemeMode: (ThemeMode) -> Unit = {},
     onSetFastForwardMultiplier: (Int) -> Unit = {},
+    onSetShowFastForwardIndicator: (Boolean) -> Unit = {},
     onSetSustainedPerformanceMode: (Boolean) -> Unit = {},
     onSetReceiveUpdates: (Boolean) -> Unit = {},
     onPickRomDirectory: () -> Unit = {},
     onRefreshRomList: () -> Unit = {},
     onClearIconCache: () -> Unit = {},
     onSetUseRomFolderForSaves: (Boolean) -> Unit = {},
+    onSetConfirmSavestateOverwrite: (Boolean) -> Unit = {},
+    onSetConfirmSavestateLoad: (Boolean) -> Unit = {},
+    onSetIncludeSavestateSram: (Boolean) -> Unit = {},
     onPickSaveDirectory: () -> Unit = {},
     onClearCustomSaveDirectory: () -> Unit = {},
     onPickSavestateDirectory: () -> Unit = {},
@@ -322,11 +338,12 @@ fun SettingsScreenContent(
     onClearBiosFile: (BiosFileKind) -> Unit = {},
     onSetUseJit: (Boolean) -> Unit = {},
     onSetSyncRtc: (Boolean) -> Unit = {},
-    onSetRenderer: (String) -> Unit = {},
     onSetThreadedRender: (Boolean) -> Unit = {},
     onSetVideoFilter: (VideoFilterMode) -> Unit = {},
     onSetShowFpsCounter: (Boolean) -> Unit = {},
     onSetFpsPosition: (FpsCounterPosition) -> Unit = {},
+    onSetScreenArrangement: (ScreenArrangement) -> Unit = {},
+    onSetKeepMainScreenTop: (Boolean) -> Unit = {},
     onSetAudioVolume: (Int) -> Unit = {},
     onPreviewAudioVolume: (Float) -> Unit = {},
     onSetAudioEnabled: (Boolean) -> Unit = {},
@@ -337,11 +354,15 @@ fun SettingsScreenContent(
     onSetLeftHandedMode: (Boolean) -> Unit = {},
     onSetHideControlsWithGamepad: (Boolean) -> Unit = {},
     onSetHapticFeedback: (Boolean) -> Unit = {},
+    onSetDisableBackButton: (Boolean) -> Unit = {},
+    onSetDisableMenuButton: (Boolean) -> Unit = {},
     onOpenControlLayout: () -> Unit = {},
     onOpenKeyMapping: () -> Unit = {},
     onViewLicense: () -> Unit = {},
     onViewNotices: () -> Unit = {},
     onOpenUrl: (String) -> Unit = {},
+    onSetFrameSkipMode: (FrameSkipMode) -> Unit = {},
+    onSetMaxConsecutiveFrameSkips: (Int) -> Unit = {},
 ) {
     var selectedPane by rememberSaveable { mutableStateOf(initialPane) }
 
@@ -424,7 +445,6 @@ fun SettingsScreenContent(
                                 config = config,
                                 isSustainedPerformanceSupported = isSustainedPerformanceSupported,
                                 onSetThemeMode = onSetThemeMode,
-                                onSetFastForwardMultiplier = onSetFastForwardMultiplier,
                                 onSetSustainedPerformanceMode = onSetSustainedPerformanceMode,
                                 onSetReceiveUpdates = onSetReceiveUpdates,
                                 contentPadding = rightPadding,
@@ -441,6 +461,9 @@ fun SettingsScreenContent(
                                 defaultSavesPath = defaultSavesPath,
                                 defaultStatesPath = defaultStatesPath,
                                 onSetUseRomFolderForSaves = onSetUseRomFolderForSaves,
+                                onSetConfirmSavestateOverwrite = onSetConfirmSavestateOverwrite,
+                                onSetConfirmSavestateLoad = onSetConfirmSavestateLoad,
+                                onSetIncludeSavestateSram = onSetIncludeSavestateSram,
                                 onPickSaveDirectory = onPickSaveDirectory,
                                 onClearCustomSaveDirectory = onClearCustomSaveDirectory,
                                 onPickSavestateDirectory = onPickSavestateDirectory,
@@ -463,11 +486,16 @@ fun SettingsScreenContent(
                             )
                             SettingsPane.VIDEO -> VideoSettingsPane(
                                 config = config,
-                                onSetRenderer = onSetRenderer,
+                                onSetFastForwardMultiplier = onSetFastForwardMultiplier,
+                                onSetShowFastForwardIndicator = onSetShowFastForwardIndicator,
                                 onSetThreadedRender = onSetThreadedRender,
+                                onSetFrameSkipMode = onSetFrameSkipMode,
+                                onSetMaxConsecutiveFrameSkips = onSetMaxConsecutiveFrameSkips,
                                 onSetVideoFilter = onSetVideoFilter,
                                 onSetShowFpsCounter = onSetShowFpsCounter,
                                 onSetFpsPosition = onSetFpsPosition,
+                                onSetScreenArrangement = onSetScreenArrangement,
+                                onSetKeepMainScreenTop = onSetKeepMainScreenTop,
                                 contentPadding = rightPadding,
                             )
                             SettingsPane.AUDIO -> AudioSettingsPane(
@@ -486,6 +514,8 @@ fun SettingsScreenContent(
                                 onSetLeftHanded = onSetLeftHandedMode,
                                 onSetHideGamepad = onSetHideControlsWithGamepad,
                                 onSetHaptic = onSetHapticFeedback,
+                                onSetDisableBackButton = onSetDisableBackButton,
+                                onSetDisableMenuButton = onSetDisableMenuButton,
                                 onOpenControlLayout = onOpenControlLayout,
                                 onOpenKeyMapping = onOpenKeyMapping,
                                 contentPadding = rightPadding,
@@ -610,7 +640,6 @@ fun GeneralSettingsScreen(
             config = config,
             isSustainedPerformanceSupported = viewModel.isSustainedPerformanceSupported,
             onSetThemeMode = viewModel::setThemeMode,
-            onSetFastForwardMultiplier = viewModel::setFastForwardMultiplier,
             onSetSustainedPerformanceMode = viewModel::setSustainedPerformanceMode,
             onSetReceiveUpdates = viewModel::setReceiveUpdates,
             contentPadding = settingsContentPadding(innerPadding),
@@ -624,14 +653,12 @@ fun GeneralSettingsPane(
     config: PenguinDSConfig,
     isSustainedPerformanceSupported: Boolean,
     onSetThemeMode: (ThemeMode) -> Unit,
-    onSetFastForwardMultiplier: (Int) -> Unit,
     onSetSustainedPerformanceMode: (Boolean) -> Unit,
     contentPadding: PaddingValues,
     onSetReceiveUpdates: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var showThemeDialog by remember { mutableStateOf(false) }
-    var showFfDialog by remember { mutableStateOf(false) }
     var showLanguageDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val appVersion = remember(context) {
@@ -673,18 +700,6 @@ fun GeneralSettingsPane(
         item {
             PenguinDSMaxWidthContainer {
                 PenguinDSCard {
-                    val ffLabel = when (config.fastForwardMultiplier) {
-                        2 -> stringResource(id = R.string.settings_ff_2x)
-                        3 -> stringResource(id = R.string.settings_ff_3x)
-                        4 -> stringResource(id = R.string.settings_ff_4x)
-                        else -> stringResource(id = R.string.settings_ff_unlimited)
-                    }
-                    SettingsClickItem(
-                        title = stringResource(id = R.string.settings_ff_multiplier_title),
-                        subtitle = ffLabel,
-                        iconPainter = painterResource(id = R.drawable.ic_fast_forward),
-                        onClick = { showFfDialog = true },
-                    )
                     SettingsSwitchItem(
                         title = stringResource(id = R.string.settings_sustained_perf_title),
                         subtitle = if (isSustainedPerformanceSupported) {
@@ -742,21 +757,6 @@ fun GeneralSettingsPane(
             selected = config.themeMode,
             onDismiss = { showThemeDialog = false },
             onSelect = onSetThemeMode,
-        )
-    }
-
-    if (showFfDialog) {
-        SingleChoiceDialog(
-            title = stringResource(id = R.string.settings_ff_multiplier_title),
-            options = listOf(
-                2 to stringResource(id = R.string.settings_ff_2x),
-                3 to stringResource(id = R.string.settings_ff_3x),
-                4 to stringResource(id = R.string.settings_ff_4x),
-                0 to stringResource(id = R.string.settings_ff_unlimited),
-            ),
-            selected = config.fastForwardMultiplier,
-            onDismiss = { showFfDialog = false },
-            onSelect = onSetFastForwardMultiplier,
         )
     }
 
@@ -922,6 +922,9 @@ fun SavesSettingsScreen(
             defaultSavesPath = viewModel.defaultSavesPath,
             defaultStatesPath = viewModel.defaultStatesPath,
             onSetUseRomFolderForSaves = viewModel::setUseRomFolderForSaves,
+            onSetConfirmSavestateOverwrite = viewModel::setConfirmSavestateOverwrite,
+            onSetConfirmSavestateLoad = viewModel::setConfirmSavestateLoad,
+            onSetIncludeSavestateSram = viewModel::setIncludeSavestateSram,
             onPickSaveDirectory = { saveDirPicker.launch(null) },
             onClearCustomSaveDirectory = viewModel::clearCustomSaveDirectory,
             onPickSavestateDirectory = { stateDirPicker.launch(null) },
@@ -943,6 +946,9 @@ fun SavesSettingsPane(
     onPickSavestateDirectory: () -> Unit,
     onClearCustomSavestateDirectory: () -> Unit,
     contentPadding: PaddingValues,
+    onSetConfirmSavestateOverwrite: (Boolean) -> Unit = {},
+    onSetConfirmSavestateLoad: (Boolean) -> Unit = {},
+    onSetIncludeSavestateSram: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     LazyColumn(
@@ -978,6 +984,34 @@ fun SavesSettingsPane(
                             }
                         } else null,
                         onClick = onPickSaveDirectory,
+                    )
+                }
+            }
+        }
+        item {
+            PenguinDSMaxWidthContainer {
+                PenguinDSCard {
+                    SettingsSwitchItem(
+                        title = stringResource(id = R.string.settings_saves_confirm_overwrite_title),
+                        subtitle = stringResource(id = R.string.settings_saves_confirm_overwrite_sub),
+                        iconPainter = painterResource(id = R.drawable.ic_save),
+                        checked = config.confirmSavestateOverwrite,
+                        onCheckedChange = onSetConfirmSavestateOverwrite,
+                    )
+                    SettingsSwitchItem(
+                        title = stringResource(id = R.string.settings_saves_confirm_load_title),
+                        subtitle = stringResource(id = R.string.settings_saves_confirm_load_sub),
+                        iconPainter = painterResource(id = R.drawable.ic_layers),
+                        checked = config.confirmSavestateLoad,
+                        onCheckedChange = onSetConfirmSavestateLoad,
+                    )
+                    SettingsSwitchItem(
+                        title = stringResource(id = R.string.settings_saves_include_sram_title),
+                        subtitle = stringResource(id = R.string.settings_saves_include_sram_sub),
+                        iconPainter = painterResource(id = R.drawable.ic_save),
+                        checked = config.includeSavestateSram,
+                        showDivider = false,
+                        onCheckedChange = onSetIncludeSavestateSram,
                     )
                 }
             }
@@ -1021,11 +1055,16 @@ fun VideoSettingsScreen(
     ) { innerPadding ->
         VideoSettingsPane(
             config = config,
-            onSetRenderer = viewModel::setRenderer,
+            onSetFastForwardMultiplier = viewModel::setFastForwardMultiplier,
+            onSetShowFastForwardIndicator = viewModel::setShowFastForwardIndicator,
             onSetThreadedRender = viewModel::setThreadedRender,
+            onSetFrameSkipMode = viewModel::setFrameSkipMode,
+            onSetMaxConsecutiveFrameSkips = viewModel::setMaxConsecutiveFrameSkips,
             onSetVideoFilter = viewModel::setVideoFilter,
             onSetShowFpsCounter = viewModel::setShowFpsCounter,
             onSetFpsPosition = viewModel::setFpsPosition,
+            onSetScreenArrangement = viewModel::setScreenArrangement,
+            onSetKeepMainScreenTop = viewModel::setKeepMainScreenTop,
             contentPadding = settingsContentPadding(innerPadding),
             modifier = Modifier.consumeWindowInsets(innerPadding),
         )
@@ -1036,23 +1075,59 @@ fun VideoSettingsScreen(
 @Composable
 fun VideoSettingsPane(
     config: PenguinDSConfig,
-    onSetRenderer: (String) -> Unit,
     onSetThreadedRender: (Boolean) -> Unit,
+    onSetFastForwardMultiplier: (Int) -> Unit = {},
+    onSetShowFastForwardIndicator: (Boolean) -> Unit = {},
     onSetVideoFilter: (VideoFilterMode) -> Unit,
     onSetShowFpsCounter: (Boolean) -> Unit,
     onSetFpsPosition: (FpsCounterPosition) -> Unit,
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier,
+    onSetFrameSkipMode: (FrameSkipMode) -> Unit = {},
+    onSetMaxConsecutiveFrameSkips: (Int) -> Unit = {},
+    onSetScreenArrangement: (ScreenArrangement) -> Unit = {},
+    onSetKeepMainScreenTop: (Boolean) -> Unit = {},
 ) {
-    var showRendererDialog by remember { mutableStateOf(false) }
     var showFilterDialog by remember { mutableStateOf(false) }
     var showFpsPosDialog by remember { mutableStateOf(false) }
+    var showFrameSkipModeDialog by remember { mutableStateOf(false) }
+    var showFrameSkipLimitDialog by remember { mutableStateOf(false) }
+    var showArrangementDialog by remember { mutableStateOf(false) }
+    var showFastForwardSpeedDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.lg),
     ) {
+        item {
+            PenguinDSMaxWidthContainer {
+                PenguinDSCard {
+                    val arrangementLabel = when (config.screenArrangement) {
+                        ScreenArrangement.NATURAL -> stringResource(id = R.string.screen_arrangement_natural)
+                        ScreenArrangement.VERTICAL -> stringResource(id = R.string.screen_arrangement_vertical)
+                        ScreenArrangement.HORIZONTAL -> stringResource(id = R.string.screen_arrangement_horizontal)
+                        ScreenArrangement.HYBRID -> stringResource(id = R.string.screen_arrangement_hybrid)
+                        ScreenArrangement.SINGLE_SCREEN -> stringResource(id = R.string.screen_arrangement_single)
+                    }
+                    SettingsClickItem(
+                        title = stringResource(id = R.string.settings_screen_arrangement_title),
+                        subtitle = arrangementLabel,
+                        iconPainter = painterResource(id = R.drawable.ic_layers),
+                        onClick = { showArrangementDialog = true },
+                    )
+                    SettingsSwitchItem(
+                        title = stringResource(id = R.string.settings_keep_main_screen_top_title),
+                        subtitle = stringResource(id = R.string.settings_keep_main_screen_top_sub),
+                        iconPainter = painterResource(id = R.drawable.ic_layers),
+                        checked = config.keepMainScreenTop,
+                        showDivider = false,
+                        onCheckedChange = onSetKeepMainScreenTop,
+                    )
+                }
+            }
+        }
+
         item {
             PenguinDSMaxWidthContainer {
                 PenguinDSCard {
@@ -1083,25 +1158,45 @@ fun VideoSettingsPane(
 
         item {
             PenguinDSMaxWidthContainer {
+                PenguinDSCard {
+                    val speedLabel = when (config.fastForwardMultiplier) {
+                        50 -> stringResource(id = R.string.settings_ff_50)
+                        150 -> stringResource(id = R.string.settings_ff_150)
+                        200 -> stringResource(id = R.string.settings_ff_200)
+                        300 -> stringResource(id = R.string.settings_ff_300)
+                        400 -> stringResource(id = R.string.settings_ff_400)
+                        else -> stringResource(id = R.string.settings_ff_unlimited)
+                    }
+                    SettingsClickItem(
+                        title = stringResource(id = R.string.settings_ff_multiplier_title),
+                        subtitle = speedLabel,
+                        iconPainter = painterResource(id = R.drawable.ic_fast_forward),
+                        onClick = { showFastForwardSpeedDialog = true },
+                    )
+                    SettingsSwitchItem(
+                        title = stringResource(id = R.string.settings_ff_indicator_title),
+                        subtitle = stringResource(id = R.string.settings_ff_indicator_sub),
+                        iconPainter = painterResource(id = R.drawable.ic_fast_forward),
+                        checked = config.showFastForwardIndicator,
+                        showDivider = false,
+                        onCheckedChange = onSetShowFastForwardIndicator,
+                    )
+                }
+            }
+        }
+
+        item {
+            PenguinDSMaxWidthContainer {
                 PenguinDSAccordionSection(
                     title = stringResource(id = R.string.settings_advanced_options),
                     subtitle = stringResource(id = R.string.settings_video_advanced_sub),
                     iconPainter = painterResource(id = R.drawable.ic_tune),
                 ) {
-                    SettingsClickItem(
-                        title = stringResource(id = R.string.settings_video_renderer_title),
-                        subtitle = VideoRendererRegistry.options
-                            .firstOrNull { it.id == config.rendererId && it.available }
-                            ?.let { "${it.name} · ${it.description}" }.orEmpty(),
-                        iconPainter = painterResource(id = R.drawable.ic_display),
-                        onClick = { showRendererDialog = true },
-                    )
                     SettingsSwitchItem(
                         title = stringResource(id = R.string.settings_video_threaded_title),
                         subtitle = stringResource(id = R.string.settings_video_threaded_sub),
                         iconPainter = painterResource(id = R.drawable.ic_chip),
                         checked = config.threadedRender,
-                        enabled = config.rendererId == "software",
                         badges = {
                             PenguinDSBadge(
                                 text = stringResource(id = R.string.badge_recommended),
@@ -1109,6 +1204,27 @@ fun VideoSettingsPane(
                             )
                         },
                         onCheckedChange = onSetThreadedRender,
+                    )
+                    val frameSkipModeLabel = when (config.frameSkipMode) {
+                        FrameSkipMode.NONE -> stringResource(id = R.string.settings_video_frame_skip_none)
+                        FrameSkipMode.MANUAL -> stringResource(id = R.string.settings_video_frame_skip_manual)
+                        FrameSkipMode.AUTOMATIC -> stringResource(id = R.string.settings_video_frame_skip_automatic)
+                    }
+                    SettingsClickItem(
+                        title = stringResource(id = R.string.settings_video_frame_skip_mode_title),
+                        subtitle = frameSkipModeLabel,
+                        iconPainter = painterResource(id = R.drawable.ic_speed),
+                        onClick = { showFrameSkipModeDialog = true },
+                    )
+                    SettingsClickItem(
+                        title = stringResource(id = R.string.settings_video_frame_skip_limit_title),
+                        subtitle = stringResource(
+                            id = R.string.settings_video_frame_skip_limit_value,
+                            config.maxConsecutiveFrameSkips,
+                        ),
+                        iconPainter = painterResource(id = R.drawable.ic_layers),
+                        enabled = config.frameSkipMode != FrameSkipMode.NONE,
+                        onClick = { showFrameSkipLimitDialog = true },
                     )
                     val filterLabel = when (config.videoFilter) {
                         VideoFilterMode.NEAREST -> stringResource(id = R.string.settings_video_filter_nearest)
@@ -1126,20 +1242,6 @@ fun VideoSettingsPane(
         }
     }
 
-    if (showRendererDialog) {
-        val allRenderers = VideoRendererRegistry.options
-        SingleChoiceDialog(
-            title = stringResource(id = R.string.settings_video_renderer_title),
-            options = allRenderers.map { it.id to it.name },
-            selected = config.rendererId,
-            onDismiss = { showRendererDialog = false },
-            onSelect = onSetRenderer,
-            disabledOptions = allRenderers
-                .filterNot { it.available }
-                .map { it.id }
-                .toSet(),
-        )
-    }
 
     if (showFilterDialog) {
         SingleChoiceDialog(
@@ -1151,6 +1253,71 @@ fun VideoSettingsPane(
             selected = config.videoFilter,
             onDismiss = { showFilterDialog = false },
             onSelect = onSetVideoFilter,
+        )
+    }
+
+    if (showFrameSkipModeDialog) {
+        SingleChoiceDialog(
+            title = stringResource(id = R.string.settings_video_frame_skip_mode_title),
+            options = listOf(
+                FrameSkipMode.NONE to stringResource(id = R.string.settings_video_frame_skip_none),
+                FrameSkipMode.MANUAL to stringResource(id = R.string.settings_video_frame_skip_manual),
+                FrameSkipMode.AUTOMATIC to stringResource(id = R.string.settings_video_frame_skip_automatic),
+            ),
+            selected = config.frameSkipMode,
+            onDismiss = { showFrameSkipModeDialog = false },
+            onSelect = onSetFrameSkipMode,
+        )
+    }
+
+    if (showFrameSkipLimitDialog) {
+        SingleChoiceDialog(
+            title = stringResource(id = R.string.settings_video_frame_skip_limit_title),
+            options = (0..9).map { count ->
+                count to if (count == 0) {
+                    stringResource(id = R.string.settings_video_frame_skip_disabled)
+                } else {
+                    count.toString()
+                }
+            },
+            selected = config.maxConsecutiveFrameSkips,
+            onDismiss = { showFrameSkipLimitDialog = false },
+            onSelect = onSetMaxConsecutiveFrameSkips,
+        )
+    }
+
+    if (showArrangementDialog) {
+        SingleChoiceDialog(
+            title = stringResource(id = R.string.settings_screen_arrangement_title),
+            options = listOf(
+                ScreenArrangement.NATURAL to stringResource(id = R.string.screen_arrangement_natural),
+                ScreenArrangement.VERTICAL to stringResource(id = R.string.screen_arrangement_vertical),
+                ScreenArrangement.HORIZONTAL to stringResource(id = R.string.screen_arrangement_horizontal),
+                ScreenArrangement.HYBRID to stringResource(id = R.string.screen_arrangement_hybrid),
+                ScreenArrangement.SINGLE_SCREEN to stringResource(id = R.string.screen_arrangement_single),
+            ),
+            selected = config.screenArrangement,
+            onDismiss = { showArrangementDialog = false },
+            onSelect = onSetScreenArrangement,
+        )
+    }
+
+    if (showFastForwardSpeedDialog) {
+        SingleChoiceDialog(
+            title = stringResource(id = R.string.settings_ff_multiplier_title),
+            options = FastForwardSpeed.options.map { percent ->
+                percent to when (percent) {
+                    50 -> stringResource(id = R.string.settings_ff_50)
+                    150 -> stringResource(id = R.string.settings_ff_150)
+                    200 -> stringResource(id = R.string.settings_ff_200)
+                    300 -> stringResource(id = R.string.settings_ff_300)
+                    400 -> stringResource(id = R.string.settings_ff_400)
+                    else -> stringResource(id = R.string.settings_ff_unlimited)
+                }
+            },
+            selected = config.fastForwardMultiplier,
+            onDismiss = { showFastForwardSpeedDialog = false },
+            onSelect = onSetFastForwardMultiplier,
         )
     }
 
@@ -1447,7 +1614,6 @@ private fun VideoSettingsPreview() {
         SettingsScaffold(title = "Video", onNavigateBack = {}) { innerPadding ->
             VideoSettingsPane(
                 config = PenguinDSConfig(),
-                onSetRenderer = {},
                 onSetThreadedRender = {},
                 onSetVideoFilter = {},
                 onSetShowFpsCounter = {},
@@ -1468,7 +1634,6 @@ private fun GeneralSettingsPreview() {
                 config = PenguinDSConfig(),
                 isSustainedPerformanceSupported = true,
                 onSetThemeMode = {},
-                onSetFastForwardMultiplier = {},
                 onSetSustainedPerformanceMode = {},
                 contentPadding = settingsContentPadding(innerPadding),
             )

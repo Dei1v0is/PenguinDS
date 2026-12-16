@@ -151,7 +151,7 @@ static bool LoadReplay(const std::string& path, std::vector<FrameInput>& inputs,
 static void PrintUsage(const char* executable) {
     std::printf(
         "Uso: %s [ROM.nds] [frames] [--state ARCHIVO] [--replay CSV] "
-        "[--jit 0|1] [--threaded-render 0|1]\n"
+        "[--jit 0|1] [--threaded-render 0|1] [--edge-marking 0|1]\n"
         "El runner no lee ni modifica archivos .sav.\n"
         "Replay CSV: frame,buttons,touch_x,touch_y,touch_down; "
         "frames consecutivos desde 0 y valores decimales.\n",
@@ -185,7 +185,8 @@ int main(int argc, char** argv) {
             if (!optionValue("--state", statePath)) return 1;
         } else if (argument == "--replay") {
             if (!optionValue("--replay", replayPath)) return 1;
-        } else if (argument == "--jit" || argument == "--threaded-render") {
+        } else if (argument == "--jit" || argument == "--threaded-render" ||
+                   argument == "--edge-marking") {
             std::string value;
             if (!optionValue(argument.c_str(), value)) return 1;
             int enabled = -1;
@@ -194,7 +195,8 @@ int main(int argc, char** argv) {
                 return 1;
             }
             if (argument == "--jit") cfg.useJit = enabled != 0;
-            else cfg.threadedRender = enabled != 0;
+            else if (argument == "--threaded-render") cfg.threadedRender = enabled != 0;
+            else cfg.disableEdgeMarking = enabled == 0;
         } else if (argument == "--frames") {
             std::string value;
             if (!optionValue("--frames", value) ||
@@ -267,9 +269,10 @@ int main(int argc, char** argv) {
     if (!emu.Begin()) { std::fprintf(stderr, "No se pudo iniciar la consola\n"); return 1; }
 
     std::printf(
-        "Config: jit=%d threadedRender=%d syncRtc=0 replayFrames=%zu\n",
+        "Config: jit=%d threadedRender=%d edgeMarking=%d syncRtc=0 replayFrames=%zu\n",
         cfg.useJit ? 1 : 0,
         cfg.threadedRender ? 1 : 0,
+        cfg.disableEdgeMarking ? 0 : 1,
         inputs.size());
 
     int count = 0;

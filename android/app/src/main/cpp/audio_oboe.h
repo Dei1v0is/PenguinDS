@@ -20,6 +20,7 @@ public:
     void Stop();
     void SetVolume(int volumePercent);
     void SetLatencyMode(int latencyMode); // 0=Low, 1=Medium, 2=High
+    void SetFastForward(bool active);
 
 private:
     class Callback;
@@ -28,6 +29,7 @@ private:
     std::mutex mutex_;
     std::atomic<penguinds::Emulator*> emu_{nullptr};
     std::atomic<int> volumeScaleQ12_{4096};
+    std::atomic<bool> fastForward_{false};
     int latencyMode_ = 0;
     std::shared_ptr<oboe::AudioStream> stream_;
     std::shared_ptr<Callback> callback_;

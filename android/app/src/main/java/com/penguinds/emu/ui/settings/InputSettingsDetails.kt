@@ -1,11 +1,14 @@
 package com.penguinds.emu.ui.settings
 
 import android.view.KeyEvent
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
@@ -13,8 +16,10 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SnackbarHostState
@@ -24,6 +29,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -37,6 +43,8 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import com.penguinds.emu.Buttons
 import com.penguinds.emu.R
 import com.penguinds.emu.data.PenguinDSConfig
@@ -250,6 +258,7 @@ fun KeyMappingSettingsScreen(
     val context = androidx.compose.ui.platform.LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     var mappingButton by remember { mutableStateOf<Int?>(null) }
+    var pendingKeyCode by remember(mappingButton) { mutableIntStateOf(KeyEvent.KEYCODE_UNKNOWN) }
     var showResetConfirmation by remember { mutableStateOf(false) }
 
     LaunchedEffect(viewModel) {
@@ -274,14 +283,28 @@ fun KeyMappingSettingsScreen(
                 PenguinDSMaxWidthContainer {
                     PenguinDSCard {
                         SettingsSectionHeader(title = stringResource(id = R.string.settings_input_keys_section))
-                        PenguinDSConfig.OrderedButtons.take(4).forEachIndexed { index, buttonMask ->
-                            SettingsClickItem(
+                        val dsButtons = listOf(
+                            Buttons.A,
+                            Buttons.B,
+                            Buttons.X,
+                            Buttons.Y,
+                            Buttons.L,
+                            Buttons.R,
+                            Buttons.START,
+                            Buttons.SELECT,
+                            Buttons.UP,
+                            Buttons.DOWN,
+                            Buttons.LEFT,
+                            Buttons.RIGHT,
+                        )
+                        dsButtons.forEachIndexed { index, buttonMask ->
+                            SettingsKeyMappingRow(
                                 title = stringResource(id = buttonNameResource(buttonMask)),
-                                subtitle = keyCodeLabel(
+                                keyLabel = keyCodeLabel(
                                     config.keyMappings[buttonMask]
                                         ?: PenguinDSConfig.DefaultKeyMappings.getValue(buttonMask),
                                 ),
-                                showDivider = index < 3,
+                                showDivider = index < dsButtons.lastIndex,
                                 onClick = { mappingButton = buttonMask },
                             )
                         }
@@ -291,51 +314,14 @@ fun KeyMappingSettingsScreen(
             item {
                 PenguinDSMaxWidthContainer {
                     PenguinDSCard {
-                        PenguinDSConfig.OrderedButtons.drop(4).take(4).forEachIndexed { index, buttonMask ->
-                            SettingsClickItem(
-                                title = stringResource(id = buttonNameResource(buttonMask)),
-                                subtitle = keyCodeLabel(
-                                    config.keyMappings[buttonMask]
-                                        ?: PenguinDSConfig.DefaultKeyMappings.getValue(buttonMask),
-                                ),
-                                showDivider = index < 3,
-                                onClick = { mappingButton = buttonMask },
-                            )
-                        }
-                    }
-                }
-            }
-            item {
-                PenguinDSMaxWidthContainer {
-                    PenguinDSCard {
-                        PenguinDSConfig.OrderedButtons.drop(8).take(2).forEachIndexed { index, buttonMask ->
-                            SettingsClickItem(
-                                title = stringResource(id = buttonNameResource(buttonMask)),
-                                subtitle = keyCodeLabel(
-                                    config.keyMappings[buttonMask]
-                                        ?: PenguinDSConfig.DefaultKeyMappings.getValue(buttonMask),
-                                ),
-                                showDivider = index < 1,
-                                onClick = { mappingButton = buttonMask },
-                            )
-                        }
-                    }
-                }
-            }
-            item {
-                PenguinDSMaxWidthContainer {
-                    PenguinDSCard {
-                        PenguinDSConfig.OrderedButtons.drop(10).take(2).forEachIndexed { index, buttonMask ->
-                            SettingsClickItem(
-                                title = stringResource(id = buttonNameResource(buttonMask)),
-                                subtitle = keyCodeLabel(
-                                    config.keyMappings[buttonMask]
-                                        ?: PenguinDSConfig.DefaultKeyMappings.getValue(buttonMask),
-                                ),
-                                showDivider = index < 1,
-                                onClick = { mappingButton = buttonMask },
-                            )
-                        }
+                        SettingsClickItem(
+                            title = stringResource(id = R.string.settings_ff_action_name),
+                            subtitle = config.keyMappings[PenguinDSConfig.FAST_FORWARD_ACTION]
+                                ?.let(::keyCodeLabel)
+                                ?: stringResource(id = R.string.settings_ff_key_unassigned),
+                            iconPainter = painterResource(id = R.drawable.ic_fast_forward),
+                            onClick = { mappingButton = PenguinDSConfig.FAST_FORWARD_ACTION },
+                        )
                     }
                 }
             }
@@ -374,8 +360,7 @@ fun KeyMappingSettingsScreen(
                             keyCode != KeyEvent.KEYCODE_UNKNOWN &&
                             keyCode != KeyEvent.KEYCODE_BACK
                         ) {
-                            viewModel.setKeyMapping(activeButton, keyCode)
-                            mappingButton = null
+                            pendingKeyCode = keyCode
                             true
                         } else {
                             false
@@ -390,19 +375,57 @@ fun KeyMappingSettingsScreen(
                         id = R.string.settings_input_press_key_title,
                         stringResource(id = buttonNameResource(activeButton)),
                     ),
+                    style = MaterialTheme.typography.titleLarge,
                     textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
                 )
                 Text(
                     text = stringResource(id = R.string.settings_input_press_key_msg),
                     textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
                 )
-                TextButton(
-                    onClick = { mappingButton = null },
-                    colors = ButtonDefaults.textButtonColors(
-                        contentColor = PenguinDSTheme.colors.accent,
-                    ),
+                if (pendingKeyCode != KeyEvent.KEYCODE_UNKNOWN) {
+                    Text(
+                        text = keyCodeLabel(pendingKeyCode),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
                 ) {
-                    Text(text = stringResource(id = R.string.action_cancel))
+                    PenguinDSSecondaryButton(
+                        text = stringResource(R.string.action_cancel),
+                        onClick = { mappingButton = null },
+                        outlined = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    PenguinDSSecondaryButton(
+                        text = stringResource(R.string.settings_input_key_clear),
+                        onClick = {
+                            viewModel.setKeyMapping(
+                                activeButton,
+                                PenguinDSConfig.DefaultKeyMappings.getValue(activeButton),
+                            )
+                            mappingButton = null
+                        },
+                        outlined = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    PenguinDSPrimaryButton(
+                        text = stringResource(R.string.action_accept),
+                        enabled = pendingKeyCode != KeyEvent.KEYCODE_UNKNOWN,
+                        onClick = {
+                            if (pendingKeyCode != KeyEvent.KEYCODE_UNKNOWN) {
+                                viewModel.setKeyMapping(activeButton, pendingKeyCode)
+                            }
+                            mappingButton = null
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
         }
@@ -423,7 +446,46 @@ fun KeyMappingSettingsScreen(
     }
 }
 
+@Composable
+private fun SettingsKeyMappingRow(
+    title: String,
+    keyLabel: String,
+    showDivider: Boolean,
+    onClick: () -> Unit,
+) {
+    Column {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(56.dp)
+                .clickable(onClick = onClick)
+                .padding(horizontal = PenguinDSSpacing.md),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = keyLabel,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (showDivider) {
+            HorizontalDivider(modifier = Modifier.padding(start = PenguinDSSpacing.md))
+        }
+    }
+}
+
 private fun buttonNameResource(buttonMask: Int): Int = when (buttonMask) {
+    PenguinDSConfig.FAST_FORWARD_ACTION -> R.string.settings_ff_action_name
     Buttons.UP -> R.string.ds_btn_up
     Buttons.DOWN -> R.string.ds_btn_down
     Buttons.LEFT -> R.string.ds_btn_left

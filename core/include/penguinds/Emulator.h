@@ -1,5 +1,5 @@
 // PenguinDS - capa propia sobre el nucleo de melonDS (GPLv3).
-// Modificado por PenguinDS (2026-12-12): configuracion de marca, firmware, audio/video/mic y FPS.
+// Modificado por PenguinDS (2026-12-15): renderer, pantalla principal arriba y opción SRAM en savestates.
 // Esta clase NO conoce Android: recibe bytes de ROM y entrega frames/audio.
 #pragma once
 
@@ -9,6 +9,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include "RomBuffer.h"
 #include <string>
 #include <thread>
 
@@ -32,6 +33,12 @@ enum class MicSource : int {
     kDevice = 2,
 };
 
+enum class FrameSkipMode : int {
+    kNone = 0,
+    kManual = 1,
+    kAutomatic = 2,
+};
+
 struct Config {
     std::string dataDir;                     // carpeta privada para archivos locales
     std::string firmwareUsername = "PenguinDS";  // nombre de usuario en firmware generado (max 10 UTF-16)
@@ -47,20 +54,23 @@ struct Config {
 
     bool useJit = true;                      // activo en arm64 cuando JIT_ENABLED esta definido
     bool syncRtc = true;                     // sincronizar reloj RTC con la hora del sistema
-    std::string rendererId = "opengl";       // "software" u "opengl"
     bool threadedRender = true;              // renderer 3D por software en hilo aparte
+    bool disableEdgeMarking = false;         // conservar el pase de contornos por defecto
+    bool keepMainScreenTop = false;           // mantener el motor 3D en la pantalla superior
+    bool includeSavestateSram = true;          // mantener compatibilidad incluyendo SRAM por defecto
+    FrameSkipMode frameSkipMode = FrameSkipMode::kNone;
+    int maxConsecutiveFrameSkips = 0;
+    bool safeFrameSkip = true;
     int audioSampleRate = 48000;
     int audioInterpolation = 0;              // 0=None, 1=Linear, 2=Cosine, 3=Cubic
     int audioBitDepth = 0;                   // 0=Auto, 1=10-bit, 2=16-bit
-    int fastForwardMultiplier = 2;           // 2, 3, 4 o 0 (sin limite)
+    int fastForwardMultiplier = 200;         // speed percent; 0 = unlimited
     MicSource micSource = MicSource::kSilence;
 };
 
-// Se llama desde el hilo de emulacion despues de cada frame.
+// Se llama desde el hilo de emulacion despues de cada frame renderizado (no omitido).
 // top/bottom: 256x192 pixeles, formato 0xAARRGGBB (little endian). Validos solo durante la llamada.
 using FrameCallback = std::function<void(const uint32_t* top, const uint32_t* bottom)>;
-using SharedFrameCallback = std::function<bool(
-    uint32_t texture, int width, int height, uintptr_t producerFence)>;
 using MicReadCallback = std::function<int(int16_t* out, int maxSamples)>;
 using MicActiveCallback = std::function<void(bool active)>;
 using GraphicsContextMakeCurrent = std::function<bool()>;
@@ -81,6 +91,9 @@ public:
     bool LoadRom(std::unique_ptr<uint8_t[]> data, uint32_t size,
                  const std::string& romName, const std::string& savePath,
                  std::string& error);
+    bool LoadRom(RomBuffer data, uint32_t size,
+                 const std::string& romName, const std::string& savePath,
+                 std::string& error);
 
     // Reinicia la consola (como pulsar el boton de reset).
     void Reset();
@@ -98,8 +111,6 @@ public:
     void ApplyConfig(const Config& cfg);
     void SetMicSource(MicSource source);
     void SetFrameCallback(FrameCallback cb);
-    void SetSharedFrameCallback(SharedFrameCallback cb);
-    void SetPresentationFence(uint32_t texture, uintptr_t fence);
     void SetGraphicsContextCallbacks(
         GraphicsContextMakeCurrent makeCurrent,
         GraphicsContextRelease release
@@ -133,6 +144,10 @@ public:
     void RecordPresentFrame(int64_t durationNs);
     float GetCurrentEmuFps() const { return currentEmuFps_.load(std::memory_order_relaxed); }
     float GetCurrentPresentFps() const { return currentPresentFps_.load(std::memory_order_relaxed); }
+    float GetCurrentFrameTimeAverageMs() const { return currentEmuFrameAvgMs_.load(std::memory_order_relaxed); }
+    float GetCurrentFrameTimeP95Ms() const { return currentEmuFrameP95Ms_.load(std::memory_order_relaxed); }
+    int GetAudioBufferFrames() const { return audioBufFrames_.load(std::memory_order_relaxed); }
+    bool IsAudioActive() const { return audioActive_.load(std::memory_order_relaxed); }
 
     // --- Llamadas desde Platform (no usar directamente) ---
     void OnNdsSaveWrite(const uint8_t* data, uint32_t len, uint32_t offset, uint32_t writeLen);
@@ -141,6 +156,7 @@ private:
     void ThreadMain();
     void ApplyInput();
     void ApplyPendingRuntimeSettings();
+    bool ShouldSkipFrame(const Config& cfg);
     void SyncRtcToSystemTime();
     void PaceFrame();
     bool WriteFullSaveLocked();
@@ -148,9 +164,13 @@ private:
     Config cfg_;
     std::mutex configMutex_;
     std::atomic<bool> runtimeSettingsDirty_{false};
-    std::atomic<bool> rendererSelectionDirty_{false};
     std::atomic<int> fastForwardMultiplier_{2};
     std::atomic<int> micSource_{static_cast<int>(MicSource::kSilence)};
+    FrameSkipMode lastFrameSkipMode_ = FrameSkipMode::kNone;
+    int lastMaxConsecutiveFrameSkips_ = 0;
+    int manualFrameSkipsRemaining_ = 0;
+    int consecutiveFrameSkips_ = 0;
+    bool automaticFrameSkipActive_ = false;
 
     std::unique_ptr<melonDS::NDS> nds_;
     std::mutex ndsMutex_;       // protege el reemplazo de nds_ frente al hilo de audio
@@ -170,7 +190,6 @@ private:
     bool wasTouching_ = false;
 
     FrameCallback frameCb_;
-    SharedFrameCallback sharedFrameCb_;
     std::mutex cbMutex_;
     GraphicsContextMakeCurrent graphicsContextMakeCurrent_;
     GraphicsContextRelease graphicsContextRelease_;
@@ -196,6 +215,8 @@ private:
     std::atomic<int64_t> presentWorkNs_{0};
     std::atomic<float> currentEmuFps_{0.0f};
     std::atomic<float> currentPresentFps_{0.0f};
+    std::atomic<float> currentEmuFrameAvgMs_{0.0f};
+    std::atomic<float> currentEmuFrameP95Ms_{0.0f};
 
     // Guardado
     std::string savePath_;

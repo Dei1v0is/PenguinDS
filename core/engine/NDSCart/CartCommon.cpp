@@ -37,11 +37,11 @@ constexpr u32 ByteSwap(u32 val)
 
 
 CartCommon::CartCommon(const u8* rom, u32 len, u32 chipid, bool badDSiDump, ROMListEntry romparams, melonDS::NDSCart::CartType type, void* userdata) :
-    CartCommon(CopyToUnique(rom, len), len, chipid, badDSiDump, romparams, type, userdata)
+    CartCommon(penguinds::MakeRomBuffer(CopyToUnique(rom, len)), len, chipid, badDSiDump, romparams, type, userdata)
 {
 }
 
-CartCommon::CartCommon(std::unique_ptr<u8[]>&& rom, u32 len, u32 chipid, bool badDSiDump, ROMListEntry romparams, melonDS::NDSCart::CartType type, void* userdata) :
+CartCommon::CartCommon(penguinds::RomBuffer&& rom, u32 len, u32 chipid, bool badDSiDump, ROMListEntry romparams, melonDS::NDSCart::CartType type, void* userdata) :
     ROM(std::move(rom)),
     ROMLength(len),
     ChipID(chipid),

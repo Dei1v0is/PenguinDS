@@ -7,6 +7,17 @@ import com.penguinds.emu.data.AudioLatencyMode
 import com.penguinds.emu.data.BiosManager
 import com.penguinds.emu.data.PenguinDSConfig
 import com.penguinds.emu.data.VideoFilterMode
+import java.io.File
+
+data class PerformanceSnapshot(
+    val emulationSpeedPercent: Float,
+    val averageFrameTimeMs: Float,
+    val p95FrameTimeMs: Float,
+    val activeThreadCount: Int?,
+    val audioBufferFrames: Int,
+    val audioActive: Boolean,
+    val emulationActive: Boolean,
+)
 
 /**
  * Interfaz única entre la UI y el núcleo nativo.
@@ -14,6 +25,7 @@ import com.penguinds.emu.data.VideoFilterMode
  */
 interface EmulatorBridge {
     val isAvailable: Boolean get() = true
+    fun getPerformanceSnapshot(): PerformanceSnapshot? = null
 
     fun init(dataDir: String, useJit: Boolean = true, firmwareUsername: String = PenguinDSSettings.DEFAULT_USERNAME): Boolean
     fun loadRom(fd: Int, romName: String, savePath: String): String?
@@ -84,7 +96,12 @@ object NativeEmulatorBridge : EmulatorBridge {
         NativeBridge.configureEngine(
             useJit = config.useJit,
             threadedRender = config.threadedRender,
-            rendererId = config.rendererId,
+            disableEdgeMarking = !config.edgeMarkingEnabled,
+            keepMainScreenTop = config.keepMainScreenTop,
+            includeSavestateSram = config.includeSavestateSram,
+            frameSkipMode = config.frameSkipMode.nativeCode,
+            maxConsecutiveFrameSkips = config.maxConsecutiveFrameSkips,
+            safeFrameSkip = config.safeFrameSkip,
             fastForwardMultiplier = config.fastForwardMultiplier,
             audioEnabled = config.audioEnabled,
             audioInterpolation = config.audioInterpolation.nativeCode,
@@ -108,6 +125,20 @@ object NativeEmulatorBridge : EmulatorBridge {
     override fun getEmuFps(): Float = NativeBridge.getEmuFps()
 
     override fun getPresentFps(): Float = NativeBridge.getPresentFps()
+
+    override fun getPerformanceSnapshot(): PerformanceSnapshot? {
+        if (!isAvailable) return null
+        val emuFps = NativeBridge.getEmuFps()
+        return PerformanceSnapshot(
+            emulationSpeedPercent = emuFps / 59.8261f * 100f,
+            averageFrameTimeMs = NativeBridge.getFrameTimeAverageMs(),
+            p95FrameTimeMs = NativeBridge.getFrameTimeP95Ms(),
+            activeThreadCount = File("/proc/self/task").list()?.size,
+            audioBufferFrames = NativeBridge.getAudioBufferFrames(),
+            audioActive = NativeBridge.isAudioActive(),
+            emulationActive = NativeBridge.isEmulationActive(),
+        )
+    }
 
     override fun setButtons(mask: Int) = NativeBridge.setButtons(mask)
 

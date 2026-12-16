@@ -1,5 +1,8 @@
 package com.penguinds.emu.data
 
+import android.net.Uri
+import java.io.File
+import java.nio.file.Files
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
@@ -60,5 +63,30 @@ class RomRepositoryStartupTest {
         val failedState = repository.state.value as RomLibraryLoadState.Ready
         assertEquals(listOf(cachedRom), failedState.roms)
         assertEquals("scan_failed", failedState.errorMessage)
+    }
+
+    @Test
+    fun scansRomsFromDefaultLocalDirectory() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val directory = Files.createTempDirectory(context.cacheDir.toPath(), "rom-library").toFile()
+        val nestedDirectory = File(directory, "nested").apply { mkdirs() }
+        File(directory, "local-game.nds").writeBytes(byteArrayOf(1, 2, 3))
+        File(nestedDirectory, "nested-game.NDS").writeBytes(byteArrayOf(4, 5, 6))
+        File(directory, "notes.txt").writeText("not a ROM")
+        val directoryUri = Uri.fromFile(directory).toString()
+        val repository = RomRepository(context)
+
+        try {
+            repository.loadForDirectory(directoryUri)
+
+            val readyState = repository.state.value as RomLibraryLoadState.Ready
+            assertEquals(
+                setOf("local-game.nds", "nested-game.NDS"),
+                readyState.roms.map { it.fileName }.toSet(),
+            )
+            assertTrue(readyState.roms.all { it.uriString.startsWith("file:") })
+        } finally {
+            directory.deleteRecursively()
+        }
     }
 }

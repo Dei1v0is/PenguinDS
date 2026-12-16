@@ -12,6 +12,8 @@ data class RomEntry(
     val sizeBytes: Long,
     val lastModified: Long,
     val iconCacheKey: String?,
+    val developer: String = "",
+    val languages: List<String> = emptyList(),
 )
 
 sealed interface RomLibraryLoadState {

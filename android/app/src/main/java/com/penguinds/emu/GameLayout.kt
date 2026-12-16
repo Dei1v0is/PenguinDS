@@ -1,6 +1,6 @@
 /*
  * PenguinDS - capa propia sobre el nucleo de melonDS (GPLv3).
- * Modificado por PenguinDS (2026-12-12): WindowMetrics/Insets, ControlsLayoutCalculator, gamepad y multitouch.
+ * Modificado por PenguinDS (2026-12-15): WindowMetrics/Insets, controles y presentacion de pantalla unica.
  */
 package com.penguinds.emu
 
@@ -13,6 +13,7 @@ import android.opengl.GLSurfaceView
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.widget.FrameLayout
+import androidx.annotation.Keep
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.window.layout.WindowMetricsCalculator
@@ -172,10 +173,12 @@ class GameLayout(context: Context) : FrameLayout(context) {
         }
     }
 
+    @Keep
     fun requestRender() {
         glView.requestRender()
     }
 
+    @Keep
     fun captureScreenshotSync(): IntArray? {
         val latch = CountDownLatch(1)
         synchronized(screenshotLock) {
@@ -200,6 +203,7 @@ class GameLayout(context: Context) : FrameLayout(context) {
         }
     }
 
+    @Keep
     fun onScreenshotCaptured(pixels: IntArray?) {
         synchronized(screenshotLock) {
             val latch = screenshotLatch ?: return
@@ -254,24 +258,6 @@ class GameLayout(context: Context) : FrameLayout(context) {
             TouchControlsLayout.COMPACT -> LayoutPreset.COMPACT
             TouchControlsLayout.SPACED -> LayoutPreset.SPACED
         }
-        val needRecompute = layoutPreset != mappedPreset ||
-            leftHanded != leftHandedMode ||
-            swapScreens != swapScreensMode ||
-            screenArrangement != arrangement ||
-            screenRotation != rotation ||
-            screenSizing != sizing ||
-            this.buttonScale != buttonScale ||
-            this.componentScalesPortrait != componentScalesPortrait ||
-            this.componentScalesLandscape != componentScalesLandscape ||
-            this.hiddenControls != hiddenControls ||
-            screenGapPx != gapPx ||
-            integerScreenScale != integerScale ||
-            topScreenAspect != topAspect ||
-            bottomScreenAspect != bottomAspect ||
-            controlsScreenMode != controlsMode ||
-            customPlacementsPortrait != portraitPlacements ||
-            customPlacementsLandscape != landscapePlacements
-
         layoutPreset = mappedPreset
         leftHanded = leftHandedMode
         swapScreens = swapScreensMode
@@ -295,7 +281,9 @@ class GameLayout(context: Context) : FrameLayout(context) {
         controls.setHapticEnabled(haptic)
         controls.setControlsHidden(hideWhenGamepadConnected && hasPhysicalGamepad)
 
-        if (needRecompute && width > 0 && height > 0) {
+        // Reapply the layout even when settings are unchanged: Android may deliver
+        // applyInputSettings before onLayout, or before window metrics settle.
+        if (width > 0 && height > 0) {
             recomputeLayout(width, height)
         }
     }
@@ -346,8 +334,11 @@ class GameLayout(context: Context) : FrameLayout(context) {
             if (dev.isVirtual) continue
             val src = dev.sources
             val isGamepad = (src and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
-            val isJoystick = (src and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
-            if (isGamepad || isJoystick) {
+            val isExternalJoystick =
+                (src and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK &&
+                    dev.vendorId != 0 &&
+                    dev.productId != 0
+            if (isGamepad || isExternalJoystick) {
                 found = true
                 break
             }
@@ -445,6 +436,7 @@ class GameLayout(context: Context) : FrameLayout(context) {
 
         val top = output.topScreenPx
         val bottom = output.bottomScreenPx
+        val isSingleScreen = screenArrangement == ScreenArrangement.SINGLE_SCREEN
         val screenRegion = if (output.isOverlayMode) {
             output.safeAreaPx
         } else {
@@ -477,9 +469,10 @@ class GameLayout(context: Context) : FrameLayout(context) {
             ScreenArrangement.VERTICAL -> ScreenLayoutOptions.VERTICAL
             ScreenArrangement.HORIZONTAL -> ScreenLayoutOptions.HORIZONTAL
             ScreenArrangement.HYBRID -> ScreenLayoutOptions.HYBRID
+            ScreenArrangement.SINGLE_SCREEN -> ScreenLayoutOptions.SINGLE_SCREEN
         }
-        val gap = if (useLayoutScreenRectangles) 0 else screenGapPx
-        val slotCount = 2
+        val gap = if (useLayoutScreenRectangles || isSingleScreen) 0 else screenGapPx
+        val slotCount = if (isSingleScreen) 1 else 2
         val horizontal = screenArrangement == ScreenArrangement.HORIZONTAL
         val slotWidth = if (horizontal) (regionWidth - gap * (slotCount - 1)).toFloat() / slotCount
         else regionWidth.toFloat()

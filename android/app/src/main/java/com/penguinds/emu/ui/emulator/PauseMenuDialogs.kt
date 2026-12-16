@@ -135,7 +135,7 @@ fun PauseMenuDialog(
             )
             PenguinDSListRow(
                 title = stringResource(R.string.pause_exit),
-                iconPainter = painterResource(R.drawable.ic_delete),
+                iconPainter = painterResource(R.drawable.ic_exit),
                 iconContainerColor = PenguinDSTheme.colors.iconBoxDestructive,
                 iconTint = PenguinDSTheme.colors.onBrand,
                 leadingContentSize = PenguinDSDimens.RowIconContainer,
@@ -147,12 +147,11 @@ fun PauseMenuDialog(
             )
         },
         footer = {
-            TextButton(
+            PenguinDSSecondaryButton(
+                text = stringResource(R.string.action_cancel),
                 onClick = onResume,
-                colors = ButtonDefaults.textButtonColors(contentColor = PenguinDSTheme.colors.accent),
-            ) {
-                Text(stringResource(R.string.action_cancel))
-            }
+                outlined = true,
+            )
         },
     )
 }
@@ -165,12 +164,15 @@ fun SavestateSlotsDialog(
     onSelectSlot: (Int) -> Unit,
     onDeleteSlot: (Int) -> Unit,
     onDismiss: () -> Unit,
+    confirmOverwrite: Boolean = false,
+    confirmLoad: Boolean = false,
 ) {
     val title = when (mode) {
         SavestateDialogMode.SAVE -> stringResource(id = R.string.pause_save_state)
         SavestateDialogMode.LOAD -> stringResource(id = R.string.pause_load_state)
     }
     var pendingDeleteSlot by remember { mutableStateOf<Int?>(null) }
+    var pendingConfirmSlot by remember { mutableStateOf<Int?>(null) }
 
     PenguinDSModalDialog(onDismissRequest = onDismiss) {
         Column(
@@ -195,7 +197,14 @@ fun SavestateSlotsDialog(
                 slots.forEach { slotInfo ->
                     val enabled = mode == SavestateDialogMode.SAVE || slotInfo.exists
                     PenguinDSCard(
-                        onClick = if (enabled) ({ onSelectSlot(slotInfo.slot) }) else null,
+                        onClick = if (enabled) ({
+                            val shouldConfirm = when (mode) {
+                                SavestateDialogMode.SAVE -> confirmOverwrite && slotInfo.exists
+                                SavestateDialogMode.LOAD -> confirmLoad
+                            }
+                            if (shouldConfirm) pendingConfirmSlot = slotInfo.slot
+                            else onSelectSlot(slotInfo.slot)
+                        }) else null,
                     ) {
                         PenguinDSListRow(
                             title = stringResource(id = R.string.savestate_slot_title, slotInfo.slot),
@@ -270,6 +279,31 @@ fun SavestateSlotsDialog(
         }
     }
 
+    val confirmSlot = pendingConfirmSlot
+    if (confirmSlot != null) {
+        val isOverwrite = mode == SavestateDialogMode.SAVE
+        PenguinDSDestructiveConfirmDialog(
+            title = stringResource(
+                id = if (isOverwrite) R.string.savestate_overwrite_confirm_title
+                else R.string.savestate_load_confirm_title,
+            ),
+            message = stringResource(
+                id = if (isOverwrite) R.string.savestate_overwrite_confirm_message
+                else R.string.savestate_load_confirm_message,
+                confirmSlot,
+            ),
+            confirmLabel = stringResource(
+                id = if (isOverwrite) R.string.pause_save_state else R.string.pause_load_state,
+            ),
+            cancelLabel = stringResource(id = R.string.action_cancel),
+            onConfirm = {
+                pendingConfirmSlot = null
+                onSelectSlot(confirmSlot)
+            },
+            onDismiss = { pendingConfirmSlot = null },
+        )
+    }
+
     val deleteSlot = pendingDeleteSlot
     if (deleteSlot != null) {
         PenguinDSDestructiveConfirmDialog(
@@ -331,12 +365,6 @@ fun QuickVideoSettingsDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
             ) {
-                Text(
-                    text = stringResource(id = R.string.settings_video_renderer_title),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = PenguinDSTheme.colors.accent,
-                    modifier = Modifier.semantics { heading() },
-                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -344,7 +372,6 @@ fun QuickVideoSettingsDialog(
                         .clip(PenguinDSButtonShape)
                         .toggleable(
                             value = config.threadedRender,
-                            enabled = config.rendererId == "software",
                             role = Role.Switch,
                             onValueChange = onThreadedRenderChange,
                         )
@@ -366,7 +393,6 @@ fun QuickVideoSettingsDialog(
                     Spacer(modifier = Modifier.width(PenguinDSSpacing.sm))
                     PenguinDSSwitch(
                         checked = config.threadedRender,
-                        enabled = config.rendererId == "software",
                         onCheckedChange = null,
                     )
                 }

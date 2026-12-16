@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -71,6 +72,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.PreviewFontScale
 import androidx.compose.ui.tooling.preview.PreviewLightDark
@@ -89,6 +91,7 @@ import com.penguinds.emu.ui.theme.PenguinDSEmptyState
 import com.penguinds.emu.ui.theme.PenguinDSListRow
 import com.penguinds.emu.ui.theme.PenguinDSMaxWidthContainer
 import com.penguinds.emu.ui.theme.PenguinDSModalDialog
+import com.penguinds.emu.ui.theme.PenguinDSPrimaryButton
 import com.penguinds.emu.ui.theme.PenguinDSResponsivePreviews
 import com.penguinds.emu.ui.theme.PenguinDSScaffold
 import com.penguinds.emu.ui.theme.PenguinDSSearchField
@@ -160,6 +163,7 @@ fun RomListScreenContent(
 ) {
     var overflowMenuExpanded by remember { mutableStateOf(initialOverflowMenuExpanded) }
     var sortDialogVisible by remember { mutableStateOf(initialSortDialogVisible) }
+    var selectedRomProperties by remember { mutableStateOf<RomEntry?>(null) }
 
     val currentContent = when (val current = state) {
         is RomListUiState.Content -> current
@@ -236,6 +240,7 @@ fun RomListScreenContent(
                     Icon(
                         imageVector = Icons.Rounded.Search,
                         contentDescription = stringResource(id = R.string.rom_list_search),
+                        modifier = Modifier.size(24.dp),
                     )
                 }
             }
@@ -247,7 +252,7 @@ fun RomListScreenContent(
                     Icon(
                         painter = painterResource(id = R.drawable.ic_sort),
                         contentDescription = stringResource(id = R.string.rom_list_sort),
-                        modifier = Modifier.size(PenguinDSDimens.RowIconSize),
+                        modifier = Modifier.size(24.dp),
                     )
                 }
             }
@@ -259,6 +264,7 @@ fun RomListScreenContent(
                     Icon(
                         imageVector = Icons.Rounded.MoreVert,
                         contentDescription = stringResource(id = R.string.rom_list_more_options),
+                        modifier = Modifier.size(24.dp),
                     )
                 }
                 DropdownMenu(
@@ -380,8 +386,10 @@ fun RomListScreenContent(
                         PenguinDSEmptyState(
                             title = stringResource(id = R.string.rom_list_no_roms_title),
                             message = stringResource(id = R.string.rom_list_empty_folder),
-                            iconPainter = painterResource(id = R.drawable.ic_launcher_foreground),
+                            iconPainter = painterResource(id = R.drawable.ic_penguin_empty_state),
                             tintIconPainter = false,
+                            iconContainerSize = 80.dp,
+                            iconSize = 60.dp,
                             actionLabel = stringResource(id = R.string.rom_list_set_directory),
                             onAction = onPickDirectory,
                         )
@@ -536,7 +544,7 @@ fun RomListScreenContent(
                                                     .widthIn(max = PenguinDSDimens.MaxGridWidth),
                                                 contentPadding = listPadding,
                                                 horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.md),
-                                                verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.md),
+                                                verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
                                             ) {
                                                 gridItems(
                                                     items = ui.roms,
@@ -547,7 +555,8 @@ fun RomListScreenContent(
                                                         getMemoryIcon = getCachedIcon,
                                                         loadIcon = loadRomIcon,
                                                         onClick = { onRomSelected(item.entry) },
-                                                        modifier = Modifier.heightIn(min = 96.dp),
+                                                        onShowProperties = { selectedRomProperties = item.entry },
+                                                        modifier = Modifier.heightIn(min = 76.dp),
                                                     )
                                                 }
                                             }
@@ -556,7 +565,7 @@ fun RomListScreenContent(
                                         LazyColumn(
                                             modifier = Modifier.fillMaxSize(),
                                             contentPadding = listPadding,
-                                            verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
+                                            verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.xs),
                                         ) {
                                             items(
                                                 items = ui.roms,
@@ -568,6 +577,7 @@ fun RomListScreenContent(
                                                         getMemoryIcon = getCachedIcon,
                                                         loadIcon = loadRomIcon,
                                                         onClick = { onRomSelected(item.entry) },
+                                                        onShowProperties = { selectedRomProperties = item.entry },
                                                     )
                                                 }
                                             }
@@ -590,6 +600,14 @@ fun RomListScreenContent(
                 onSortOrderChange(order)
                 sortDialogVisible = false
             },
+        )
+    }
+    selectedRomProperties?.let { rom ->
+        RomPropertiesDialog(
+            rom = rom,
+            getMemoryIcon = getCachedIcon,
+            loadIcon = loadRomIcon,
+            onDismiss = { selectedRomProperties = null },
         )
     }
 }
@@ -630,9 +648,11 @@ private fun RomListItem(
     getMemoryIcon: (String?) -> ImageBitmap?,
     loadIcon: suspend (String?) -> ImageBitmap?,
     onClick: () -> Unit,
+    onShowProperties: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val rom = item.entry
+    var menuExpanded by remember(rom.uriString) { mutableStateOf(false) }
     val context = LocalContext.current
     val sizeText = remember(rom.sizeBytes, context) {
         if (rom.sizeBytes > 0L) Formatter.formatShortFileSize(context, rom.sizeBytes) else ""
@@ -648,8 +668,6 @@ private fun RomListItem(
             append(detail)
         }
     }.ifBlank { cleanFileName }
-    val regionResource = regionResourceFor(rom.gameCode, rom.fileName)
-
     PenguinDSCard(
         onClick = onClick,
         modifier = modifier,
@@ -657,46 +675,155 @@ private fun RomListItem(
         PenguinDSListRow(
             title = title,
             subtitle = secondaryLine,
-            leadingContentSize = 64.dp,
-            iconSpacing = 12.dp,
-            rowVerticalPadding = 12.dp,
+            leadingContentSize = 48.dp,
+            iconSpacing = 8.dp,
+            rowVerticalPadding = 6.dp,
             leadingContent = {
                 RomIcon(
                     iconCacheKey = rom.iconCacheKey,
                     contentDescription = null,
                     getMemoryIcon = getMemoryIcon,
                     loadIcon = loadIcon,
-                    size = 64.dp,
+                    size = 48.dp,
                 )
-            },
-            badges = {
-                regionResource?.let { resourceId ->
-                    PenguinDSBadge(
-                        text = stringResource(id = resourceId),
-                        tone = PenguinDSBadgeTone.SOLID_BRAND,
-                    )
-                }
-                item.category?.let { category ->
-                    val categoryResource = when (category) {
-                        com.penguinds.emu.data.RomGameCategory.ADVENTURE -> R.string.game_category_adventure
-                        com.penguinds.emu.data.RomGameCategory.PLATFORM -> R.string.game_category_platform
-                        com.penguinds.emu.data.RomGameCategory.RPG -> R.string.game_category_rpg
-                        com.penguinds.emu.data.RomGameCategory.RACING -> R.string.game_category_racing
-                        com.penguinds.emu.data.RomGameCategory.PUZZLE -> R.string.game_category_puzzle
-                        com.penguinds.emu.data.RomGameCategory.ACTION -> R.string.game_category_action
-                        com.penguinds.emu.data.RomGameCategory.SPORTS -> R.string.game_category_sports
-                        com.penguinds.emu.data.RomGameCategory.SIMULATION -> R.string.game_category_simulation
-                    }
-                    PenguinDSBadge(
-                        text = stringResource(id = categoryResource),
-                        tone = PenguinDSBadgeTone.SOLID_BRAND,
-                    )
-                }
             },
             titleMaxLines = 2,
             subtitleMaxLines = 1,
-            rowMinHeight = 96.dp,
+            rowMinHeight = 64.dp,
             showDivider = false,
+            trailing = {
+                Box {
+                    IconButton(
+                        onClick = { menuExpanded = true },
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = stringResource(R.string.rom_list_item_options),
+                            modifier = Modifier.size(PenguinDSDimens.RowIconSize),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.rom_list_properties)) },
+                            leadingIcon = {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_info),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(PenguinDSDimens.RowIconSize),
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onShowProperties()
+                            },
+                        )
+                    }
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun RomPropertiesDialog(
+    rom: RomEntry,
+    getMemoryIcon: (String?) -> ImageBitmap?,
+    loadIcon: suspend (String?) -> ImageBitmap?,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val title = rom.title.takeIf { it.isNotBlank() && it != rom.fileName.substringBeforeLast('.') }
+        ?: NdsBannerParser.cleanFileName(rom.fileName)
+    val size = remember(rom.sizeBytes, context) {
+        if (rom.sizeBytes > 0L) Formatter.formatShortFileSize(context, rom.sizeBytes) else "—"
+    }
+    val region = regionResourceFor(rom.gameCode, rom.fileName)
+        ?.let { stringResource(it) }
+        ?: stringResource(R.string.rom_region_unknown)
+
+    PenguinDSModalDialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                RomIcon(
+                    iconCacheKey = rom.iconCacheKey,
+                    contentDescription = null,
+                    getMemoryIcon = getMemoryIcon,
+                    loadIcon = loadIcon,
+                    size = 48.dp,
+                )
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(start = PenguinDSSpacing.md),
+                )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Column(verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.xs)) {
+                RomPropertyRow(stringResource(R.string.rom_property_file), rom.fileName, maxLines = 2)
+                RomPropertyRow(
+                    stringResource(R.string.rom_property_game_code),
+                    rom.gameCode.ifBlank { "—" },
+                )
+                RomPropertyRow(stringResource(R.string.rom_property_region), region)
+                if (rom.languages.isNotEmpty()) {
+                    RomPropertyRow(
+                        stringResource(R.string.rom_property_languages),
+                        rom.languages.joinToString(", "),
+                    )
+                }
+                RomPropertyRow(stringResource(R.string.rom_property_size), size)
+                if (rom.developer.isNotBlank()) {
+                    RomPropertyRow(stringResource(R.string.rom_property_developer), rom.developer)
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                PenguinDSPrimaryButton(
+                    text = stringResource(R.string.action_close),
+                    onClick = onDismiss,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RomPropertyRow(
+    label: String,
+    value: String,
+    maxLines: Int = 1,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            modifier = Modifier.width(104.dp),
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            textAlign = TextAlign.End,
+            maxLines = maxLines,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
         )
     }
 }

@@ -49,11 +49,13 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -65,8 +67,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
@@ -83,6 +88,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.foundation.layout.WindowInsets
@@ -126,6 +133,7 @@ import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -157,6 +165,7 @@ fun LayoutEditorScreen(
     val individualSizeScrollState = rememberScrollState()
     val extraButtonsScrollState = rememberScrollState()
     val controlsViewRef = remember { arrayOfNulls<ControlsView>(1) }
+    var canvasLayout by remember { mutableStateOf<ControlsLayoutOutput?>(null) }
     var showMenu by rememberSaveable(layoutId) { mutableStateOf(false) }
     var showProperties by rememberSaveable(layoutId) { mutableStateOf(false) }
     var propertiesPage by rememberSaveable(layoutId) { mutableStateOf(LayoutPropertiesPage.MAIN) }
@@ -291,6 +300,7 @@ fun LayoutEditorScreen(
                 onPlacementChange = { id, placement, layout ->
                     draft = draft.withPlacement(id, landscape, placement, layout)
                 },
+                onLayoutComputed = { canvasLayout = it },
                 controlsViewRef = controlsViewRef,
             )
             if (!showMenu && !showProperties && !showResetConfirmation &&
@@ -341,6 +351,7 @@ fun LayoutEditorScreen(
         if (showProperties) {
             LayoutPropertiesFlowDialog(
                 profile = draft,
+                layout = canvasLayout,
                 isLandscape = landscape,
                 page = propertiesPage,
                 selectedComponent = selectedComponent,
@@ -477,6 +488,7 @@ private fun LayoutCanvas(
     onSelectControl: (ControlId, CustomControlPlacement) -> Unit,
     onDeselectControl: () -> Unit,
     onPlacementChange: (ControlId, CustomControlPlacement, ControlsLayoutOutput) -> Unit,
+    onLayoutComputed: (ControlsLayoutOutput) -> Unit,
     controlsViewRef: Array<ControlsView?>,
 ) {
     val description = stringResource(R.string.layout_editor_canvas_description)
@@ -486,6 +498,7 @@ private fun LayoutCanvas(
     val currentOnSelectControl by rememberUpdatedState(onSelectControl)
     val currentOnDeselectControl by rememberUpdatedState(onDeselectControl)
     val currentOnPlacementChange by rememberUpdatedState(onPlacementChange)
+    val currentOnLayoutComputed by rememberUpdatedState(onLayoutComputed)
     val rootInsets = ViewCompat.getRootWindowInsets(view)
     val systemInsets = rootInsets?.getInsetsIgnoringVisibility(
         WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout(),
@@ -545,6 +558,7 @@ private fun LayoutCanvas(
                 controls = base.controls.filterKeys { it in visibleIds },
             ).withoutControls(profile.hiddenControls)
         }
+        SideEffect { currentOnLayoutComputed(layout) }
 
         val topScreenColor = colorResource(R.color.penguinds_editor_top_screen)
         val bottomScreenColor = colorResource(R.color.penguinds_editor_bottom_screen)
@@ -626,14 +640,41 @@ private fun LayoutCanvas(
                                         }
                                         controlsViewRef[0]?.setEditorDragActive(true)
                                         val densityScale = layout.density
-                                        val minX = (layout.safeAreaDp.left - dragBounds.left) * densityScale
-                                        val maxX = (layout.safeAreaDp.right - dragBounds.right) * densityScale
-                                        val minY = (layout.safeAreaDp.top - dragBounds.top) * densityScale
-                                        val maxY = (layout.safeAreaDp.bottom - dragBounds.bottom) * densityScale
+                                        val safeAreaPx = layout.safeAreaDp.toPx(densityScale)
+                                        val minX = safeAreaPx.left - dragBounds.left
+                                        val maxX = safeAreaPx.right - dragBounds.right
+                                        val minY = safeAreaPx.top - dragBounds.top
+                                        val maxY = safeAreaPx.bottom - dragBounds.bottom
                                         val proposed = dragOffset + delta
-                                        dragOffset = Offset(
+                                        val clamped = Offset(
                                             if (minX <= maxX) proposed.x.coerceIn(minX, maxX) else 0f,
                                             if (minY <= maxY) proposed.y.coerceIn(minY, maxY) else 0f,
+                                        )
+                                        val alignmentTargets = listOf(safeAreaPx) + layout.controls.values
+                                            .filterNot { it.id in draggedIds }
+                                            .map { it.touchRectPx }
+                                        val snapDistance = 8f * densityScale
+                                        val snapped = snapAxisOffset(
+                                            offset = clamped.x,
+                                            start = dragBounds.left,
+                                            center = dragBounds.centerX,
+                                            end = dragBounds.right,
+                                            targets = alignmentTargets,
+                                            horizontal = true,
+                                            threshold = snapDistance,
+                                        )
+                                        val snappedY = snapAxisOffset(
+                                            offset = clamped.y,
+                                            start = dragBounds.top,
+                                            center = dragBounds.centerY,
+                                            end = dragBounds.bottom,
+                                            targets = alignmentTargets,
+                                            horizontal = false,
+                                            threshold = snapDistance,
+                                        )
+                                        dragOffset = Offset(
+                                            if (minX <= maxX) (clamped.x + snapped).coerceIn(minX, maxX) else 0f,
+                                            if (minY <= maxY) (clamped.y + snappedY).coerceIn(minY, maxY) else 0f,
                                         )
                                         controlsViewRef[0]?.updateEditorDragOffset(dragOffset.x, dragOffset.y)
                                         change.consume()
@@ -715,7 +756,7 @@ private fun LayoutEditorMenuDialog(
             )
             LayoutEditorActionRow(
                 title = stringResource(R.string.layout_editor_reset_defaults),
-                icon = R.drawable.ic_refresh,
+                icon = R.drawable.ic_restart_alt,
                 titleMaxLines = 2,
                 onClick = onReset,
             )
@@ -726,21 +767,64 @@ private fun LayoutEditorMenuDialog(
             )
             LayoutEditorActionRow(
                 title = stringResource(R.string.layout_editor_exit_without_saving),
-                icon = R.drawable.ic_delete,
+                icon = R.drawable.ic_exit,
                 destructive = true,
                 showDivider = false,
                 onClick = onExitWithoutSaving,
             )
         },
         footer = {
-            TextButton(
+            PenguinDSSecondaryButton(
+                text = stringResource(R.string.action_cancel),
                 onClick = onDismiss,
-                colors = ButtonDefaults.textButtonColors(contentColor = PenguinDSTheme.colors.accent),
-            ) {
-                Text(stringResource(R.string.action_cancel))
-            }
+                outlined = true,
+            )
         },
     )
+}
+
+@Composable
+private fun LayoutPropertiesNavigationRow(
+    title: String,
+    subtitle: String,
+    showDivider: Boolean = true,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Column(modifier = modifier) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .clickable(onClick = onClick)
+                .padding(vertical = PenguinDSSpacing.xs),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
+            }
+            Icon(
+                imageVector = androidx.compose.material.icons.Icons.Rounded.KeyboardArrowDown,
+                contentDescription = null,
+                modifier = Modifier.graphicsLayer { rotationZ = -90f },
+            )
+        }
+        if (showDivider) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+    }
 }
 
 @Composable
@@ -769,7 +853,7 @@ private fun LayoutEditorActionRow(
         showDivider = showDivider,
         trailing = trailing,
         titleMaxLines = titleMaxLines,
-        textOverflow = androidx.compose.ui.text.style.TextOverflow.Clip,
+        textOverflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
         leadingContentSize = PenguinDSDimens.RowIconContainer,
         iconSpacing = PenguinDSDimens.RowIconSpacing,
         rowMinHeight = 64.dp,
@@ -904,6 +988,7 @@ private val TouchLayoutProfileStateSaver = androidx.compose.runtime.saveable.Sav
 @Composable
 private fun LayoutPropertiesFlowDialog(
     profile: TouchLayoutProfile,
+    layout: ControlsLayoutOutput?,
     isLandscape: Boolean,
     page: LayoutPropertiesPage,
     selectedComponent: ControlId,
@@ -938,18 +1023,32 @@ private fun LayoutPropertiesFlowDialog(
         LayoutPropertiesPage.EXTRA_BUTTONS -> stringResource(R.string.layout_editor_extra_buttons_title)
     }
 
+    fun restoreDragVisuals() {
+        draggingSlider = null
+    }
+
     fun setDragging(slider: LayoutSliderId, dragging: Boolean) {
         if (dragging) draggingSlider = slider
-        else if (draggingSlider == slider) draggingSlider = null
+        else if (draggingSlider == slider) restoreDragVisuals()
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { restoreDragVisuals() }
     }
 
     PenguinDSModalDialog(
-        onDismissRequest = { if (page == LayoutPropertiesPage.MAIN) onDismiss() else onBack() },
+        onDismissRequest = {
+            if (draggingSlider == null) {
+                restoreDragVisuals()
+                if (page == LayoutPropertiesPage.MAIN) onDismiss() else onBack()
+            }
+        },
+        alignment = Alignment.Center,
         scrimAlpha = 0.2f * dialogAlpha,
         surfaceAlpha = dialogAlpha,
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = dialogAlpha },
+            modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.md),
         ) {
             if (page == LayoutPropertiesPage.MAIN) {
@@ -958,9 +1057,13 @@ private fun LayoutPropertiesFlowDialog(
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.graphicsLayer { alpha = dialogAlpha },
                 )
             } else {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.graphicsLayer { alpha = dialogAlpha },
+                ) {
                     androidx.compose.material3.IconButton(
                         onClick = onBack,
                         modifier = Modifier.size(PenguinDSDimens.MinTouchTarget),
@@ -995,10 +1098,15 @@ private fun LayoutPropertiesFlowDialog(
                             sliderId = LayoutSliderId.OPACITY,
                             draggingSlider = draggingSlider,
                             idleAlpha = dialogAlpha,
+                            showReset = true,
                             onDraggingChanged = { setDragging(LayoutSliderId.OPACITY, it) },
                             onValueChange = { onProfilePreview(profile.copy(opacity = it)) },
+                            onResetValue = { onProfilePreview(profile.copy(opacity = 0.45f)) },
                         )
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                            modifier = Modifier.graphicsLayer { alpha = dialogAlpha },
+                        )
                         LayoutEditorSlider(
                             title = stringResource(R.string.layout_editor_component_size_section),
                             value = profile.buttonScale,
@@ -1006,36 +1114,34 @@ private fun LayoutPropertiesFlowDialog(
                             sliderId = LayoutSliderId.BUTTON_SCALE,
                             draggingSlider = draggingSlider,
                             idleAlpha = dialogAlpha,
+                            showReset = true,
                             onDraggingChanged = { setDragging(LayoutSliderId.BUTTON_SCALE, it) },
+                            onResetValue = { onProfilePreview(profile.copy(buttonScale = 1f)) },
                             onValueChange = { value ->
-                                onProfilePreview(profile.copy(buttonScale = (value * 20f).roundToInt() / 20f))
+                                val proposed = (value * 20f).roundToInt() / 20f
+                                val snapped = layout?.let {
+                                    snapControlScale(
+                                        layout = it,
+                                        controlIds = it.controls.keys,
+                                        currentScale = profile.buttonScale,
+                                        proposedScale = proposed,
+                                        thresholdPx = 8f * it.density,
+                                    )
+                                } ?: proposed
+                                onProfilePreview(profile.copy(buttonScale = snapped))
                             },
                         )
-                        LayoutEditorActionRow(
+                        LayoutPropertiesNavigationRow(
                             title = stringResource(R.string.layout_editor_individual_size_title),
                             subtitle = stringResource(R.string.layout_editor_individual_size_subtitle),
-                            icon = R.drawable.ic_tune,
-                            trailing = {
-                                Icon(
-                                    imageVector = androidx.compose.material.icons.Icons.Rounded.KeyboardArrowDown,
-                                    contentDescription = null,
-                                    modifier = Modifier.graphicsLayer { rotationZ = -90f },
-                                )
-                            },
+                            modifier = Modifier.graphicsLayer { alpha = dialogAlpha },
                             onClick = onOpenIndividualSize,
                         )
-                        LayoutEditorActionRow(
+                        LayoutPropertiesNavigationRow(
                             title = stringResource(R.string.layout_editor_extra_buttons_title),
                             subtitle = stringResource(R.string.layout_editor_extra_buttons_subtitle),
-                            icon = R.drawable.ic_gamepad,
                             showDivider = false,
-                            trailing = {
-                                Icon(
-                                    imageVector = androidx.compose.material.icons.Icons.Rounded.KeyboardArrowDown,
-                                    contentDescription = null,
-                                    modifier = Modifier.graphicsLayer { rotationZ = -90f },
-                                )
-                            },
+                            modifier = Modifier.graphicsLayer { alpha = dialogAlpha },
                             onClick = onOpenExtraButtons,
                         )
                     }
@@ -1045,8 +1151,9 @@ private fun LayoutPropertiesFlowDialog(
                             text = stringResource(R.string.layout_editor_select_component),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.graphicsLayer { alpha = dialogAlpha },
                         )
-                        Box {
+                        Box(modifier = Modifier.graphicsLayer { alpha = dialogAlpha }) {
                             OutlinedButton(
                                 onClick = { menuExpanded = true },
                                 modifier = Modifier
@@ -1096,7 +1203,16 @@ private fun LayoutPropertiesFlowDialog(
                             idleAlpha = dialogAlpha,
                             onDraggingChanged = { setDragging(LayoutSliderId.INDIVIDUAL_SCALE, it) },
                             onValueChange = { value ->
-                                val scale = (value * 20f).roundToInt() / 20f
+                                val proposed = (value * 20f).roundToInt() / 20f
+                                val scale = layout?.let {
+                                    snapControlScale(
+                                        layout = it,
+                                        controlIds = selectedComponent.editorGroupMembers().toSet(),
+                                        currentScale = currentScale,
+                                        proposedScale = proposed,
+                                        thresholdPx = 8f * it.density,
+                                    )
+                                } ?: proposed
                                 onProfilePreview(profile.withComponentScale(selectedComponent, scale, isLandscape))
                             },
                         )
@@ -1141,7 +1257,9 @@ private fun LayoutPropertiesFlowDialog(
 
             if (page == LayoutPropertiesPage.MAIN) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer { alpha = dialogAlpha },
                     horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
                 ) {
                     PenguinDSSecondaryButton(
@@ -1163,7 +1281,7 @@ private fun LayoutPropertiesFlowDialog(
                     text = stringResource(R.string.layout_editor_return),
                     onClick = onBack,
                     outlined = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = dialogAlpha },
                 )
             }
         }
@@ -1181,35 +1299,75 @@ private fun LayoutEditorSlider(
     draggingSlider: LayoutSliderId?,
     idleAlpha: Float,
     onDraggingChanged: (Boolean) -> Unit,
+    showReset: Boolean = false,
+    onResetValue: () -> Unit = {},
     onValueChange: (Float) -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val currentOnDraggingChanged by rememberUpdatedState(onDraggingChanged)
+    val hostView = LocalView.current
     LaunchedEffect(interactionSource) {
-        interactionSource.interactions.collect { interaction ->
-            when (interaction) {
-                is DragInteraction.Start -> currentOnDraggingChanged(true)
-                is DragInteraction.Stop, is DragInteraction.Cancel -> currentOnDraggingChanged(false)
+        try {
+            interactionSource.interactions.collect { interaction ->
+                when (interaction) {
+                    is DragInteraction.Start -> {
+                        hostView.parent?.requestDisallowInterceptTouchEvent(true)
+                        currentOnDraggingChanged(true)
+                    }
+                    is DragInteraction.Stop, is DragInteraction.Cancel -> {
+                        hostView.parent?.requestDisallowInterceptTouchEvent(false)
+                        currentOnDraggingChanged(false)
+                    }
+                }
             }
+        } finally {
+            hostView.parent?.requestDisallowInterceptTouchEvent(false)
+            currentOnDraggingChanged(false)
         }
     }
     Column(
-        modifier = Modifier.graphicsLayer {
-            alpha = if (draggingSlider == null || draggingSlider == sliderId) 1f else idleAlpha
-        },
+        modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer {
+                    alpha = if (draggingSlider == sliderId) 0f else idleAlpha
+                },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = PenguinDSSpacing.sm),
+            )
+            if (showReset) {
+                Text(
+                    text = stringResource(R.string.action_reset),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textDecoration = TextDecoration.Underline,
+                    modifier = Modifier
+                        .padding(start = PenguinDSSpacing.sm)
+                        .clickable(onClick = onResetValue),
+                )
+            }
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Slider(
                 value = value,
                 onValueChange = onValueChange,
-                onValueChangeFinished = { currentOnDraggingChanged(false) },
+                onValueChangeFinished = {
+                    hostView.parent?.requestDisallowInterceptTouchEvent(false)
+                    currentOnDraggingChanged(false)
+                },
                 valueRange = valueRange,
                 steps = 0,
                 enabled = draggingSlider == null || draggingSlider == sliderId,
@@ -1219,6 +1377,20 @@ private fun LayoutEditorSlider(
                     activeTrackColor = PenguinDSTheme.colors.accent,
                     inactiveTrackColor = MaterialTheme.colorScheme.outlineVariant,
                 ),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .graphicsLayer { alpha = if (draggingSlider == sliderId) 1f else idleAlpha }
+                    .drawBehind {
+                        if (draggingSlider == sliderId) {
+                            drawRoundRect(
+                                color = Color.White.copy(alpha = 0.7f),
+                                cornerRadius = CornerRadius(8.dp.toPx()),
+                                style = Stroke(width = 1.dp.toPx()),
+                            )
+                        }
+                    }
+                    .testTag("layout-editor-slider-$sliderId"),
                 thumb = {
                     Box(
                         Modifier
@@ -1227,13 +1399,27 @@ private fun LayoutEditorSlider(
                             .background(PenguinDSTheme.colors.accent),
                     )
                 },
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("layout-editor-slider-$sliderId"),
             )
             Text(
                 text = stringResource(R.string.layout_editor_size_percent, (value * 100).roundToInt()),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.width(56.dp),
+                style = MaterialTheme.typography.labelLarge.copy(
+                    shadow = if (draggingSlider == sliderId) {
+                        Shadow(
+                            color = Color.Black.copy(alpha = 0.8f),
+                            offset = Offset(0f, 1f),
+                            blurRadius = 4f,
+                        )
+                    } else {
+                        null
+                    },
+                ),
+                color = if (draggingSlider == sliderId) Color.White else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                textAlign = TextAlign.End,
+                modifier = Modifier
+                    .width(56.dp)
+                    .padding(start = PenguinDSSpacing.xs)
+                    .graphicsLayer { alpha = if (draggingSlider == sliderId) 1f else idleAlpha },
             )
         }
     }
@@ -1272,6 +1458,73 @@ private fun TouchLayoutProfile.withPlacement(
     } else {
         copy(portraitPlacements = placements, componentScalesPortrait = scales)
     }
+}
+
+private fun snapAxisOffset(
+    offset: Float,
+    start: Float,
+    center: Float,
+    end: Float,
+    targets: List<LayoutRect>,
+    horizontal: Boolean,
+    threshold: Float,
+): Float {
+    val sourcePoints = listOf(start + offset, center + offset, end + offset)
+    val nearest = targets.asSequence()
+        .flatMap { target ->
+            val targetPoints = if (horizontal) {
+                listOf(target.left, target.centerX, target.right)
+            } else {
+                listOf(target.top, target.centerY, target.bottom)
+            }
+            sourcePoints.asSequence().flatMap { source ->
+                targetPoints.asSequence().map { it - source }
+            }
+        }
+        .filter { kotlin.math.abs(it) <= threshold }
+        .minByOrNull { kotlin.math.abs(it) }
+    return nearest ?: 0f
+}
+
+private fun snapControlScale(
+    layout: ControlsLayoutOutput,
+    controlIds: Set<ControlId>,
+    currentScale: Float,
+    proposedScale: Float,
+    thresholdPx: Float,
+): Float {
+    if (currentScale <= 0f || controlIds.isEmpty()) return proposedScale
+
+    val movingControls = layout.controls.values.filter { it.id in controlIds }
+    val targets = listOf(layout.safeAreaDp.toPx(layout.density)) + layout.controls.values
+        .filterNot { it.id in controlIds }
+        .map { it.touchRectPx }
+    val candidates = buildList {
+        movingControls.forEach { control ->
+            val rect = control.touchRectPx
+            val horizontalTargets = targets.flatMap { listOf(it.left, it.centerX, it.right) }
+            val verticalTargets = targets.flatMap { listOf(it.top, it.centerY, it.bottom) }
+            listOf(rect.left to rect.centerX, rect.right to rect.centerX).forEach { (edge, center) ->
+                horizontalTargets.forEach { target ->
+                    val proposedEdge = center + (edge - center) * proposedScale / currentScale
+                    if (kotlin.math.abs(proposedEdge - target) <= thresholdPx) {
+                        val scale = currentScale * (target - center) / (edge - center)
+                        if (scale in 0.5f..2f) add(scale)
+                    }
+                }
+            }
+            listOf(rect.top to rect.centerY, rect.bottom to rect.centerY).forEach { (edge, center) ->
+                verticalTargets.forEach { target ->
+                    val proposedEdge = center + (edge - center) * proposedScale / currentScale
+                    if (kotlin.math.abs(proposedEdge - target) <= thresholdPx) {
+                        val scale = currentScale * (target - center) / (edge - center)
+                        if (scale in 0.5f..2f) add(scale)
+                    }
+                }
+            }
+        }
+    }
+    return candidates.minByOrNull { kotlin.math.abs(it - proposedScale) } ?: proposedScale
 }
 
 private fun componentSize(id: ControlId) = when (id) {

@@ -16,6 +16,8 @@ data class ParsedRomBanner(
     val subtitle: String,
     val gameCode: String,
     val iconBitmap: Bitmap?,
+    val developer: String = "",
+    val languages: List<String> = emptyList(),
 )
 
 /**
@@ -84,7 +86,7 @@ object NdsBannerParser {
                     }
 
                     val rawTitle = selectLocalizedTitle(banner)
-                    val (title, subtitle) = splitBannerTitle(
+                    val (title, subtitle, developer) = splitBannerTitle(
                         rawTitle = rawTitle,
                         fallback = headerTitle.ifBlank { fallbackTitle },
                     )
@@ -94,6 +96,8 @@ object NdsBannerParser {
                         subtitle = subtitle,
                         gameCode = gameCode,
                         iconBitmap = icon,
+                        developer = developer,
+                        languages = languagesForVersion(version),
                     )
                 }
             }
@@ -147,18 +151,25 @@ object NdsBannerParser {
         return String(bytes, offset, endByte - offset, StandardCharsets.UTF_16LE).trim()
     }
 
-    private fun splitBannerTitle(rawTitle: String, fallback: String): Pair<String, String> {
-        if (rawTitle.isBlank()) return fallback to ""
+    private fun splitBannerTitle(rawTitle: String, fallback: String): Triple<String, String, String> {
+        if (rawTitle.isBlank()) return Triple(fallback, "", "")
         val lines = rawTitle
             .replace("\r\n", "\n")
             .split('\n')
             .map { it.trim() }
             .filter { it.isNotEmpty() }
-        return when (lines.size) {
-            0 -> fallback to ""
-            1 -> lines[0] to ""
-            else -> lines[0] to lines.drop(1).joinToString(" · ")
-        }
+        return Triple(
+            first = lines.getOrNull(0) ?: fallback,
+            second = lines.getOrNull(1).orEmpty(),
+            third = lines.getOrNull(2).orEmpty(),
+        )
+    }
+
+    private fun languagesForVersion(version: Int): List<String> = when (version) {
+        1 -> listOf("JP", "EN", "FR", "DE", "IT", "ES")
+        2 -> listOf("JP", "EN", "FR", "DE", "IT", "ES", "ZH")
+        3 -> listOf("JP", "EN", "FR", "DE", "IT", "ES", "ZH", "KO")
+        else -> emptyList()
     }
 
     private fun decodeIconBitmap(banner: ByteArray): Bitmap? {

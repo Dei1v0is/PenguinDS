@@ -14,6 +14,8 @@
 
     You should have received a copy of the GNU General Public License along
     with melonDS. If not, see http://www.gnu.org/licenses/.
+
+    Modified by PenguinDS (2026-12-15): wire runtime edge-marking and main-screen presentation settings.
 */
 
 #include "NDS.h"
@@ -48,6 +50,7 @@ SoftRenderer::~SoftRenderer()
 
 void SoftRenderer::Reset()
 {
+    SkipFrame = false;
     const size_t len = 256 * 192 * sizeof(u32);
     memset(Framebuffer[0][0], 0, len);
     memset(Framebuffer[0][1], 0, len);
@@ -89,14 +92,51 @@ void SoftRenderer::SetRenderSettings(RendererSettings& settings)
 {
     auto rend3d = dynamic_cast<SoftRenderer3D*>(Rend3D.get());
     rend3d->SetThreaded(settings.Threaded);
+    rend3d->SetEdgeMarkingEnabled(!settings.DisableEdgeMarking);
+    KeepMainScreenTop = settings.KeepMainScreenTop;
+}
+
+void SoftRenderer::SetFrameSkipped(bool skipped)
+{
+    SkipFrame = skipped;
+}
+
+void SoftRenderer::Start3DRendering()
+{
+    if (!SkipFrame)
+        Rend3D->RenderFrame();
+}
+
+void SoftRenderer::Finish3DRendering()
+{
+    if (!SkipFrame)
+        Rend3D->FinishRendering();
+}
+
+void SoftRenderer::SwapBuffers()
+{
+    if (!SkipFrame)
+        Renderer::SwapBuffers();
 }
 
 
 void SoftRenderer::DrawScanline(u32 line)
 {
+    line = GPU.VCount;
+    if (SkipFrame)
+    {
+        // Keep 2D scanline state current, but do not compose an unpresented frame.
+        if (line < 192)
+        {
+            Rend2D_A->DrawScanline(line);
+            Rend2D_B->DrawScanline(line);
+        }
+        return;
+    }
+
     u32 *dstA, *dstB;
     u32 dstoffset = 256 * line;
-    if (GPU.ScreenSwap)
+    if (GPU.ScreenSwap || KeepMainScreenTop)
     {
         dstA = &Framebuffer[BackBuffer][0][dstoffset];
         dstB = &Framebuffer[BackBuffer][1][dstoffset];
@@ -107,8 +147,6 @@ void SoftRenderer::DrawScanline(u32 line)
         dstB = &Framebuffer[BackBuffer][0][dstoffset];
     }
 
-    // the position used for drawing operations is based on VCOUNT
-    line = GPU.VCount;
     if (line < 192)
     {
         // retrieve 3D output

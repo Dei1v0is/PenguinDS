@@ -8,7 +8,9 @@
     *;
 }
 
-# Render target looked up via JNI FindClass("com/penguinds/emu/GameLayout") & GetMethodID("requestRender", "()V")
+# Render target looked up by name from JNI; keep the callback names stable in release builds.
 -keep class com.penguinds.emu.GameLayout {
     public void requestRender();
+    public int[] captureScreenshotSync();
+    public void onScreenshotCaptured(int[]);
 }

@@ -14,6 +14,10 @@
 
     You should have received a copy of the GNU General Public License along
     with melonDS. If not, see http://www.gnu.org/licenses/.
+
+    Modified by PenguinDS (2026-12-15): added main-screen presentation setting.
+
+    Modified by PenguinDS (2026-12-15): added controlled frame skipping.
 */
 
 #ifndef GPU_SOFT_H
@@ -39,9 +43,13 @@ public:
     void PostSavestate() override;
 
     void SetRenderSettings(RendererSettings& settings) override;
+    void SetFrameSkipped(bool skipped) override;
 
     void DrawScanline(u32 line) override;
     void DrawSprites(u32 line) override;
+    void Start3DRendering() override;
+    void Finish3DRendering() override;
+    void SwapBuffers() override;
 
     void VBlank() override {};
     void VBlankEnd() override {};
@@ -57,6 +65,8 @@ private:
 
     u32* Framebuffer[2][2];
 
+    bool SkipFrame = false;
+    bool KeepMainScreenTop = false;
     u32* Output3D;
     alignas(8) u32 Output2D[2][256];
 
