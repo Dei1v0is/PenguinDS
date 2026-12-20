@@ -17,6 +17,7 @@
 
     Modified by PenguinDS (2026-12-14): exact reciprocal-based linear interpolation fast path.
     Modified by PenguinDS (2026-12-15): configurable software edge-marking pass.
+    Modified by PenguinDS (2026-12-17): decoded texture cache for the software rasterizer.
 */
 
 #pragma once
@@ -24,8 +25,14 @@
 #include "GPU.h"
 #include "GPU3D.h"
 #include "Platform.h"
-#include <thread>
+#include <array>
 #include <atomic>
+#include <list>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
+#include <vector>
 
 namespace melonDS
 {
@@ -41,8 +48,10 @@ public:
     void SetThreaded(bool threaded) noexcept;
     [[nodiscard]] bool IsThreaded() const noexcept { return Threaded; }
     void SetEdgeMarkingEnabled(bool enabled) noexcept;
+    void SetDepth16Bit(bool enabled) noexcept;
 
     void RenderFrame() override;
+    void SkipRenderFrame() override;
     void FinishRendering() override;
     void RestartFrame() override;
 
@@ -461,6 +470,28 @@ private:
 
     u32 AlphaBlend(u32 srccolor, u32 dstcolor, u32 alpha) const noexcept;
 
+    struct DecodedTexture
+    {
+        u32 Width = 0;
+        u32 Height = 0;
+        bool RepeatS = false;
+        bool FlipS = false;
+        bool RepeatT = false;
+        bool FlipT = false;
+
+        // RGB6 en bits 0-7/8-15/16-23, alpha (0-31) en bits 24-28.
+        std::vector<u32> Pixels;
+
+        // Bloques de 512 bytes de VRAMFlat_Texture/VRAMFlat_TexPal
+        // efectivamente leidos al decodificar esta textura.
+        u64 TexCoverage[512*1024/VRAMDirtyGranularity/64] {};
+        u64 PalCoverage[128*1024/VRAMDirtyGranularity/64] {};
+
+        u64 LastUse = 0;
+        u32 LastFrame = 0;
+        std::list<u64>::iterator LruIt {};
+    };
+
     struct RendererPolygon
     {
         Polygon* PolyData;
@@ -471,22 +502,35 @@ private:
         u32 CurVL, CurVR;
         u32 NextVL, NextVR;
 
+        std::shared_ptr<const DecodedTexture> DecodedTex;
+        bool TexResolved = false;
     };
 
     RendererPolygon PolygonList[2048];
+    int LastRendererPolygonCount = 0;
+
     void TextureLookup(u32 texparam, u32 texpal, s16 s, s16 t, u16* color, u8* alpha) const;
-    u32 RenderPixel(const Polygon* polygon, u8 vr, u8 vg, u8 vb, s16 s, s16 t) const;
-    void PlotTranslucentPixel(u32 pixeladdr, u32 color, u32 z, u32 polyattr, u32 shadow);
+    static u32 SampleDecodedTexture(const DecodedTexture& tex, s16 s, s16 t) noexcept;
+    std::shared_ptr<DecodedTexture> ResolveTexture(const Polygon* polygon);
+    void DecodeTexture(DecodedTexture& tex, u32 texparam, u32 texpal) const;
+    void InvalidateTextureCache(const NonStupidBitField<512*1024/VRAMDirtyGranularity>& textureDirty,
+                                const NonStupidBitField<128*1024/VRAMDirtyGranularity>& texPalDirty,
+                                bool textureChanged, bool texPalChanged);
+    void ClearTextureCache() noexcept;
+    u32 RenderPixel(const Polygon* polygon, const DecodedTexture* decoded, u8 vr, u8 vg, u8 vb, s16 s, s16 t) const;
+    template<bool D16> void PlotTranslucentPixel(u32 pixeladdr, u32 color, u32 z, u32 polyattr, u32 shadow);
     void SetupPolygonLeftEdge(RendererPolygon* rp, s32 y) const;
     void SetupPolygonRightEdge(RendererPolygon* rp, s32 y) const;
     void SetupPolygon(RendererPolygon* rp, Polygon* polygon) const;
-    void RenderShadowMaskScanline(RendererPolygon* rp, s32 y);
-    void RenderPolygonScanline(RendererPolygon* rp, s32 y);
+    template<int DT, bool D16> void RenderShadowMaskScanline(RendererPolygon* rp, s32 y);
+    template<int DT, bool D16> void RenderPolygonScanline(RendererPolygon* rp, s32 y);
     void RenderScanline(s32 y, int npolys);
     u32 CalculateFogDensity(u32 pixeladdr) const;
     void ScanlineFinalPass(s32 y);
     void ClearBuffers();
     void RenderPolygons(bool threaded, Polygon** polygons, int npolys);
+    void ApplyDepthMode();
+    void BuildScanlineBuckets(int npolys);
 
     void RenderThreadFunc();
 
@@ -502,8 +546,60 @@ private:
     static constexpr int FirstPixelOffset = ScanlineWidth + 1;
 
     u32 ColorBuffer[BufferSize * 2];
-    u32 DepthBuffer[BufferSize * 2];
+    std::unique_ptr<u32[]> DepthBuffer;
+    std::unique_ptr<u16[]> DepthBuffer16;
     u32 AttrBuffer[BufferSize * 2];
+
+    template<bool D16>
+    inline u32 ReadDepth(u32 addr) const noexcept
+    {
+        if constexpr (D16)
+            return static_cast<u32>(DepthBuffer16[addr]) << 8;
+        else
+            return DepthBuffer[addr];
+    }
+
+    template<bool D16>
+    inline u32 QuantizeDepth(u32 z) const noexcept
+    {
+        if constexpr (D16)
+            return z & 0xFFFFFF00u;
+        else
+            return z;
+    }
+
+    template<bool D16>
+    inline void WriteDepth(u32 addr, u32 z) noexcept
+    {
+        if constexpr (D16)
+            DepthBuffer16[addr] = static_cast<u16>(z >> 8);
+        else
+            DepthBuffer[addr] = z;
+    }
+
+    template<bool D16>
+    inline void CopyDepth(u32 dst, u32 src) noexcept
+    {
+        if constexpr (D16)
+            DepthBuffer16[dst] = DepthBuffer16[src];
+        else
+            DepthBuffer[dst] = DepthBuffer[src];
+    }
+
+    inline u32 ReadDepthRuntime(u32 addr) const noexcept
+    {
+        return Depth16Active
+            ? (static_cast<u32>(DepthBuffer16[addr]) << 8)
+            : DepthBuffer[addr];
+    }
+
+    inline void WriteDepthRuntime(u32 addr, u32 z) noexcept
+    {
+        if (Depth16Active)
+            DepthBuffer16[addr] = static_cast<u16>(z >> 8);
+        else
+            DepthBuffer[addr] = z;
+    }
 
     // attribute buffer:
     // bit0-3: edge flags (left/right/top/bottom)
@@ -519,13 +615,42 @@ private:
 
     bool Enabled;
 
-    bool FrameIdentical;
+    bool FrameIdentical = false;
+    // Indica si ColorBuffer contiene la ultima escena finalizada en VBlank. Si se
+    // omite el render de un frame, la optimizacion de frame identico no puede dar
+    // por valido el buffer viejo.
+    bool BufferValid = false;
 
     u32 ScrolledLine[256];
 
     // threading
 
     std::atomic_bool EdgeMarkingEnabled{true};
+    std::atomic_bool Depth16Bit{false};
+    bool Depth16Active = false;
+
+    // Cache de texturas decodificadas (estilo PPSSPP): acotado en memoria y
+    // protegido porque una invalidacion por cambio de VRAM puede coincidir con
+    // un frame que el hilo de render aun este terminando.
+    static constexpr u32 CacheMaxTexels = 512 * 512;
+    static constexpr size_t CacheBudgetBytes = 8 * 1024 * 1024;
+    static constexpr size_t CacheMaxEntries = 4096;
+    mutable std::mutex CacheMutex;
+    std::unordered_map<u64, std::shared_ptr<DecodedTexture>> TexCache;
+    std::list<u64> TexLru;
+    size_t TexCacheBytes = 0;
+    u32 CacheFrame = 0;
+    u64 CacheUseTick = 0;
+
+    // Listas compactas de poligonos activos por scanline (se reconstruyen una
+    // vez por frame para no recorrer todos los poligonos en cada linea).
+    static constexpr int BucketThreshold = 12;
+    std::array<u32, 192> ScanlineCounts {};
+    std::vector<u32> ScanlineOffsets;
+    std::vector<u16> ScanlineIndices;
+    std::vector<u32> ScanlineWritePos;
+    bool ScanlineBucketsActive = false;
+
     bool Threaded = false;
     Platform::Thread* RenderThread;
     std::atomic_bool RenderThreadRunning;

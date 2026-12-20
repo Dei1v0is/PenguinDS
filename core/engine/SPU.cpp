@@ -863,24 +863,29 @@ void SPU::Mix(u32 spucycles)
 
     if (Cnt & (1<<15))
     {
-        s32 ch0 = Channels[0].DoRun(spucycles);
-        s32 ch1 = Channels[1].DoRun(spucycles);
-        s32 ch2 = Channels[2].DoRun(spucycles);
-        s32 ch3 = Channels[3].DoRun(spucycles);
+        // Inactive channels (bit 31 clear) always return 0 and PanOutput(0) is a no-op,
+        // so skip their per-event processing entirely.
+        s32 ch0 = 0, ch1 = 0, ch2 = 0, ch3 = 0;
+
+        if (Channels[0].Cnt & (1<<31)) ch0 = Channels[0].DoRun(spucycles);
+        if (Channels[1].Cnt & (1<<31)) ch1 = Channels[1].DoRun(spucycles);
+        if (Channels[2].Cnt & (1<<31)) ch2 = Channels[2].DoRun(spucycles);
+        if (Channels[3].Cnt & (1<<31)) ch3 = Channels[3].DoRun(spucycles);
 
         // TODO: addition from capture registers
-        Channels[0].PanOutput(ch0, left, right);
-        Channels[2].PanOutput(ch2, left, right);
+        if (ch0) Channels[0].PanOutput(ch0, left, right);
+        if (ch2) Channels[2].PanOutput(ch2, left, right);
 
-        if (!(Cnt & (1<<12))) Channels[1].PanOutput(ch1, left, right);
-        if (!(Cnt & (1<<13))) Channels[3].PanOutput(ch3, left, right);
+        if (!(Cnt & (1<<12)) && ch1) Channels[1].PanOutput(ch1, left, right);
+        if (!(Cnt & (1<<13)) && ch3) Channels[3].PanOutput(ch3, left, right);
 
         for (int i = 4; i < 16; i++)
         {
             SPUChannel* chan = &Channels[i];
+            if (!(chan->Cnt & (1<<31))) continue;
 
             s32 channel = chan->DoRun(spucycles);
-            chan->PanOutput(channel, left, right);
+            if (channel) chan->PanOutput(channel, left, right);
         }
 
         // sound capture
@@ -1029,26 +1034,54 @@ void SPU::BufferAudio()
     BlipTimer = 0;
 
     int avail = blip_samples_avail(BlipLeft);
-    s16 temp[avail * 2];
-    blip_read_samples(BlipLeft, temp, avail, true);
-    blip_read_samples(BlipRight, temp + 1, avail, true);
+    if (avail <= 0)
+        return;
 
-    Platform::Mutex_Lock(AudioLock);
-    for (int i = 0; i < avail * 2; i += 2)
+    // Fixed-size scratch buffer instead of a VLA sized by the amount of samples
+    // generated since the previous call (avoids large stack usage on low-end devices).
+    constexpr int kChunkFrames = 512;
+    s16 temp[kChunkFrames * 2];
+
+    while (avail > 0)
     {
-        OutputBuffer[OutputBufferWritePos++] = temp[i];
-        OutputBuffer[OutputBufferWritePos++] = temp[i+1];
+        int chunk = (avail > kChunkFrames) ? kChunkFrames : avail;
+        blip_read_samples(BlipLeft, temp, chunk, true);
+        blip_read_samples(BlipRight, temp + 1, chunk, true);
+        avail -= chunk;
 
-        OutputBufferWritePos &= ((2*OutputBufferSize)-1);
+        Platform::Mutex_Lock(AudioLock);
 
-        if (OutputBufferWritePos == OutputBufferReadPos)
+        const u32 ringFrames = OutputBufferSize;
+        const u32 ringMask = ringFrames - 1; // also maximum usable occupancy (one frame reserved)
+        u32 writeFrame = OutputBufferWritePos >> 1;
+        u32 readFrame = OutputBufferReadPos >> 1;
+
+        // Copy the chunk of stereo frames, wrapping around the ring at most once.
+        u32 firstFrames = ringFrames - writeFrame;
+        if (firstFrames > (u32)chunk)
+            firstFrames = (u32)chunk;
+        memcpy(OutputBuffer + (writeFrame << 1), temp, firstFrames * 2 * sizeof(s16));
+        if ((u32)chunk > firstFrames)
         {
-            // advance the read position too, to avoid losing the entire FIFO
-            OutputBufferReadPos += 2;
-            OutputBufferReadPos &= ((2*OutputBufferSize)-1);
+            memcpy(OutputBuffer, temp + (firstFrames << 1),
+                   ((u32)chunk - firstFrames) * 2 * sizeof(s16));
         }
+
+        // Equivalent to the per-frame loop: when the write position catches up with
+        // the read position, the read position is advanced too so the FIFO never
+        // advertises itself as empty and keeps at most ringFrames-1 frames.
+        u32 occupancy = (writeFrame - readFrame) & ringMask;
+        occupancy += (u32)chunk;
+        writeFrame = (writeFrame + (u32)chunk) & ringMask;
+        if (occupancy > ringMask)
+            occupancy = ringMask;
+        readFrame = (writeFrame - occupancy) & ringMask;
+
+        OutputBufferWritePos = writeFrame << 1;
+        OutputBufferReadPos = readFrame << 1;
+
+        Platform::Mutex_Unlock(AudioLock);
     }
-    Platform::Mutex_Unlock(AudioLock);
 }
 
 void SPU::TrimOutput()
@@ -1146,28 +1179,35 @@ void SPU::Sync(bool wait)
 
 int SPU::ReadOutput(s16* data, int samples)
 {
-    Platform::Mutex_Lock(AudioLock);
-    if (OutputBufferReadPos == OutputBufferWritePos)
-    {
-        Platform::Mutex_Unlock(AudioLock);
+    if (samples <= 0)
         return 0;
-    }
 
-    for (int i = 0; i < samples; i++)
+    Platform::Mutex_Lock(AudioLock);
+
+    const int ringSamples = (int)(OutputBufferSize * 2);
+    const int mask = ringSamples - 1;
+    const int readPos = (int)OutputBufferReadPos;
+    const int writePos = (int)OutputBufferWritePos;
+    const int available = (writePos - readPos) & mask;
+
+    int count = samples * 2;
+    if (count > available)
+        count = available;
+
+    if (count > 0)
     {
-        *data++ = OutputBuffer[OutputBufferReadPos++];
-        *data++ = OutputBuffer[OutputBufferReadPos++];
-        OutputBufferReadPos &= ((2*OutputBufferSize)-1);
+        int first = ringSamples - readPos;
+        if (first > count)
+            first = count;
+        memcpy(data, OutputBuffer + readPos, first * sizeof(s16));
+        if (count > first)
+            memcpy(data + first, OutputBuffer, (count - first) * sizeof(s16));
 
-        if (OutputBufferWritePos == OutputBufferReadPos)
-        {
-            Platform::Mutex_Unlock(AudioLock);
-            return i+1;
-        }
+        OutputBufferReadPos = (readPos + count) & mask;
     }
 
     Platform::Mutex_Unlock(AudioLock);
-    return samples;
+    return count >> 1;
 }
 
 void SPU::SetOutputSampleRate(double rate)
@@ -1178,6 +1218,9 @@ void SPU::SetOutputSampleRate(double rate)
 
 void SPU::SetOutputSkew(double skew)
 {
+    if (fabs(skew - OutputSkew) < 1e-9)
+        return;
+
     blip_set_rates(BlipLeft, INTERNAL_SAMPLE_RATE * skew, OutputSampleRate);
     blip_set_rates(BlipRight, INTERNAL_SAMPLE_RATE * skew, OutputSampleRate);
     OutputSkew = skew;

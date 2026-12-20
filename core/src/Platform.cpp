@@ -1,11 +1,14 @@
 // Implementacion de melonDS::Platform para Android/Linux.
 // melonDS declara estas funciones en src/Platform.h y cada "frontend" debe implementarlas.
 // Modificado por PenguinDS (2026-12-12): prioridad y nombre de hilo en Android.
+// Modificado por PenguinDS (2026-12-17): semaforo atomico y afinidad de cluster rapido.
 // Aqui usamos solo C++ estandar + POSIX, asi el mismo archivo compila en PC y en Android.
 
 #include "Platform.h"
 #include "penguinds/Emulator.h"
+#include "FastCoreAffinity.h"
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdarg>
@@ -22,12 +25,96 @@
 #include <android/log.h>
 #include <cerrno>
 #include <pthread.h>
+#include <sched.h>
 #include <sys/resource.h>
 #endif
 
 namespace penguinds {
 static std::string g_dataDir = ".";
 void SetLocalDataDir(const std::string& dir) { g_dataDir = dir.empty() ? "." : dir; }
+
+#ifdef __ANDROID__
+FastCoreAffinityResult ApplyFastCoreAffinityToCurrentThread() {
+    FastCoreAffinityResult result;
+
+    long ncpus = ::sysconf(_SC_NPROCESSORS_CONF);
+    if (ncpus <= 0) ncpus = 8;
+    if (ncpus > CPU_SETSIZE) ncpus = CPU_SETSIZE;
+
+    auto readSysfsLL = [](int cpu, const char* leaf) -> long long {
+        char path[160];
+        std::snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/%s", cpu, leaf);
+        FILE* f = std::fopen(path, "r");
+        if (!f) return -1;
+        long long v = -1;
+        if (std::fscanf(f, "%lld", &v) != 1) v = -1;
+        std::fclose(f);
+        return v;
+    };
+
+    long long freqs[CPU_SETSIZE];
+    long long caps[CPU_SETSIZE];
+    bool online[CPU_SETSIZE]{};
+    bool allHaveCapacity = true;
+    int onlineCount = 0;
+
+    for (int cpu = 0; cpu < (int)ncpus; ++cpu) {
+        freqs[cpu] = -1;
+        caps[cpu] = -1;
+        const long long on = readSysfsLL(cpu, "online");
+        if (on == 0) continue;  // si no existe el archivo (cpu0), se asume en linea
+
+        freqs[cpu] = readSysfsLL(cpu, "cpufreq/cpuinfo_max_freq");
+        caps[cpu] = readSysfsLL(cpu, "cpu_capacity");
+        if (freqs[cpu] <= 0 && caps[cpu] <= 0) continue;
+
+        online[cpu] = true;
+        ++onlineCount;
+        if (caps[cpu] <= 0) allHaveCapacity = false;
+        char entry[48];
+        std::snprintf(entry, sizeof(entry), "cpu%d=%lld/%lld ", cpu, freqs[cpu], caps[cpu]);
+        result.cpuSummary += entry;
+    }
+
+    result.useCapacity = allHaveCapacity;
+    const long long* metric = allHaveCapacity ? caps : freqs;
+    long long minMetric = -1;
+    long long maxMetric = 0;
+    bool metricComplete = onlineCount > 0;
+    for (int cpu = 0; cpu < (int)ncpus; ++cpu) {
+        if (!online[cpu]) continue;
+        if (metric[cpu] <= 0) { metricComplete = false; break; }
+        if (metric[cpu] > maxMetric) maxMetric = metric[cpu];
+        if (minMetric < 0 || metric[cpu] < minMetric) minMetric = metric[cpu];
+    }
+
+    if (!metricComplete || maxMetric <= minMetric) {
+        return result;
+    }
+
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    // Excluye unicamente el cluster mas lento (conserva medios + prime en 1+3+4, etc.).
+    const long long threshold = minMetric + 1;
+    for (int cpu = 0; cpu < (int)ncpus; ++cpu) {
+        if (online[cpu] && metric[cpu] >= threshold) {
+            CPU_SET(cpu, &set);
+            char b[16];
+            std::snprintf(b, sizeof(b), "cpu%d ", cpu);
+            result.selectedSummary += b;
+            ++result.selectedCount;
+        }
+    }
+
+    if (result.selectedCount > 0) {
+        result.detected = true;
+        result.schedResult = ::sched_setaffinity(0, sizeof(set), &set);
+        result.schedErrno = result.schedResult == 0 ? 0 : errno;
+        result.applied = (result.schedResult == 0);
+    }
+    return result;
+}
+#endif
 }
 
 namespace melonDS::Platform {
@@ -160,9 +247,21 @@ Thread* Thread_Create(std::function<void()> func) {
     th->t = std::thread([fn = std::move(func)]() mutable {
 #ifdef __ANDROID__
         ::pthread_setname_np(::pthread_self(), "penguinds-3d");
-        if (::setpriority(PRIO_PROCESS, 0, -8) != 0) {
-            __android_log_print(ANDROID_LOG_WARN, "PenguinDS",
-                "3D render thread priority request (-8) failed: errno=%d", errno);
+        // En apps normales de Android setpriority con nice negativo siempre se deniega
+        // (sin CAP_SYS_NICE), asi que no lo intentamos aqui para no ensuciar el log.
+        const int actualNice = ::getpriority(PRIO_PROCESS, 0);
+        const penguinds::FastCoreAffinityResult affinity =
+            penguinds::ApplyFastCoreAffinityToCurrentThread();
+        if (affinity.detected) {
+            __android_log_print(ANDROID_LOG_INFO, "PenguinDS",
+                "3D render thread: nice=%d | metric=%s | fastCores=[%s] | sched_setaffinity=%s (errno=%d)",
+                actualNice, affinity.useCapacity ? "cpu_capacity" : "max_freq",
+                affinity.selectedSummary.c_str(),
+                affinity.applied ? "OK" : "FAILED", affinity.schedErrno);
+        } else {
+            __android_log_print(ANDROID_LOG_INFO, "PenguinDS",
+                "3D render thread: nice=%d | fast-core affinity not applied (homogeneous or unreadable)",
+                actualNice);
         }
 #endif
         fn();
@@ -177,38 +276,80 @@ void Thread_Wait(Thread* thread) {
     if (thread->t.joinable()) thread->t.join();
 }
 
+// Semaforo contador con ruta rapida atomica. El render 3D hilado hace ~192 post/wait
+// por frame (uno por scanline): el caso habitual (contador > 0) se resuelve con un CAS
+// sin tomar mutex ni despertar al futex. Solo se entra en mutex+CV cuando hay que dormir.
 struct Semaphore {
+    std::atomic<int> count{0};
+    std::atomic<int> waiters{0}; // hilos esperando en cv (bajo m, lectura atomica en Post)
     std::mutex m;
     std::condition_variable cv;
-    int count = 0;
 };
 
 Semaphore* Semaphore_Create() { return new Semaphore(); }
 void Semaphore_Free(Semaphore* s) { delete s; }
 void Semaphore_Reset(Semaphore* s) {
     std::lock_guard<std::mutex> lk(s->m);
-    s->count = 0;
+    s->count.store(0, std::memory_order_release);
+}
+static inline bool Semaphore_TryConsume(Semaphore* s) {
+    int c = s->count.load(std::memory_order_relaxed);
+    while (c > 0) {
+        if (s->count.compare_exchange_weak(c, c - 1,
+                std::memory_order_acquire, std::memory_order_relaxed)) {
+            return true;
+        }
+    }
+    return false;
 }
 void Semaphore_Wait(Semaphore* s) {
+    if (Semaphore_TryConsume(s)) return;
     std::unique_lock<std::mutex> lk(s->m);
-    s->cv.wait(lk, [s] { return s->count > 0; });
-    s->count--;
+    s->waiters.fetch_add(1, std::memory_order_seq_cst);
+    for (;;) {
+        int c = s->count.load(std::memory_order_seq_cst);
+        if (c > 0) {
+            if (s->count.compare_exchange_weak(c, c - 1,
+                    std::memory_order_acquire, std::memory_order_relaxed)) {
+                break;
+            }
+            continue;
+        }
+        s->cv.wait(lk);
+    }
+    s->waiters.fetch_sub(1, std::memory_order_relaxed);
 }
 bool Semaphore_TryWait(Semaphore* s, int timeout_ms) {
+    if (timeout_ms <= 0) return Semaphore_TryConsume(s);
     std::unique_lock<std::mutex> lk(s->m);
-    if (timeout_ms <= 0) {
-        if (s->count > 0) { s->count--; return true; }
-        return false;
+    s->waiters.fetch_add(1, std::memory_order_seq_cst);
+    const auto deadline = steady_clock::now() + milliseconds(timeout_ms);
+    bool ok = false;
+    for (;;) {
+        int c = s->count.load(std::memory_order_seq_cst);
+        if (c > 0) {
+            if (s->count.compare_exchange_weak(c, c - 1,
+                    std::memory_order_acquire, std::memory_order_relaxed)) {
+                ok = true;
+                break;
+            }
+            continue;
+        }
+        if (s->cv.wait_until(lk, deadline) == std::cv_status::timeout) {
+            ok = Semaphore_TryConsume(s);
+            break;
+        }
     }
-    if (!s->cv.wait_for(lk, milliseconds(timeout_ms), [s] { return s->count > 0; })) return false;
-    s->count--;
-    return true;
+    s->waiters.fetch_sub(1, std::memory_order_relaxed);
+    return ok;
 }
 void Semaphore_Post(Semaphore* s, int count) {
-    {
-        std::lock_guard<std::mutex> lk(s->m);
-        s->count += count;
-    }
+    if (count <= 0) return;
+    s->count.fetch_add(count, std::memory_order_seq_cst);
+    // Protocolo Dekker (seq_cst en ambos lados): si el hilo que espera incremento
+    // waiters antes de ver count==0, aqui lo vemos y notificamos; si no, el vera count>0.
+    if (s->waiters.load(std::memory_order_seq_cst) == 0) return;
+    std::lock_guard<std::mutex> lk(s->m);
     if (count > 1) s->cv.notify_all(); else s->cv.notify_one();
 }
 

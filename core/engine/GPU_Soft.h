@@ -44,6 +44,9 @@ public:
 
     void SetRenderSettings(RendererSettings& settings) override;
     void SetFrameSkipped(bool skipped) override;
+    void SetNextFrameSkipped(bool skipped) override;
+    [[nodiscard]] bool IsCurrentFrameSkipped() const { return SkipFrame; }
+    [[nodiscard]] bool IsNextFrameSkipped() const override { return SkipNextFrame; }
 
     void DrawScanline(u32 line) override;
     void DrawSprites(u32 line) override;
@@ -66,6 +69,7 @@ private:
     u32* Framebuffer[2][2];
 
     bool SkipFrame = false;
+    bool SkipNextFrame = false;
     bool KeepMainScreenTop = false;
     u32* Output3D;
     alignas(8) u32 Output2D[2][256];

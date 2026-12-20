@@ -42,6 +42,12 @@ struct VRAMTrackingSet
 
     const u32 VRAMBitsPerMapping = MappingGranularity / VRAMDirtyGranularity;
 
+    // Cache del ultimo DeriveState para saltar el recorrido completo de mapeos
+    // cuando no cambio ningun VRAMCNT ni hay bancos sucios implicados.
+    u16 MappedBanks = 0;
+    u32 LastMapGeneration = 0;
+    bool CacheValid = false;
+
     void Reset()
     {
         for (u32 i = 0; i < Size / MappingGranularity; i++)
@@ -50,6 +56,10 @@ struct VRAMTrackingSet
             // so it will always be a mismatch => the bank will be completely invalidated
             Mapping[i] = 0x8000;
         }
+
+        MappedBanks = 0;
+        LastMapGeneration = 0;
+        CacheValid = false;
     }
     NonStupidBitField<Size/VRAMDirtyGranularity> DeriveState(const u32* currentMappings, GPU& gpu);
 };
@@ -654,6 +664,9 @@ public:
     u32 const VRAMMask[9] = {0x1FFFF, 0x1FFFF, 0x1FFFF, 0x1FFFF, 0xFFFF, 0x3FFF, 0x3FFF, 0x7FFF, 0x3FFF};
 
     u32 VRAMMap_LCDC = 0;
+    // Se incrementa en cada cambio real de mapeo para invalidar las caches de
+    // VRAMTrackingSet sin recorrer los mapeos en cada scanline.
+    u32 VRAMMapGeneration = 0;
     u32 VRAMMap_ABG[0x20] {};
     u32 VRAMMap_AOBJ[0x10] {};
     u32 VRAMMap_BBG[0x8] {};
@@ -834,6 +847,9 @@ struct RendererSettings
     // Disable the software renderer's optional edge-marking pass.
     bool DisableEdgeMarking = false;
 
+    // Use a 16-bit depth buffer in the software renderer (low-end RAM/bandwidth saver).
+    bool Depth16Bit = false;
+
     // Keep the 3D-capable engine on the top display when games request a screen swap.
     bool KeepMainScreenTop = false;
 };
@@ -852,6 +868,10 @@ public:
 
     virtual void SetRenderSettings(RendererSettings& settings) = 0;
     virtual void SetFrameSkipped(bool skipped) {}
+    // Salto planificado para el siguiente frame visible: controla el render 3D que se lanza
+    // al final de este frame (VCount 215) para que 2D y 3D se salten juntos.
+    virtual void SetNextFrameSkipped(bool skipped) {}
+    [[nodiscard]] virtual bool IsNextFrameSkipped() const { return false; }
 
     virtual void DrawScanline(u32 line) = 0;
     virtual void DrawSprites(u32 line) = 0;

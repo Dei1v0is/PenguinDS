@@ -51,6 +51,7 @@ SoftRenderer::~SoftRenderer()
 void SoftRenderer::Reset()
 {
     SkipFrame = false;
+    SkipNextFrame = false;
     const size_t len = 256 * 192 * sizeof(u32);
     memset(Framebuffer[0][0], 0, len);
     memset(Framebuffer[0][1], 0, len);
@@ -93,6 +94,7 @@ void SoftRenderer::SetRenderSettings(RendererSettings& settings)
     auto rend3d = dynamic_cast<SoftRenderer3D*>(Rend3D.get());
     rend3d->SetThreaded(settings.Threaded);
     rend3d->SetEdgeMarkingEnabled(!settings.DisableEdgeMarking);
+    rend3d->SetDepth16Bit(settings.Depth16Bit);
     KeepMainScreenTop = settings.KeepMainScreenTop;
 }
 
@@ -101,14 +103,24 @@ void SoftRenderer::SetFrameSkipped(bool skipped)
     SkipFrame = skipped;
 }
 
+void SoftRenderer::SetNextFrameSkipped(bool skipped)
+{
+    SkipNextFrame = skipped;
+}
+
 void SoftRenderer::Start3DRendering()
 {
-    if (!SkipFrame)
+    // Este render se consume en el siguiente frame visible: solo se omite si el
+    // siguiente frame tambien se va a saltar.
+    if (!SkipNextFrame)
         Rend3D->RenderFrame();
+    else
+        Rend3D->SkipRenderFrame();
 }
 
 void SoftRenderer::Finish3DRendering()
 {
+    // Cierra el render 3D lanzado al final del frame anterior para este frame.
     if (!SkipFrame)
         Rend3D->FinishRendering();
 }
@@ -170,8 +182,8 @@ void SoftRenderer::DrawScanline(u32 line)
 
         for (int i = 0; i < 256; i++)
         {
-            dstA[i] = 0x3F3F3F;
-            dstB[i] = 0x3F3F3F;
+            dstA[i] = 0xFF3F3F3F;
+            dstB[i] = 0xFF3F3F3F;
         }
     }
 
@@ -194,6 +206,13 @@ void SoftRenderer::DrawScanline(u32 line)
 
 void SoftRenderer::DrawSprites(u32 line)
 {
+    // En un frame saltado no se dibuja ninguna linea 1..191. La linea 0 se
+    // prerenderiza en VCount 262 para el frame siguiente, asi que solo se omite si
+    // ese frame siguiente tambien se va a saltar.
+    if (SkipFrame && line != 0)
+        return;
+    if (line == 0 && SkipNextFrame)
+        return;
     Rend2D_A->DrawSprites(line);
     Rend2D_B->DrawSprites(line);
 }
@@ -206,7 +225,7 @@ void SoftRenderer::DrawScanlineA(u32 line, u32* dst)
     case 0: // screen off
         {
             for (int i = 0; i < 256; i++)
-                dst[i] = 0x3F3F3F;
+                dst[i] = 0xFF3F3F3F;
         }
         return;
 

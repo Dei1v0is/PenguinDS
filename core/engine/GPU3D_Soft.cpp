@@ -18,7 +18,7 @@
     Modified by PenguinDS (2026-12-15): added a runtime switch for edge marking.
 */
 
-#include "GPU3D_Soft.h"
+#include "GPU_Soft.h"
 
 #include <algorithm>
 #include <stdio.h>
@@ -100,6 +100,7 @@ void SoftRenderer3D::EnableRenderThread()
 SoftRenderer3D::SoftRenderer3D(melonDS::GPU3D& gpu3D, SoftRenderer& parent) noexcept
     : Renderer3D(gpu3D), Parent(parent)
 {
+    DepthBuffer = std::make_unique<u32[]>(BufferSize * 2);
     Sema_RenderStart = Platform::Semaphore_Create();
     Sema_RenderDone = Platform::Semaphore_Create();
     Sema_ScanlineCount = Platform::Semaphore_Create();
@@ -120,13 +121,30 @@ SoftRenderer3D::~SoftRenderer3D()
 
 void SoftRenderer3D::Reset()
 {
+    // Detener/esperar al hilo de render antes de liberar texturas decodificadas
+    // o limpiar buffers: un frame lanzado en el VBlank anterior puede seguir en curso.
+    SetupRenderThread();
+
     memset(ColorBuffer, 0, BufferSize * 2 * 4);
-    memset(DepthBuffer, 0, BufferSize * 2 * 4);
+    ApplyDepthMode();
+    if (Depth16Active)
+        memset(DepthBuffer16.get(), 0, BufferSize * 2 * sizeof(u16));
+    else if (DepthBuffer)
+        memset(DepthBuffer.get(), 0, BufferSize * 2 * sizeof(u32));
     memset(AttrBuffer, 0, BufferSize * 2 * 4);
 
     PrevIsShadowMask = false;
+    FrameIdentical = false;
+    BufferValid = false;
 
-    SetupRenderThread();
+    for (int i = 0; i < 2048; i++)
+    {
+        PolygonList[i].DecodedTex.reset();
+        PolygonList[i].TexResolved = false;
+    }
+    LastRendererPolygonCount = 0;
+    ClearTextureCache();
+
     EnableRenderThread();
 }
 
@@ -136,13 +154,567 @@ void SoftRenderer3D::SetThreaded(bool threaded) noexcept
     {
         Threaded = threaded;
         SetupRenderThread();
-        EnableRenderThread();
+        // En un frame saltado no habra GetLine/FinishRendering que consuman este
+        // render: lanzarlo dejaria tokens de semaforo descompensados.
+        if (!Parent.IsCurrentFrameSkipped())
+            EnableRenderThread();
     }
 }
 
 void SoftRenderer3D::SetEdgeMarkingEnabled(bool enabled) noexcept
 {
     EdgeMarkingEnabled.store(enabled, std::memory_order_relaxed);
+}
+
+void SoftRenderer3D::SetDepth16Bit(bool enabled) noexcept
+{
+    Depth16Bit.store(enabled, std::memory_order_relaxed);
+}
+
+void SoftRenderer3D::ApplyDepthMode()
+{
+    const bool want16 = Depth16Bit.load(std::memory_order_relaxed);
+    if (want16 == Depth16Active && (want16 ? DepthBuffer16 != nullptr : DepthBuffer != nullptr))
+        return;
+
+    // Cambiar el buffer de profundidad mientras el hilo de render usa el anterior
+    // seria un use-after-free. SetupRenderThread espera a que termine (o descarta
+    // un render pendiente) y deja los semaforos listos para el siguiente frame.
+    if (RenderThreadRunning.load(std::memory_order_relaxed))
+        SetupRenderThread();
+
+    // Llamado en Reset o al iniciar RenderFrame (el render anterior ya termino):
+    // solo se conserva el buffer activo para ahorrar ~200 KB en gama baja.
+    if (want16)
+    {
+        if (!DepthBuffer16)
+            DepthBuffer16 = std::make_unique<u16[]>(BufferSize * 2);
+        DepthBuffer.reset();
+    }
+    else
+    {
+        if (!DepthBuffer)
+            DepthBuffer = std::make_unique<u32[]>(BufferSize * 2);
+        DepthBuffer16.reset();
+    }
+    Depth16Active = want16;
+    BufferValid = false;
+}
+
+namespace
+{
+
+inline u32 RGB5ToRGB6A5(u16 color, u8 alpha) noexcept
+{
+    // Debe coincidir exactamente con la conversion que hacia RenderPixel
+    // sobre el color de 15 bits devuelto por TextureLookup.
+    u32 r = (color & 0x1F) << 1;
+    if (r) r++;
+    u32 g = (color & 0x3E0) >> 4;
+    if (g) g++;
+    u32 b = (color & 0x7C00) >> 9;
+    if (b) b++;
+    return r | (g << 8) | (b << 16) | ((u32)alpha << 24);
+}
+
+inline u16 AverageColor(u16 color0, u16 color1) noexcept
+{
+    u32 r0 = color0 & 0x001F;
+    u32 g0 = color0 & 0x03E0;
+    u32 b0 = color0 & 0x7C00;
+    u32 r1 = color1 & 0x001F;
+    u32 g1 = color1 & 0x03E0;
+    u32 b1 = color1 & 0x7C00;
+
+    u32 r = (r0 + r1) >> 1;
+    u32 g = ((g0 + g1) >> 1) & 0x03E0;
+    u32 b = ((b0 + b1) >> 1) & 0x7C00;
+    return (u16)(r | g | b);
+}
+
+inline u16 Color5of3(u16 color0, u16 color1) noexcept
+{
+    u32 r0 = color0 & 0x001F;
+    u32 g0 = color0 & 0x03E0;
+    u32 b0 = color0 & 0x7C00;
+    u32 r1 = color1 & 0x001F;
+    u32 g1 = color1 & 0x03E0;
+    u32 b1 = color1 & 0x7C00;
+
+    u32 r = (r0*5 + r1*3) >> 3;
+    u32 g = ((g0*5 + g1*3) >> 3) & 0x03E0;
+    u32 b = ((b0*5 + b1*3) >> 3) & 0x7C00;
+    return (u16)(r | g | b);
+}
+
+inline u16 Color3of5(u16 color0, u16 color1) noexcept
+{
+    u32 r0 = color0 & 0x001F;
+    u32 g0 = color0 & 0x03E0;
+    u32 b0 = color0 & 0x7C00;
+    u32 r1 = color1 & 0x001F;
+    u32 g1 = color1 & 0x03E0;
+    u32 b1 = color1 & 0x7C00;
+
+    u32 r = (r0*3 + r1*5) >> 3;
+    u32 g = ((g0*3 + g1*5) >> 3) & 0x03E0;
+    u32 b = ((b0*3 + b1*5) >> 3) & 0x7C00;
+    return (u16)(r | g | b);
+}
+
+// Marca los bloques sucios de 512 bytes que intersectan [addr, addr+size)
+// con aritmetica modular sobre vramSize.
+inline void MarkByteRange(u64* coverage, u32 addr, u32 size, u32 vramSize) noexcept
+{
+    if (!size) return;
+
+    addr &= (vramSize - 1);
+    while (size)
+    {
+        u32 chunk = size;
+        u32 avail = vramSize - addr;
+        if (chunk > avail) chunk = avail;
+
+        u32 firstBlock = addr / VRAMDirtyGranularity;
+        u32 lastBlock = (addr + chunk - 1) / VRAMDirtyGranularity;
+        for (u32 block = firstBlock; block <= lastBlock; block++)
+            coverage[block >> 6] |= (1ull << (block & 63));
+
+        size -= chunk;
+        addr = 0;
+    }
+}
+
+} // namespace
+
+void SoftRenderer3D::ClearTextureCache() noexcept
+{
+    std::lock_guard<std::mutex> lock(CacheMutex);
+    TexCache.clear();
+    TexLru.clear();
+    TexCacheBytes = 0;
+    CacheFrame = 0;
+    CacheUseTick = 0;
+}
+
+void SoftRenderer3D::InvalidateTextureCache(
+    const NonStupidBitField<512*1024/VRAMDirtyGranularity>& textureDirty,
+    const NonStupidBitField<128*1024/VRAMDirtyGranularity>& texPalDirty,
+    bool textureChanged, bool texPalChanged)
+{
+    std::lock_guard<std::mutex> lock(CacheMutex);
+
+    CacheFrame++;
+
+    if (TexCache.empty() || (!textureChanged && !texPalChanged))
+        return;
+
+    for (auto it = TexCache.begin(); it != TexCache.end();)
+    {
+        const DecodedTexture& tex = *it->second;
+        bool invalid = false;
+
+        if (textureChanged)
+        {
+            for (u32 i = 0; i < (512*1024/VRAMDirtyGranularity)/64; i++)
+            {
+                if (tex.TexCoverage[i] & textureDirty.Data[i])
+                {
+                    invalid = true;
+                    break;
+                }
+            }
+        }
+
+        if (!invalid && texPalChanged)
+        {
+            for (u32 i = 0; i < (128*1024/VRAMDirtyGranularity)/64; i++)
+            {
+                if (tex.PalCoverage[i] & texPalDirty.Data[i])
+                {
+                    invalid = true;
+                    break;
+                }
+            }
+        }
+
+        if (invalid)
+        {
+            TexCacheBytes -= sizeof(DecodedTexture) + tex.Pixels.size() * sizeof(u32);
+            TexLru.erase(tex.LruIt);
+            it = TexCache.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
+}
+
+u32 SoftRenderer3D::SampleDecodedTexture(const DecodedTexture& tex, s16 s, s16 t) noexcept
+{
+    int ss = s >> 4;
+    int tt = t >> 4;
+    const int width = (int)tex.Width;
+    const int height = (int)tex.Height;
+    const int widthMask = width - 1;
+    const int heightMask = height - 1;
+
+    if (tex.RepeatS)
+    {
+        if (tex.FlipS)
+        {
+            if (ss & width) ss = widthMask - (ss & widthMask);
+            else            ss = ss & widthMask;
+        }
+        else
+        {
+            ss &= widthMask;
+        }
+    }
+    else
+    {
+        if (ss < 0) ss = 0;
+        else if (ss >= width) ss = widthMask;
+    }
+
+    if (tex.RepeatT)
+    {
+        if (tex.FlipT)
+        {
+            if (tt & height) tt = heightMask - (tt & heightMask);
+            else             tt = tt & heightMask;
+        }
+        else
+        {
+            tt &= heightMask;
+        }
+    }
+    else
+    {
+        if (tt < 0) tt = 0;
+        else if (tt >= height) tt = heightMask;
+    }
+
+    return tex.Pixels[(u32)tt * tex.Width + (u32)ss];
+}
+
+void SoftRenderer3D::DecodeTexture(DecodedTexture& tex, u32 texparam, u32 texpal) const
+{
+    const u32 fmt = (texparam >> 26) & 0x7;
+    const u32 width = 8u << ((texparam >> 20) & 0x7);
+    const u32 height = 8u << ((texparam >> 23) & 0x7);
+    const u32 texelCount = width * height;
+    const u32 base = (texparam & 0xFFFF) << 3;
+
+    tex.Width = width;
+    tex.Height = height;
+    tex.RepeatS = (texparam & (1u << 16)) != 0;
+    tex.FlipS = (texparam & (1u << 18)) != 0;
+    tex.RepeatT = (texparam & (1u << 17)) != 0;
+    tex.FlipT = (texparam & (1u << 19)) != 0;
+    tex.Pixels.resize(texelCount);
+    memset(tex.TexCoverage, 0, sizeof(tex.TexCoverage));
+    memset(tex.PalCoverage, 0, sizeof(tex.PalCoverage));
+
+    u32* out = tex.Pixels.data();
+    const u32 alpha0 = (texparam & (1u << 29)) ? 0u : 31u;
+
+    switch (fmt)
+    {
+    case 1: // A3I5
+        {
+            const u32 palBase = texpal << 4;
+            MarkByteRange(tex.TexCoverage, base, texelCount, 512*1024);
+            MarkByteRange(tex.PalCoverage, palBase, 32*2, 128*1024);
+
+            for (u32 y = 0; y < height; y++)
+            {
+                u32 row = y * width;
+                u32 addr = base + row;
+                for (u32 x = 0; x < width; x++)
+                {
+                    u8 pixel = GPU.ReadVRAMFlat_Texture<u8>(addr + x);
+                    u16 color = GPU.ReadVRAMFlat_TexPal<u16>(palBase + ((pixel & 0x1F) << 1));
+                    u8 alpha = ((pixel >> 3) & 0x1C) + (pixel >> 6);
+                    out[row + x] = RGB5ToRGB6A5(color, alpha);
+                }
+            }
+        }
+        break;
+
+    case 2: // 4-color
+        {
+            const u32 palBase = texpal << 3;
+            const u32 rowBytes = width >> 2;
+            MarkByteRange(tex.TexCoverage, base, texelCount >> 2, 512*1024);
+            MarkByteRange(tex.PalCoverage, palBase, 4*2, 128*1024);
+
+            for (u32 y = 0; y < height; y++)
+            {
+                u32 row = y * width;
+                u32 addr = base + y * rowBytes;
+                for (u32 xb = 0; xb < rowBytes; xb++)
+                {
+                    u8 pixel = GPU.ReadVRAMFlat_Texture<u8>(addr + xb);
+                    u32* dst = out + row + (xb << 2);
+                    for (u32 k = 0; k < 4; k++)
+                    {
+                        u32 idx = (pixel >> (k << 1)) & 0x3;
+                        u16 color = GPU.ReadVRAMFlat_TexPal<u16>(palBase + (idx << 1));
+                        u8 alpha = (idx == 0) ? (u8)alpha0 : (u8)31;
+                        dst[k] = RGB5ToRGB6A5(color, alpha);
+                    }
+                }
+            }
+        }
+        break;
+
+    case 3: // 16-color
+        {
+            const u32 palBase = texpal << 4;
+            const u32 rowBytes = width >> 1;
+            MarkByteRange(tex.TexCoverage, base, texelCount >> 1, 512*1024);
+            MarkByteRange(tex.PalCoverage, palBase, 16*2, 128*1024);
+
+            for (u32 y = 0; y < height; y++)
+            {
+                u32 row = y * width;
+                u32 addr = base + y * rowBytes;
+                for (u32 xb = 0; xb < rowBytes; xb++)
+                {
+                    u8 pixel = GPU.ReadVRAMFlat_Texture<u8>(addr + xb);
+                    u32 idx0 = pixel & 0xF;
+                    u32 idx1 = (pixel >> 4) & 0xF;
+                    u16 color0 = GPU.ReadVRAMFlat_TexPal<u16>(palBase + (idx0 << 1));
+                    u16 color1 = GPU.ReadVRAMFlat_TexPal<u16>(palBase + (idx1 << 1));
+                    u32* dst = out + row + (xb << 1);
+                    dst[0] = RGB5ToRGB6A5(color0, (idx0 == 0) ? (u8)alpha0 : (u8)31);
+                    dst[1] = RGB5ToRGB6A5(color1, (idx1 == 0) ? (u8)alpha0 : (u8)31);
+                }
+            }
+        }
+        break;
+
+    case 4: // 256-color
+        {
+            const u32 palBase = texpal << 4;
+            MarkByteRange(tex.TexCoverage, base, texelCount, 512*1024);
+            MarkByteRange(tex.PalCoverage, palBase, 256*2, 128*1024);
+
+            for (u32 y = 0; y < height; y++)
+            {
+                u32 row = y * width;
+                for (u32 x = 0; x < width; x++)
+                {
+                    u32 idx = row + x;
+                    u8 pixel = GPU.ReadVRAMFlat_Texture<u8>(base + idx);
+                    u16 color = GPU.ReadVRAMFlat_TexPal<u16>(palBase + (pixel << 1));
+                    u8 alpha = (pixel == 0) ? (u8)alpha0 : (u8)31;
+                    out[idx] = RGB5ToRGB6A5(color, alpha);
+                }
+            }
+        }
+        break;
+
+    case 5: // comprimido (bloques 4x4, 2bpp, texeles en slot0/2/3 y paleta auxiliar en slot1)
+        {
+            const u32 palBase = texpal << 4;
+
+            for (u32 by = 0; by < height; by += 4)
+            {
+                for (u32 bx = 0; bx < width; bx += 4)
+                {
+                    u32 addr = (base + by * (width >> 2) + bx) & 0x7FFFF;
+                    const bool inSlot1 = (addr >= 0x20000 && addr < 0x40000);
+
+                    u32 slot1addr = 0x20000 + ((addr & 0x1FFFC) >> 1);
+                    if (addr >= 0x40000)
+                        slot1addr += 0x10000;
+
+                    u16 palinfo = GPU.ReadVRAMFlat_Texture<u16>(slot1addr);
+                    u32 paloffset = (palinfo & 0x3FFF) << 2;
+
+                    if (!inSlot1)
+                        MarkByteRange(tex.TexCoverage, addr, 4, 512*1024);
+                    MarkByteRange(tex.TexCoverage, slot1addr, 2, 512*1024);
+                    u32 palStart = (palBase + paloffset) & 0x1FFFF;
+                    MarkByteRange(tex.PalCoverage, palStart, 8, 128*1024);
+
+                    u16 color0 = GPU.ReadVRAMFlat_TexPal<u16>(palBase + paloffset);
+                    u16 color1 = GPU.ReadVRAMFlat_TexPal<u16>(palBase + paloffset + 2);
+
+                    u32 colors[4];
+                    colors[0] = RGB5ToRGB6A5(color0, 31);
+                    colors[1] = RGB5ToRGB6A5(color1, 31);
+
+                    u32 mode = palinfo >> 14;
+                    if (mode == 1)
+                    {
+                        colors[2] = RGB5ToRGB6A5(AverageColor(color0, color1), 31);
+                        colors[3] = 0;
+                    }
+                    else if (mode == 3)
+                    {
+                        colors[2] = RGB5ToRGB6A5(Color5of3(color0, color1), 31);
+                        colors[3] = RGB5ToRGB6A5(Color3of5(color0, color1), 31);
+                    }
+                    else if (mode == 2)
+                    {
+                        u16 color2 = GPU.ReadVRAMFlat_TexPal<u16>(palBase + paloffset + 4);
+                        u16 color3 = GPU.ReadVRAMFlat_TexPal<u16>(palBase + paloffset + 6);
+                        colors[2] = RGB5ToRGB6A5(color2, 31);
+                        colors[3] = RGB5ToRGB6A5(color3, 31);
+                    }
+                    else
+                    {
+                        u16 color2 = GPU.ReadVRAMFlat_TexPal<u16>(palBase + paloffset + 4);
+                        colors[2] = RGB5ToRGB6A5(color2, 31);
+                        colors[3] = 0;
+                    }
+
+                    for (u32 j = 0; j < 4; j++)
+                    {
+                        u8 val = 0;
+                        if (!inSlot1)
+                            val = GPU.ReadVRAMFlat_Texture<u8>(addr + j);
+
+                        u32* dst = out + (by + j) * width + bx;
+                        dst[0] = colors[val & 0x3];
+                        dst[1] = colors[(val >> 2) & 0x3];
+                        dst[2] = colors[(val >> 4) & 0x3];
+                        dst[3] = colors[(val >> 6) & 0x3];
+                    }
+                }
+            }
+        }
+        break;
+
+    case 6: // A5I3
+        {
+            const u32 palBase = texpal << 4;
+            MarkByteRange(tex.TexCoverage, base, texelCount, 512*1024);
+            MarkByteRange(tex.PalCoverage, palBase, 8*2, 128*1024);
+
+            for (u32 y = 0; y < height; y++)
+            {
+                u32 row = y * width;
+                for (u32 x = 0; x < width; x++)
+                {
+                    u32 idx = row + x;
+                    u8 pixel = GPU.ReadVRAMFlat_Texture<u8>(base + idx);
+                    u16 color = GPU.ReadVRAMFlat_TexPal<u16>(palBase + ((pixel & 0x7) << 1));
+                    u8 alpha = pixel >> 3;
+                    out[idx] = RGB5ToRGB6A5(color, alpha);
+                }
+            }
+        }
+        break;
+
+    case 7: // color directo
+        {
+            MarkByteRange(tex.TexCoverage, base, texelCount * 2, 512*1024);
+
+            for (u32 idx = 0; idx < texelCount; idx++)
+            {
+                u16 color = GPU.ReadVRAMFlat_Texture<u16>(base + (idx << 1));
+                u8 alpha = (color & 0x8000) ? (u8)31 : (u8)0;
+                out[idx] = RGB5ToRGB6A5(color, alpha);
+            }
+        }
+        break;
+
+    default:
+        break;
+    }
+}
+
+std::shared_ptr<SoftRenderer3D::DecodedTexture> SoftRenderer3D::ResolveTexture(const Polygon* polygon)
+{
+    const u32 texparam = polygon->TexParam;
+    const u32 fmt = (texparam >> 26) & 0x7;
+
+    if (!(GPU3D.RenderDispCnt & (1u << 0)) || fmt == 0)
+        return nullptr;
+
+    const u32 width = 8u << ((texparam >> 20) & 0x7);
+    const u32 height = 8u << ((texparam >> 23) & 0x7);
+    if ((u64)width * height > CacheMaxTexels)
+        return nullptr;
+
+    // El registro TexPalette solo usa los 13 bits bajos (el resto se enmascara
+    // al leer la paleta); normalizarlo evita claves duplicadas tras un savestate.
+    const u32 texpal = polygon->TexPalette & 0x1FFFu;
+    u32 normalized = texparam & 0x3FFFFFFFu;
+    if (fmt != 2 && fmt != 3 && fmt != 4)
+        normalized &= ~(1u << 29);
+
+    u64 key = normalized;
+    if (fmt != 7)
+        key |= (u64)texpal << 32;
+
+    const size_t entryCost = sizeof(DecodedTexture) + (size_t)width * height * sizeof(u32);
+    if (entryCost > CacheBudgetBytes)
+        return nullptr;
+
+    {
+        std::lock_guard<std::mutex> lock(CacheMutex);
+        auto it = TexCache.find(key);
+        if (it != TexCache.end())
+        {
+            it->second->LastFrame = CacheFrame;
+            it->second->LastUse = ++CacheUseTick;
+            TexLru.splice(TexLru.end(), TexLru, it->second->LruIt);
+            return it->second;
+        }
+    }
+
+    // Decodificar fuera del mutex: la decodificacion solo escribe en la entrada
+    // nueva y no bloquea invalidaciones ni otros accesos al cache.
+    auto entry = std::make_shared<DecodedTexture>();
+    DecodeTexture(*entry, texparam, texpal);
+
+    std::lock_guard<std::mutex> lock(CacheMutex);
+    auto existing = TexCache.find(key);
+    if (existing != TexCache.end())
+    {
+        existing->second->LastFrame = CacheFrame;
+        existing->second->LastUse = ++CacheUseTick;
+        TexLru.splice(TexLru.end(), TexLru, existing->second->LruIt);
+        return existing->second;
+    }
+
+    // Presupuesto acotado para dispositivos de gama baja. Solo se expulsan
+    // entradas de frames anteriores; si el conjunto de texturas del frame
+    // actual ya llena el presupuesto se usa el camino exacto sin cachear.
+    // Las entradas usadas en el frame actual se mueven al final de TexLru, asi
+    // que la primera entrada es siempre la mas antigua y la expulsion es O(1).
+    while (TexCacheBytes + entryCost > CacheBudgetBytes || TexCache.size() >= CacheMaxEntries)
+    {
+        if (TexLru.empty())
+            return nullptr;
+        auto lit = TexLru.begin();
+        auto vit = TexCache.find(*lit);
+        if (vit == TexCache.end())
+        {
+            TexLru.pop_front();
+            continue;
+        }
+        if (vit->second->LastFrame == CacheFrame)
+            return nullptr; // todas las entradas restantes son del frame actual
+        TexCacheBytes -= sizeof(DecodedTexture) + vit->second->Pixels.size() * sizeof(u32);
+        TexCache.erase(vit);
+        TexLru.pop_front();
+    }
+
+    entry->LastFrame = CacheFrame;
+    entry->LastUse = ++CacheUseTick;
+    TexCacheBytes += entryCost;
+    TexLru.push_back(key);
+    entry->LruIt = std::prev(TexLru.end());
+    TexCache.emplace(key, entry);
+
+    return entry;
 }
 
 void SoftRenderer3D::TextureLookup(u32 texparam, u32 texpal, s16 s, s16 t, u16* color, u8* alpha) const
@@ -431,6 +1003,26 @@ bool DepthTest_LessThan_FrontFacing(s32 dstz, s32 z, u32 dstattr)
     return false;
 }
 
+// Select the depth test mode once per polygon/scanline and specialize the rasterizer
+// on it, so the per-pixel depth test is inlined instead of going through a function pointer.
+inline int GetDepthTestMode(const Polygon* polygon)
+{
+    if (polygon->Attr & (1<<14))
+        return polygon->WBuffer ? 1 : 0;
+    if (polygon->FacingView)
+        return 3;
+    return 2;
+}
+
+template<int DT>
+static inline bool DepthTest_ByMode(s32 dstz, s32 z, u32 dstattr)
+{
+    if constexpr (DT == 0) return DepthTest_Equal_Z(dstz, z, dstattr);
+    else if constexpr (DT == 1) return DepthTest_Equal_W(dstz, z, dstattr);
+    else if constexpr (DT == 2) return DepthTest_LessThan(dstz, z, dstattr);
+    else return DepthTest_LessThan_FrontFacing(dstz, z, dstattr);
+}
+
 u32 SoftRenderer3D::AlphaBlend(u32 srccolor, u32 dstcolor, u32 alpha) const noexcept
 {
     u32 dstalpha = dstcolor >> 24;
@@ -461,7 +1053,7 @@ u32 SoftRenderer3D::AlphaBlend(u32 srccolor, u32 dstcolor, u32 alpha) const noex
     return srcR | (srcG << 8) | (srcB << 16) | (dstalpha << 24);
 }
 
-u32 SoftRenderer3D::RenderPixel(const Polygon* polygon, u8 vr, u8 vg, u8 vb, s16 s, s16 t) const
+u32 SoftRenderer3D::RenderPixel(const Polygon* polygon, const DecodedTexture* decoded, u8 vr, u8 vg, u8 vb, s16 s, s16 t) const
 {
     u8 r, g, b, a;
 
@@ -495,14 +1087,24 @@ u32 SoftRenderer3D::RenderPixel(const Polygon* polygon, u8 vr, u8 vg, u8 vb, s16
 
     if ((GPU3D.RenderDispCnt & (1<<0)) && (((polygon->TexParam >> 26) & 0x7) != 0))
     {
-        u8 tr, tg, tb;
+        u8 tr, tg, tb, talpha;
+        if (decoded)
+        {
+            u32 tcolor = SampleDecodedTexture(*decoded, s, t);
+            tr = tcolor & 0xFF;
+            tg = (tcolor >> 8) & 0xFF;
+            tb = (tcolor >> 16) & 0xFF;
+            talpha = (tcolor >> 24) & 0xFF;
+        }
+        else
+        {
+            u16 tcolor;
+            TextureLookup(polygon->TexParam, polygon->TexPalette, s, t, &tcolor, &talpha);
 
-        u16 tcolor; u8 talpha;
-        TextureLookup(polygon->TexParam, polygon->TexPalette, s, t, &tcolor, &talpha);
-
-        tr = (tcolor << 1) & 0x3E; if (tr) tr++;
-        tg = (tcolor >> 4) & 0x3E; if (tg) tg++;
-        tb = (tcolor >> 9) & 0x3E; if (tb) tb++;
+            tr = (tcolor << 1) & 0x3E; if (tr) tr++;
+            tg = (tcolor >> 4) & 0x3E; if (tg) tg++;
+            tb = (tcolor >> 9) & 0x3E; if (tb) tb++;
+        }
 
         if (blendmode & 0x1)
         {
@@ -569,6 +1171,7 @@ u32 SoftRenderer3D::RenderPixel(const Polygon* polygon, u8 vr, u8 vg, u8 vb, s16
     return r | (g << 8) | (b << 16) | (a << 24);
 }
 
+template<bool D16>
 void SoftRenderer3D::PlotTranslucentPixel(u32 pixeladdr, u32 color, u32 z, u32 polyattr, u32 shadow)
 {
     u32 dstattr = AttrBuffer[pixeladdr];
@@ -602,7 +1205,7 @@ void SoftRenderer3D::PlotTranslucentPixel(u32 pixeladdr, u32 color, u32 z, u32 p
     color = AlphaBlend(color, ColorBuffer[pixeladdr], color>>24);
 
     if (z != -1)
-        DepthBuffer[pixeladdr] = z;
+        WriteDepth<D16>(pixeladdr, z);
 
     ColorBuffer[pixeladdr] = color;
     AttrBuffer[pixeladdr] = attr;
@@ -670,6 +1273,8 @@ void SoftRenderer3D::SetupPolygon(SoftRenderer3D::RendererPolygon* rp, Polygon* 
     s32 ytop = polygon->YTop, ybot = polygon->YBottom;
 
     rp->PolyData = polygon;
+    rp->DecodedTex.reset();
+    rp->TexResolved = false;
 
     rp->CurVL = vtop;
     rp->CurVR = vtop;
@@ -715,6 +1320,7 @@ void SoftRenderer3D::SetupPolygon(SoftRenderer3D::RendererPolygon* rp, Polygon* 
     }
 }
 
+template<int DT, bool D16>
 void SoftRenderer3D::RenderShadowMaskScanline(RendererPolygon* rp, s32 y)
 {
     Polygon* polygon = rp->PolyData;
@@ -725,13 +1331,9 @@ void SoftRenderer3D::RenderShadowMaskScanline(RendererPolygon* rp, s32 y)
     u32 polyalpha = (polygon->Attr >> 16) & 0x1F;
     bool wireframe = (polyalpha == 0);
 
-    bool (*fnDepthTest)(s32 dstz, s32 z, u32 dstattr);
-    if (polygon->Attr & (1<<14))
-        fnDepthTest = polygon->WBuffer ? DepthTest_Equal_W : DepthTest_Equal_Z;
-    else if (polygon->FacingView)
-        fnDepthTest = DepthTest_LessThan_FrontFacing;
-    else
-        fnDepthTest = DepthTest_LessThan;
+    auto fnDepthTest = [](s32 dstz, s32 z, u32 dstattr) -> bool {
+        return DepthTest_ByMode<DT>(dstz, z, dstattr);
+    };
 
     if (!PrevIsShadowMask)
         memset(&StencilBuffer[256 * (y&0x1)], 0, 256);
@@ -876,13 +1478,13 @@ void SoftRenderer3D::RenderShadowMaskScanline(RendererPolygon* rp, s32 y)
         s32 z = interpX.InterpolateZ(zl, zr);
         u32 dstattr = AttrBuffer[pixeladdr];
 
-        if (!fnDepthTest(DepthBuffer[pixeladdr], z, dstattr))
+        if (!fnDepthTest(ReadDepth<D16>(pixeladdr), QuantizeDepth<D16>(z), dstattr))
             StencilBuffer[256*(y&0x1) + x] = 1;
 
         if (dstattr & 0xF)
         {
             pixeladdr += BufferSize;
-            if (!fnDepthTest(DepthBuffer[pixeladdr], z, AttrBuffer[pixeladdr]))
+            if (!fnDepthTest(ReadDepth<D16>(pixeladdr), QuantizeDepth<D16>(z), AttrBuffer[pixeladdr]))
                 StencilBuffer[256*(y&0x1) + x] |= 0x2;
         }
     }
@@ -902,13 +1504,13 @@ void SoftRenderer3D::RenderShadowMaskScanline(RendererPolygon* rp, s32 y)
         s32 z = interpX.InterpolateZ(zl, zr);
         u32 dstattr = AttrBuffer[pixeladdr];
 
-        if (!fnDepthTest(DepthBuffer[pixeladdr], z, dstattr))
+        if (!fnDepthTest(ReadDepth<D16>(pixeladdr), QuantizeDepth<D16>(z), dstattr))
             StencilBuffer[256*(y&0x1) + x] = 1;
 
         if (dstattr & 0xF)
         {
             pixeladdr += BufferSize;
-            if (!fnDepthTest(DepthBuffer[pixeladdr], z, AttrBuffer[pixeladdr]))
+            if (!fnDepthTest(ReadDepth<D16>(pixeladdr), QuantizeDepth<D16>(z), AttrBuffer[pixeladdr]))
                 StencilBuffer[256*(y&0x1) + x] |= 0x2;
         }
     }
@@ -928,13 +1530,13 @@ void SoftRenderer3D::RenderShadowMaskScanline(RendererPolygon* rp, s32 y)
         s32 z = interpX.InterpolateZ(zl, zr);
         u32 dstattr = AttrBuffer[pixeladdr];
 
-        if (!fnDepthTest(DepthBuffer[pixeladdr], z, dstattr))
+        if (!fnDepthTest(ReadDepth<D16>(pixeladdr), QuantizeDepth<D16>(z), dstattr))
             StencilBuffer[256*(y&0x1) + x] = 1;
 
         if (dstattr & 0xF)
         {
             pixeladdr += BufferSize;
-            if (!fnDepthTest(DepthBuffer[pixeladdr], z, AttrBuffer[pixeladdr]))
+            if (!fnDepthTest(ReadDepth<D16>(pixeladdr), QuantizeDepth<D16>(z), AttrBuffer[pixeladdr]))
                 StencilBuffer[256*(y&0x1) + x] |= 0x2;
         }
     }
@@ -943,9 +1545,17 @@ void SoftRenderer3D::RenderShadowMaskScanline(RendererPolygon* rp, s32 y)
     rp->XR = rp->SlopeR.Step();
 }
 
+template<int DT, bool D16>
 void SoftRenderer3D::RenderPolygonScanline(RendererPolygon* rp, s32 y)
 {
     Polygon* polygon = rp->PolyData;
+
+    if (!rp->TexResolved)
+    {
+        rp->DecodedTex = ResolveTexture(polygon);
+        rp->TexResolved = true;
+    }
+    const DecodedTexture* decodedTex = rp->DecodedTex.get();
 
     u32 polyattr = (polygon->Attr & 0x3F008000);
     if (!polygon->FacingView) polyattr |= (1<<4);
@@ -953,13 +1563,9 @@ void SoftRenderer3D::RenderPolygonScanline(RendererPolygon* rp, s32 y)
     u32 polyalpha = (polygon->Attr >> 16) & 0x1F;
     bool wireframe = (polyalpha == 0);
 
-    bool (*fnDepthTest)(s32 dstz, s32 z, u32 dstattr);
-    if (polygon->Attr & (1<<14))
-        fnDepthTest = polygon->WBuffer ? DepthTest_Equal_W : DepthTest_Equal_Z;
-    else if (polygon->FacingView)
-        fnDepthTest = DepthTest_LessThan_FrontFacing;
-    else
-        fnDepthTest = DepthTest_LessThan;
+    auto fnDepthTest = [](s32 dstz, s32 z, u32 dstattr) -> bool {
+        return DepthTest_ByMode<DT>(dstz, z, dstattr);
+    };
 
     PrevIsShadowMask = false;
 
@@ -1144,13 +1750,13 @@ void SoftRenderer3D::RenderPolygonScanline(RendererPolygon* rp, s32 y)
 
         // if depth test against the topmost pixel fails, test
         // against the pixel underneath
-        if (!fnDepthTest(DepthBuffer[pixeladdr], z, dstattr))
+        if (!fnDepthTest(ReadDepth<D16>(pixeladdr), QuantizeDepth<D16>(z), dstattr))
         {
             if (!(dstattr & 0xF) || pixeladdr >= BufferSize) continue;
 
             pixeladdr += BufferSize;
             dstattr = AttrBuffer[pixeladdr];
-            if (!fnDepthTest(DepthBuffer[pixeladdr], z, dstattr))
+            if (!fnDepthTest(ReadDepth<D16>(pixeladdr), QuantizeDepth<D16>(z), dstattr))
                 continue;
         }
 
@@ -1161,7 +1767,7 @@ void SoftRenderer3D::RenderPolygonScanline(RendererPolygon* rp, s32 y)
         s16 s = interpX.Interpolate(sl, sr);
         s16 t = interpX.Interpolate(tl, tr);
 
-        u32 color = RenderPixel(polygon, vr>>3, vg>>3, vb>>3, s, t);
+        u32 color = RenderPixel(polygon, decodedTex, vr>>3, vg>>3, vb>>3, s, t);
         u8 alpha = color >> 24;
 
         // alpha test
@@ -1189,23 +1795,23 @@ void SoftRenderer3D::RenderPolygonScanline(RendererPolygon* rp, s32 y)
                 if (pixeladdr < BufferSize)
                 {
                     ColorBuffer[pixeladdr+BufferSize] = ColorBuffer[pixeladdr];
-                    DepthBuffer[pixeladdr+BufferSize] = DepthBuffer[pixeladdr];
+                    CopyDepth<D16>(pixeladdr + BufferSize, pixeladdr);
                     AttrBuffer[pixeladdr+BufferSize] = AttrBuffer[pixeladdr];
                 }
             }
 
-            DepthBuffer[pixeladdr] = z;
+            WriteDepth<D16>(pixeladdr, z);
             ColorBuffer[pixeladdr] = color;
             AttrBuffer[pixeladdr] = attr;
         }
         else
         {
             if (!(polygon->Attr & (1<<11))) z = -1;
-            PlotTranslucentPixel(pixeladdr, color, z, polyattr, polygon->IsShadow);
+            PlotTranslucentPixel<D16>(pixeladdr, color, z, polyattr, polygon->IsShadow);
 
             // blend with bottom pixel too, if needed
             if ((dstattr & 0xF) && (pixeladdr < BufferSize))
-                PlotTranslucentPixel(pixeladdr+BufferSize, color, z, polyattr, polygon->IsShadow);
+                PlotTranslucentPixel<D16>(pixeladdr+BufferSize, color, z, polyattr, polygon->IsShadow);
         }
     }
 
@@ -1240,13 +1846,13 @@ void SoftRenderer3D::RenderPolygonScanline(RendererPolygon* rp, s32 y)
 
         // if depth test against the topmost pixel fails, test
         // against the pixel underneath
-        if (!fnDepthTest(DepthBuffer[pixeladdr], z, dstattr))
+        if (!fnDepthTest(ReadDepth<D16>(pixeladdr), QuantizeDepth<D16>(z), dstattr))
         {
             if (!(dstattr & 0xF) || pixeladdr >= BufferSize) continue;
 
             pixeladdr += BufferSize;
             dstattr = AttrBuffer[pixeladdr];
-            if (!fnDepthTest(DepthBuffer[pixeladdr], z, dstattr))
+            if (!fnDepthTest(ReadDepth<D16>(pixeladdr), QuantizeDepth<D16>(z), dstattr))
                 continue;
         }
 
@@ -1257,7 +1863,7 @@ void SoftRenderer3D::RenderPolygonScanline(RendererPolygon* rp, s32 y)
         s16 s = interpX.Interpolate(sl, sr);
         s16 t = interpX.Interpolate(tl, tr);
 
-        u32 color = RenderPixel(polygon, vr>>3, vg>>3, vb>>3, s, t);
+        u32 color = RenderPixel(polygon, decodedTex, vr>>3, vg>>3, vb>>3, s, t);
         u8 alpha = color >> 24;
 
         // alpha test
@@ -1278,23 +1884,23 @@ void SoftRenderer3D::RenderPolygonScanline(RendererPolygon* rp, s32 y)
                 if (pixeladdr < BufferSize)
                 {
                     ColorBuffer[pixeladdr+BufferSize] = ColorBuffer[pixeladdr];
-                    DepthBuffer[pixeladdr+BufferSize] = DepthBuffer[pixeladdr];
+                    CopyDepth<D16>(pixeladdr + BufferSize, pixeladdr);
                     AttrBuffer[pixeladdr+BufferSize] = AttrBuffer[pixeladdr];
                 }
             }
 
-            DepthBuffer[pixeladdr] = z;
+            WriteDepth<D16>(pixeladdr, z);
             ColorBuffer[pixeladdr] = color;
             AttrBuffer[pixeladdr] = attr;
         }
         else
         {
             if (!(polygon->Attr & (1<<11))) z = -1;
-            PlotTranslucentPixel(pixeladdr, color, z, polyattr, polygon->IsShadow);
+            PlotTranslucentPixel<D16>(pixeladdr, color, z, polyattr, polygon->IsShadow);
 
             // blend with bottom pixel too, if needed
             if ((dstattr & 0xF) && (pixeladdr < BufferSize))
-                PlotTranslucentPixel(pixeladdr+BufferSize, color, z, polyattr, polygon->IsShadow);
+                PlotTranslucentPixel<D16>(pixeladdr+BufferSize, color, z, polyattr, polygon->IsShadow);
         }
     }
 
@@ -1332,13 +1938,13 @@ void SoftRenderer3D::RenderPolygonScanline(RendererPolygon* rp, s32 y)
 
         // if depth test against the topmost pixel fails, test
         // against the pixel underneath
-        if (!fnDepthTest(DepthBuffer[pixeladdr], z, dstattr))
+        if (!fnDepthTest(ReadDepth<D16>(pixeladdr), QuantizeDepth<D16>(z), dstattr))
         {
             if (!(dstattr & 0xF) || pixeladdr >= BufferSize) continue;
 
             pixeladdr += BufferSize;
             dstattr = AttrBuffer[pixeladdr];
-            if (!fnDepthTest(DepthBuffer[pixeladdr], z, dstattr))
+            if (!fnDepthTest(ReadDepth<D16>(pixeladdr), QuantizeDepth<D16>(z), dstattr))
                 continue;
         }
 
@@ -1349,7 +1955,7 @@ void SoftRenderer3D::RenderPolygonScanline(RendererPolygon* rp, s32 y)
         s16 s = interpX.Interpolate(sl, sr);
         s16 t = interpX.Interpolate(tl, tr);
 
-        u32 color = RenderPixel(polygon, vr>>3, vg>>3, vb>>3, s, t);
+        u32 color = RenderPixel(polygon, decodedTex, vr>>3, vg>>3, vb>>3, s, t);
         u8 alpha = color >> 24;
 
         // alpha test
@@ -1377,23 +1983,23 @@ void SoftRenderer3D::RenderPolygonScanline(RendererPolygon* rp, s32 y)
                 if (pixeladdr < BufferSize)
                 {
                     ColorBuffer[pixeladdr+BufferSize] = ColorBuffer[pixeladdr];
-                    DepthBuffer[pixeladdr+BufferSize] = DepthBuffer[pixeladdr];
+                    CopyDepth<D16>(pixeladdr + BufferSize, pixeladdr);
                     AttrBuffer[pixeladdr+BufferSize] = AttrBuffer[pixeladdr];
                 }
             }
 
-            DepthBuffer[pixeladdr] = z;
+            WriteDepth<D16>(pixeladdr, z);
             ColorBuffer[pixeladdr] = color;
             AttrBuffer[pixeladdr] = attr;
         }
         else
         {
             if (!(polygon->Attr & (1<<11))) z = -1;
-            PlotTranslucentPixel(pixeladdr, color, z, polyattr, polygon->IsShadow);
+            PlotTranslucentPixel<D16>(pixeladdr, color, z, polyattr, polygon->IsShadow);
 
             // blend with bottom pixel too, if needed
             if ((dstattr & 0xF) && (pixeladdr < BufferSize))
-                PlotTranslucentPixel(pixeladdr+BufferSize, color, z, polyattr, polygon->IsShadow);
+                PlotTranslucentPixel<D16>(pixeladdr+BufferSize, color, z, polyattr, polygon->IsShadow);
         }
     }
 
@@ -1403,24 +2009,80 @@ void SoftRenderer3D::RenderPolygonScanline(RendererPolygon* rp, s32 y)
 
 void SoftRenderer3D::RenderScanline(s32 y, int npolys)
 {
+    auto drawPolygon = [&](RendererPolygon* rp)
+    {
+        Polygon* polygon = rp->PolyData;
+        const int dt = GetDepthTestMode(polygon);
+        if (polygon->IsShadowMask)
+        {
+            if (Depth16Active)
+            {
+                switch (dt)
+                {
+                case 0: RenderShadowMaskScanline<0, true>(rp, y); break;
+                case 1: RenderShadowMaskScanline<1, true>(rp, y); break;
+                case 2: RenderShadowMaskScanline<2, true>(rp, y); break;
+                default: RenderShadowMaskScanline<3, true>(rp, y); break;
+                }
+            }
+            else
+            {
+                switch (dt)
+                {
+                case 0: RenderShadowMaskScanline<0, false>(rp, y); break;
+                case 1: RenderShadowMaskScanline<1, false>(rp, y); break;
+                case 2: RenderShadowMaskScanline<2, false>(rp, y); break;
+                default: RenderShadowMaskScanline<3, false>(rp, y); break;
+                }
+            }
+        }
+        else
+        {
+            if (Depth16Active)
+            {
+                switch (dt)
+                {
+                case 0: RenderPolygonScanline<0, true>(rp, y); break;
+                case 1: RenderPolygonScanline<1, true>(rp, y); break;
+                case 2: RenderPolygonScanline<2, true>(rp, y); break;
+                default: RenderPolygonScanline<3, true>(rp, y); break;
+                }
+            }
+            else
+            {
+                switch (dt)
+                {
+                case 0: RenderPolygonScanline<0, false>(rp, y); break;
+                case 1: RenderPolygonScanline<1, false>(rp, y); break;
+                case 2: RenderPolygonScanline<2, false>(rp, y); break;
+                default: RenderPolygonScanline<3, false>(rp, y); break;
+                }
+            }
+        }
+    };
+
+    if (ScanlineBucketsActive && y >= 0 && y < 192)
+    {
+        const u32 begin = ScanlineOffsets[y];
+        const u32 end = ScanlineOffsets[y + 1];
+        for (u32 k = begin; k < end; ++k)
+            drawPolygon(&PolygonList[ScanlineIndices[k]]);
+        return;
+    }
+
     for (int i = 0; i < npolys; i++)
     {
         RendererPolygon* rp = &PolygonList[i];
         Polygon* polygon = rp->PolyData;
 
         if (y >= polygon->YTop && (y < polygon->YBottom || (y == polygon->YTop && polygon->YBottom == polygon->YTop)))
-        {
-            if (polygon->IsShadowMask)
-                RenderShadowMaskScanline(rp, y);
-            else
-                RenderPolygonScanline(rp, y);
-        }
+            drawPolygon(rp);
     }
 }
 
 u32 SoftRenderer3D::CalculateFogDensity(u32 pixeladdr) const
 {
-    u32 z = DepthBuffer[pixeladdr];
+    u32 z = ReadDepthRuntime(pixeladdr);
     u32 densityid, densityfrac;
 
     if (z < GPU3D.RenderFogOffset)
@@ -1477,12 +2139,12 @@ void SoftRenderer3D::ScanlineFinalPass(s32 y)
             if (!(attr & 0xF)) continue;
 
             u32 polyid = attr >> 24; // opaque polygon IDs are used for edgemarking
-            u32 z = DepthBuffer[pixeladdr];
+            u32 z = ReadDepthRuntime(pixeladdr);
 
-            if (((polyid != (AttrBuffer[pixeladdr-1] >> 24)) && (z < DepthBuffer[pixeladdr-1])) ||
-                ((polyid != (AttrBuffer[pixeladdr+1] >> 24)) && (z < DepthBuffer[pixeladdr+1])) ||
-                ((polyid != (AttrBuffer[pixeladdr-ScanlineWidth] >> 24)) && (z < DepthBuffer[pixeladdr-ScanlineWidth])) ||
-                ((polyid != (AttrBuffer[pixeladdr+ScanlineWidth] >> 24)) && (z < DepthBuffer[pixeladdr+ScanlineWidth])))
+            if (((polyid != (AttrBuffer[pixeladdr-1] >> 24)) && (z < ReadDepthRuntime(pixeladdr-1))) ||
+                ((polyid != (AttrBuffer[pixeladdr+1] >> 24)) && (z < ReadDepthRuntime(pixeladdr+1))) ||
+                ((polyid != (AttrBuffer[pixeladdr-ScanlineWidth] >> 24)) && (z < ReadDepthRuntime(pixeladdr-ScanlineWidth))) ||
+                ((polyid != (AttrBuffer[pixeladdr+ScanlineWidth] >> 24)) && (z < ReadDepthRuntime(pixeladdr+ScanlineWidth))))
             {
                 u16 edgecolor = GPU3D.RenderEdgeTable[polyid >> 3];
                 u32 edgeR = (edgecolor << 1) & 0x3E; if (edgeR) edgeR++;
@@ -1638,24 +2300,24 @@ void SoftRenderer3D::ClearBuffers()
     for (int x = 0; x < ScanlineWidth; x++)
     {
         ColorBuffer[x] = 0;
-        DepthBuffer[x] = clearz;
+        WriteDepthRuntime(x, clearz);
         AttrBuffer[x] = polyid;
     }
 
     for (int x = ScanlineWidth; x < ScanlineWidth*193; x+=ScanlineWidth)
     {
         ColorBuffer[x] = 0;
-        DepthBuffer[x] = clearz;
+        WriteDepthRuntime(x, clearz);
         AttrBuffer[x] = polyid;
         ColorBuffer[x+257] = 0;
-        DepthBuffer[x+257] = clearz;
+        WriteDepthRuntime(x+257, clearz);
         AttrBuffer[x+257] = polyid;
     }
 
     for (int x = ScanlineWidth*193; x < ScanlineWidth*194; x++)
     {
         ColorBuffer[x] = 0;
-        DepthBuffer[x] = clearz;
+        WriteDepthRuntime(x, clearz);
         AttrBuffer[x] = polyid;
     }
 
@@ -1684,7 +2346,7 @@ void SoftRenderer3D::ClearBuffers()
 
                 u32 pixeladdr = FirstPixelOffset + y + x;
                 ColorBuffer[pixeladdr] = color;
-                DepthBuffer[pixeladdr] = z;
+                WriteDepthRuntime(pixeladdr, z);
                 AttrBuffer[pixeladdr] = polyid | (val3 & 0x8000);
 
                 xoff++;
@@ -1704,17 +2366,73 @@ void SoftRenderer3D::ClearBuffers()
 
         polyid |= (GPU3D.RenderClearAttr1 & 0x8000);
 
-        for (int y = 0; y < ScanlineWidth*192; y+=ScanlineWidth)
+        // Rellenos independientes por fila: son valores constantes y el compilador
+        // los convierte en almacenes vectoriales (NEON) sin la presión del bucle triple.
+        for (int y = 0; y < 192; y++)
         {
-            for (int x = 0; x < 256; x++)
-            {
-                u32 pixeladdr = FirstPixelOffset + y + x;
-                ColorBuffer[pixeladdr] = color;
-                DepthBuffer[pixeladdr] = clearz;
-                AttrBuffer[pixeladdr] = polyid;
-            }
+            const int pixeladdr = FirstPixelOffset + y * ScanlineWidth;
+            std::fill_n(&ColorBuffer[pixeladdr], 256, color);
+            if (Depth16Active)
+                std::fill_n(DepthBuffer16.get() + pixeladdr, 256, static_cast<u16>(clearz >> 8));
+            else
+                std::fill_n(DepthBuffer.get() + pixeladdr, 256, clearz);
+            std::fill_n(&AttrBuffer[pixeladdr], 256, polyid);
         }
     }
+}
+
+void SoftRenderer3D::BuildScanlineBuckets(int npolys)
+{
+    ScanlineBucketsActive = false;
+    if (npolys < BucketThreshold)
+        return;
+
+    ScanlineCounts.fill(0);
+    for (int i = 0; i < npolys; i++)
+    {
+        const Polygon* polygon = PolygonList[i].PolyData;
+        const int y0 = polygon->YTop;
+        const int y1 = polygon->YBottom;
+        if (y1 < y0) continue;
+        int start = y0;
+        int end = (y1 == y0) ? (y0 + 1) : y1;
+        if (start < 0) start = 0;
+        if (end > 192) end = 192;
+        if (start >= end) continue;
+        for (int y = start; y < end; y++)
+            ScanlineCounts[y]++;
+    }
+
+    ScanlineOffsets.resize(193);
+    u32 total = 0;
+    for (int y = 0; y < 192; y++)
+    {
+        ScanlineOffsets[y] = total;
+        total += ScanlineCounts[y];
+    }
+    ScanlineOffsets[192] = total;
+
+    if (ScanlineIndices.size() < total)
+        ScanlineIndices.resize(total);
+    ScanlineWritePos.resize(192);
+    for (int y = 0; y < 192; y++)
+        ScanlineWritePos[y] = ScanlineOffsets[y];
+
+    for (int i = 0; i < npolys; i++)
+    {
+        const Polygon* polygon = PolygonList[i].PolyData;
+        const int y0 = polygon->YTop;
+        const int y1 = polygon->YBottom;
+        if (y1 < y0) continue;
+        int start = y0;
+        int end = (y1 == y0) ? (y0 + 1) : y1;
+        if (start < 0) start = 0;
+        if (end > 192) end = 192;
+        if (start >= end) continue;
+        for (int y = start; y < end; y++)
+            ScanlineIndices[ScanlineWritePos[y]++] = static_cast<u16>(i);
+    }
+    ScanlineBucketsActive = true;
 }
 
 void SoftRenderer3D::RenderPolygons(bool threaded, Polygon** polygons, int npolys)
@@ -1725,7 +2443,14 @@ void SoftRenderer3D::RenderPolygons(bool threaded, Polygon** polygons, int npoly
         if (polygons[i]->Degenerate) continue;
         SetupPolygon(&PolygonList[j++], polygons[i]);
     }
+    for (int i = j; i < LastRendererPolygonCount; i++)
+    {
+        PolygonList[i].DecodedTex.reset();
+        PolygonList[i].TexResolved = false;
+    }
+    LastRendererPolygonCount = j;
 
+    BuildScanlineBuckets(j);
     RenderScanline(0, j);
 
     for (s32 y = 1; y < 192; y++)
@@ -1753,29 +2478,52 @@ void SoftRenderer3D::FinishRendering()
 
 void SoftRenderer3D::RenderFrame()
 {
+    ApplyDepthMode();
     auto textureDirty = GPU.VRAMDirty_Texture.DeriveState(GPU.VRAMMap_Texture, GPU);
     auto texPalDirty = GPU.VRAMDirty_TexPal.DeriveState(GPU.VRAMMap_TexPal, GPU);
 
     bool textureChanged = GPU.MakeVRAMFlat_TextureCoherent(textureDirty);
     bool texPalChanged = GPU.MakeVRAMFlat_TexPalCoherent(texPalDirty);
 
-    FrameIdentical = !(textureChanged || texPalChanged) && GPU3D.RenderFrameIdentical;
+    InvalidateTextureCache(textureDirty, texPalDirty, textureChanged, texPalChanged);
+
+    FrameIdentical = !(textureChanged || texPalChanged) && GPU3D.RenderFrameIdentical
+        && BufferValid;
 
     if (RenderThreadRunning.load(std::memory_order_relaxed))
     {
         // "Render thread, you're up! Get moving."
         Platform::Semaphore_Post(Sema_RenderStart);
+        BufferValid = true;
     }
     else if (!FrameIdentical)
     {
         ClearBuffers();
         RenderPolygons(false, &GPU3D.RenderPolygonRAM[0], GPU3D.RenderNumPolygons);
+        BufferValid = true;
     }
+}
+
+void SoftRenderer3D::SkipRenderFrame()
+{
+    // No se lanza este render. Si la escena no era identica a la ultima, ColorBuffer
+    // queda obsoleto y el proximo RenderFrame debe rasterizar aunque GPU3D crea que
+    // el frame nuevo es identico al que se acaba de saltar.
+    BufferValid = BufferValid && GPU3D.RenderFrameIdentical;
 }
 
 void SoftRenderer3D::RestartFrame()
 {
     SetupRenderThread();
+    // Con el siguiente frame saltado no se lanza un render que nadie va a
+    // consumir (Finish3DRendering no se ejecuta en frames saltados y quedarian
+    // semaforos descompensados). Al limpiar, ColorBuffer ya no es confiable
+    // tras un aborto de VCount.
+    if (Parent.IsNextFrameSkipped())
+    {
+        BufferValid = false;
+        return;
+    }
     EnableRenderThread();
 }
 

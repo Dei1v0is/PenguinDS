@@ -211,10 +211,18 @@ void Compiler::Comp_MemAccess(int rd, int rn, Op2 offset, int size, int flags)
         else
         {
             LDRGeneric(size, flags & memop_SignExtend, rdMapped, size > 8 ? X1 : X0, RMemBase);
-            if (size == 32 && !addrIsStatic)
+            if (size == 32)
             {
-                UBFIZ(W0, W0, 3, 2);
-                RORV(rdMapped, rdMapped, W0);
+                if (addrIsStatic)
+                {
+                    if (staticAddress & 0x3)
+                        ROR(rdMapped, rdMapped, (staticAddress & 0x3) << 3);
+                }
+                else
+                {
+                    UBFIZ(W0, W0, 3, 2);
+                    RORV(rdMapped, rdMapped, W0);
+                }
             }
         }
 
@@ -499,7 +507,7 @@ s32 Compiler::Comp_MemAccessBlock(int rn, BitSet16 regs, bool store, bool preinc
         : NDS.JIT.Memory.ClassifyAddress7(CurInstr.DataRegion);
 
     bool compileFastPath = NDS.JIT.FastMemoryEnabled()
-        && store && !usermode && (CurInstr.Cond() < 0xE || NDS.JIT.Memory.IsFastmemCompatible(expectedTarget));
+        && !usermode && (CurInstr.Cond() < 0xE || NDS.JIT.Memory.IsFastmemCompatible(expectedTarget));
 
     {
         s32 offset = decrement
@@ -508,10 +516,11 @@ s32 Compiler::Comp_MemAccessBlock(int rn, BitSet16 regs, bool store, bool preinc
 
         if (offset)
             ADDI2R(W0, MapReg(rn), offset);
-        else if (compileFastPath)
-            ANDI2R(W0, MapReg(rn), ~3);
         else
             MOV(W0, MapReg(rn));
+
+        if (compileFastPath)
+            ANDI2R(W0, W0, ~3);
     }
 
     u8* patchFunc;
@@ -531,10 +540,11 @@ s32 Compiler::Comp_MemAccessBlock(int rn, BitSet16 regs, bool store, bool preinc
             int reg = *it;
             it++;
 
+            bool skipReg = !store && reg == rn && skipLoadingRn;
             ARM64Reg first = W3;
-            if (RegCache.LoadedRegs & (1 << reg))
+            if ((RegCache.LoadedRegs & (1 << reg)) && !skipReg)
                 first = MapReg(reg);
-            else if (store)
+            else if (store && !(RegCache.LoadedRegs & (1 << reg)))
                 LoadReg(reg, first);
 
             loadStoreOffsets[i++] = GetCodeOffset();
@@ -543,11 +553,11 @@ s32 Compiler::Comp_MemAccessBlock(int rn, BitSet16 regs, bool store, bool preinc
             {
                 STR(INDEX_UNSIGNED, first, X1, offset);
             }
-            else if (!(reg == rn && skipLoadingRn))
+            else
             {
                 LDR(INDEX_UNSIGNED, first, X1, offset);
 
-                if (!(RegCache.LoadedRegs & (1 << reg)))
+                if (!(RegCache.LoadedRegs & (1 << reg)) && !skipReg)
                     SaveReg(reg, first);
             }
 
@@ -561,25 +571,19 @@ s32 Compiler::Comp_MemAccessBlock(int rn, BitSet16 regs, bool store, bool preinc
             int nextReg = *it;
             it++;
 
+            bool skipReg = !store && reg == rn && skipLoadingRn;
+            bool skipNextReg = !store && nextReg == rn && skipLoadingRn;
+
             ARM64Reg first = W3, second = W4;
-            if (RegCache.LoadedRegs & (1 << reg))
-            {
-                if (!(reg == rn && skipLoadingRn))
-                    first = MapReg(reg);
-            }
-            else if (store)
-            {
+            if ((RegCache.LoadedRegs & (1 << reg)) && !skipReg)
+                first = MapReg(reg);
+            else if (store && !(RegCache.LoadedRegs & (1 << reg)))
                 LoadReg(reg, first);
-            }
-            if (RegCache.LoadedRegs & (1 << nextReg))
-            {
-                if (!(nextReg == rn && skipLoadingRn))
-                    second = MapReg(nextReg);
-            }
-            else if (store)
-            {
+
+            if ((RegCache.LoadedRegs & (1 << nextReg)) && !skipNextReg)
+                second = MapReg(nextReg);
+            else if (store && !(RegCache.LoadedRegs & (1 << nextReg)))
                 LoadReg(nextReg, second);
-            }
 
             loadStoreOffsets[i++] = GetCodeOffset();
             if (store)
@@ -590,9 +594,9 @@ s32 Compiler::Comp_MemAccessBlock(int rn, BitSet16 regs, bool store, bool preinc
             {
                 LDP(INDEX_SIGNED, first, second, X1, offset);
             
-                if (!(RegCache.LoadedRegs & (1 << reg)))
+                if (!(RegCache.LoadedRegs & (1 << reg)) && !skipReg)
                     SaveReg(reg, first);
-                if (!(RegCache.LoadedRegs & (1 << nextReg)))
+                if (!(RegCache.LoadedRegs & (1 << nextReg)) && !skipNextReg)
                     SaveReg(nextReg, second);
             }
 
@@ -741,9 +745,9 @@ s32 Compiler::Comp_MemAccessBlock(int rn, BitSet16 regs, bool store, bool preinc
 
                 LDP(INDEX_SIGNED, EncodeRegTo64(first), EncodeRegTo64(second), SP, i * 8);
 
-                if (first == W3)
+                if (first == W3 && !(reg == rn && skipLoadingRn))
                     SaveReg(reg, W3);
-                if (second == W4)
+                if (second == W4 && !(*nextReg == rn && skipLoadingRn))
                     SaveReg(*nextReg, W4);
 
                 it++;
@@ -757,7 +761,7 @@ s32 Compiler::Comp_MemAccessBlock(int rn, BitSet16 regs, bool store, bool preinc
                     LDR(INDEX_UNSIGNED, mapped, SP, i * 8);
                 }
             }
-            else
+            else if (!(reg == rn && skipLoadingRn))
             {
                 LDR(INDEX_UNSIGNED, W3, SP, i * 8);
                 SaveReg(reg, W3);

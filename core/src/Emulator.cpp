@@ -1,6 +1,7 @@
 // PenguinDS - capa propia sobre el nucleo de melonDS (GPLv3).
 // Modificado por PenguinDS (2026-12-15): SoftRenderer, pantalla principal arriba y SRAM opcional en estados.
 #include "penguinds/Emulator.h"
+#include "FastCoreAffinity.h"
 
 #include <algorithm>
 #include <chrono>
@@ -50,10 +51,16 @@ constexpr int64_t kFrameNs = 16715000;  // 1 / 59.8261 Hz (frecuencia real de la
 // Si el hilo se atrasa mas de esto, se resincroniza en lugar de recuperar a toda velocidad
 // (recuperar hasta 100 ms producia acelerones audibles y visibles).
 constexpr int64_t kMaxCatchUpNs = 33000000;
-// Salto automatico: se activa si el fotograma empieza mas tarde que esto respecto a su reloj
-// y se desactiva al volver por debajo del segundo umbral (histeresis).
-constexpr int64_t kAutoSkipStartLagNs = 3000000;
+// Salto automatico: se activa si el siguiente fotograma empezara mas tarde que esto respecto
+// a su reloj y se desactiva al volver por debajo del segundo umbral (histeresis).
+constexpr int64_t kAutoSkipStartLagNs = 6000000;
+// El HUD consulta las metricas cada segundo, pero escribir varias lineas de log cada
+// segundo puede introducir microtirones en Android. Se registran cada 5 segundos.
+constexpr int64_t kPerfLogIntervalNs = 5000000000LL;
 constexpr int64_t kAutoSkipStopLagNs = 1000000;
+// Suavizado para estimar cuanto tarda un frame dibujado o saltado.
+constexpr double kAutoSkipWorkSmoothing = 0.25;
+constexpr int kAutoSkipInitialConsecutive = 1;
 // Sincronizacion de audio: nivel objetivo del buffer de salida del SPU (muestras estereo) y
 // variacion maxima de velocidad de remuestreo (+-0,5 % no se aprecia en el tono).
 constexpr int kAudioTargetFrames = 1024;
@@ -229,93 +236,19 @@ void ConfigureEmulationThread() {
     }
     const int actualPrio = ::getpriority(PRIO_PROCESS, 0);
 
-    // Detectar nucleos rapidos. Se prefiere cpu_capacity (normalizada por el kernel, distingue
-    // clusteres aunque compartan frecuencia) y se cae a cpuinfo_max_freq si no existe.
-    // Se queda con todo lo que NO sea el cluster mas lento: con un umbral del 90 % de la
-    // frecuencia maxima, chips 2+6 como Helio G85 (2,0/1,8 GHz) o G99 (2,2/2,0 GHz) dejaban
-    // pasar los A55 y se seleccionaban los 8 nucleos.
-    long ncpus = ::sysconf(_SC_NPROCESSORS_CONF);
-    if (ncpus <= 0) ncpus = 8;
-    if (ncpus > CPU_SETSIZE) ncpus = CPU_SETSIZE;
-
-    auto readSysfsLL = [](int cpu, const char* leaf) -> long long {
-        char path[160];
-        std::snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/%s", cpu, leaf);
-        FILE* f = std::fopen(path, "r");
-        if (!f) return -1;
-        long long v = -1;
-        if (std::fscanf(f, "%lld", &v) != 1) v = -1;
-        std::fclose(f);
-        return v;
-    };
-
-    long long freqs[CPU_SETSIZE];
-    long long caps[CPU_SETSIZE];
-    bool online[CPU_SETSIZE]{};
-    bool allHaveCapacity = true;
-    int onlineCount = 0;
-    std::string freqSummary;
-
-    for (int cpu = 0; cpu < (int)ncpus; ++cpu) {
-        freqs[cpu] = -1;
-        caps[cpu] = -1;
-        const long long on = readSysfsLL(cpu, "online");
-        if (on == 0) continue;  // si no existe el archivo (cpu0), se asume en linea
-
-        freqs[cpu] = readSysfsLL(cpu, "cpufreq/cpuinfo_max_freq");
-        caps[cpu] = readSysfsLL(cpu, "cpu_capacity");
-        if (freqs[cpu] <= 0 && caps[cpu] <= 0) continue;
-
-        online[cpu] = true;
-        ++onlineCount;
-        if (caps[cpu] <= 0) allHaveCapacity = false;
-        char entry[48];
-        std::snprintf(entry, sizeof(entry), "cpu%d=%lld/%lld ", cpu, freqs[cpu], caps[cpu]);
-        freqSummary += entry;
-    }
-
-    // Metrica elegida: capacidad si todos los nucleos en linea la tienen; si no, frecuencia.
-    const long long* metric = allHaveCapacity ? caps : freqs;
-    long long minMetric = -1;
-    long long maxMetric = 0;
-    bool metricComplete = onlineCount > 0;
-    for (int cpu = 0; cpu < (int)ncpus; ++cpu) {
-        if (!online[cpu]) continue;
-        if (metric[cpu] <= 0) { metricComplete = false; break; }
-        if (metric[cpu] > maxMetric) maxMetric = metric[cpu];
-        if (minMetric < 0 || metric[cpu] < minMetric) minMetric = metric[cpu];
-    }
-
-    if (metricComplete && maxMetric > minMetric) {
-        cpu_set_t set;
-        CPU_ZERO(&set);
-        std::string bigMask;
-        int bigCount = 0;
-        // Excluye unicamente el cluster mas lento (conserva medios + prime en 1+3+4, etc.).
-        const long long threshold = minMetric + 1;
-        for (int cpu = 0; cpu < (int)ncpus; ++cpu) {
-            if (online[cpu] && metric[cpu] >= threshold) {
-                CPU_SET(cpu, &set);
-                char b[16];
-                std::snprintf(b, sizeof(b), "cpu%d ", cpu);
-                bigMask += b;
-                ++bigCount;
-            }
-        }
-        if (bigCount > 0) {
-            const int res = ::sched_setaffinity(0, sizeof(set), &set);
-            __android_log_print(ANDROID_LOG_INFO, "PenguinDS",
-                "Emu thread: nice=%d | metric=%s | cpus(freq/cap)=[%s] | fastCores=[%s] | sched_setaffinity=%s (errno=%d)",
-                actualPrio, allHaveCapacity ? "cpu_capacity" : "max_freq",
-                freqSummary.c_str(), bigMask.c_str(),
-                res == 0 ? "OK" : "FAILED", res == 0 ? 0 : errno);
-            return;
-        }
+    const FastCoreAffinityResult affinity = ApplyFastCoreAffinityToCurrentThread();
+    if (affinity.detected) {
+        __android_log_print(ANDROID_LOG_INFO, "PenguinDS",
+            "Emu thread: nice=%d | metric=%s | cpus(freq/cap)=[%s] | fastCores=[%s] | sched_setaffinity=%s (errno=%d)",
+            actualPrio, affinity.useCapacity ? "cpu_capacity" : "max_freq",
+            affinity.cpuSummary.c_str(), affinity.selectedSummary.c_str(),
+            affinity.applied ? "OK" : "FAILED", affinity.schedErrno);
+        return;
     }
 
     __android_log_print(ANDROID_LOG_INFO, "PenguinDS",
         "Emu thread: nice=%d | cpus(freq/cap)=[%s] | fast-core affinity not applied (homogeneous or unreadable)",
-        actualPrio, freqSummary.empty() ? "unavailable" : freqSummary.c_str());
+        actualPrio, affinity.cpuSummary.empty() ? "unavailable" : affinity.cpuSummary.c_str());
 }
 #endif
 
@@ -345,6 +278,9 @@ Emulator::Emulator(const Config& cfg)
       fastForwardMultiplier_(NormalizeFastForwardPercent(cfg.fastForwardMultiplier)),
       micSource_(static_cast<int>(cfg.micSource)) {
     cfg_.fastForwardMultiplier = NormalizeFastForwardPercent(cfg.fastForwardMultiplier);
+    frameSkipMode_.store(std::clamp(static_cast<int>(cfg.frameSkipMode), 0, 2), std::memory_order_relaxed);
+    frameSkipMax_.store(std::clamp(cfg.maxConsecutiveFrameSkips, 0, 9), std::memory_order_relaxed);
+    frameSkipSafe_.store(cfg.safeFrameSkip, std::memory_order_relaxed);
     SetLocalDataDir(cfg.dataDir);
 }
 
@@ -374,6 +310,7 @@ void Emulator::ApplyConfig(const Config& cfg) {
         cfg_.syncRtc = cfg.syncRtc;
         cfg_.threadedRender = cfg.threadedRender;
         cfg_.disableEdgeMarking = cfg.disableEdgeMarking;
+        cfg_.depth16Bit = cfg.depth16Bit;
         cfg_.frameSkipMode = static_cast<FrameSkipMode>(
             std::clamp(static_cast<int>(cfg.frameSkipMode), 0, 2));
         cfg_.maxConsecutiveFrameSkips = std::clamp(cfg.maxConsecutiveFrameSkips, 0, 9);
@@ -385,6 +322,9 @@ void Emulator::ApplyConfig(const Config& cfg) {
 
         fastForwardMultiplier_.store(cfg_.fastForwardMultiplier, std::memory_order_relaxed);
         micSource_.store(static_cast<int>(cfg_.micSource), std::memory_order_relaxed);
+        frameSkipMode_.store(static_cast<int>(cfg_.frameSkipMode), std::memory_order_relaxed);
+        frameSkipMax_.store(cfg_.maxConsecutiveFrameSkips, std::memory_order_relaxed);
+        frameSkipSafe_.store(cfg_.safeFrameSkip, std::memory_order_relaxed);
         (void)oldRtc;
     }
     runtimeSettingsDirty_.store(true, std::memory_order_release);
@@ -546,6 +486,7 @@ bool Emulator::InitConsole(std::string& error) {
     rs.ScaleFactor = 1;
     rs.Threaded = localCfg.threadedRender;
     rs.DisableEdgeMarking = localCfg.disableEdgeMarking;
+    rs.Depth16Bit = localCfg.depth16Bit;
     rs.KeepMainScreenTop = localCfg.keepMainScreenTop;
     rs.HiresCoordinates = false;
     rs.BetterPolygons = false;
@@ -570,6 +511,9 @@ bool Emulator::InitConsole(std::string& error) {
         localCfg.audioInterpolation);
 #endif
 
+    // Reemplazo seguro frente a RunOneFrame() (hilo de emulacion o runner headless)
+    // y frente a ReadAudio() (que usa try_lock sobre ndsMutex_ y nunca se bloquea).
+    std::lock_guard<std::mutex> stepLk(emuStepMutex_);
     std::lock_guard<std::mutex> lk(ndsMutex_);
     nds_ = std::move(nds);
     if (localCfg.syncRtc) {
@@ -591,6 +535,10 @@ bool Emulator::LoadRom(RomBuffer data, uint32_t size,
     manualFrameSkipsRemaining_ = 0;
     consecutiveFrameSkips_ = 0;
     automaticFrameSkipActive_ = false;
+    automaticSkipRamp_ = kAutoSkipInitialConsecutive;
+    currentFrameSkipped_ = false;
+    autoSkipWorkEstimateNs_[0] = 0.0;
+    autoSkipWorkEstimateNs_[1] = 0.0;
 
     // Leer el .sav existente (si lo hay)
     std::unique_ptr<uint8_t[]> sram;
@@ -628,6 +576,7 @@ bool Emulator::LoadRom(RomBuffer data, uint32_t size,
     }
 
     {
+        std::lock_guard<std::mutex> stepLk(emuStepMutex_);
         std::lock_guard<std::mutex> lk(ndsMutex_);
         romName_ = romName;
         nds_->SetNDSCart(std::move(cart));
@@ -646,15 +595,6 @@ void Emulator::SetFrameCallback(FrameCallback cb) {
     frameCb_ = std::move(cb);
 }
 
-void Emulator::SetGraphicsContextCallbacks(
-    GraphicsContextMakeCurrent makeCurrent,
-    GraphicsContextRelease release
-) {
-    std::lock_guard<std::mutex> lk(graphicsContextMutex_);
-    graphicsContextMakeCurrent_ = std::move(makeCurrent);
-    graphicsContextRelease_ = std::move(release);
-}
-
 void Emulator::Reset() {
     std::lock_guard<std::mutex> stepLk(emuStepMutex_);
     std::lock_guard<std::mutex> lk(ndsMutex_);
@@ -662,6 +602,10 @@ void Emulator::Reset() {
     manualFrameSkipsRemaining_ = 0;
     consecutiveFrameSkips_ = 0;
     automaticFrameSkipActive_ = false;
+    automaticSkipRamp_ = kAutoSkipInitialConsecutive;
+    currentFrameSkipped_ = false;
+    autoSkipWorkEstimateNs_[0] = 0.0;
+    autoSkipWorkEstimateNs_[1] = 0.0;
     bool syncRtc = false;
     {
         std::lock_guard<std::mutex> cfgLk(configMutex_);
@@ -717,6 +661,15 @@ bool Emulator::SaveStateToFile(const std::string& path) {
     state.Finish();
     if (state.Error || !state.Buffer() || state.Length() == 0) return false;
 
+    // Pre/PostSavestate dejan un render 3D listo para el siguiente frame visible:
+    // hay que dibujarlo para consumir su imagen y sus semaforos.
+    currentFrameSkipped_ = false;
+    consecutiveFrameSkips_ = 0;
+    automaticFrameSkipActive_ = false;
+    automaticSkipRamp_ = kAutoSkipInitialConsecutive;
+    autoSkipWorkEstimateNs_[0] = 0.0;
+    autoSkipWorkEstimateNs_[1] = 0.0;
+
     FILE* f = std::fopen(path.c_str(), "wb");
     if (!f) return false;
     const size_t written = std::fwrite(state.Buffer(), 1, state.Length(), f);
@@ -755,6 +708,15 @@ bool Emulator::LoadStateFromFile(const std::string& path) {
     if (state.SRAMIncluded)
         WriteFullSaveLocked();
 
+    // PostSavestate deja un render 3D listo para el siguiente frame visible:
+    // hay que dibujarlo para consumir su imagen y sus semaforos.
+    currentFrameSkipped_ = false;
+    consecutiveFrameSkips_ = 0;
+    automaticFrameSkipActive_ = false;
+    automaticSkipRamp_ = kAutoSkipInitialConsecutive;
+    autoSkipWorkEstimateNs_[0] = 0.0;
+    autoSkipWorkEstimateNs_[1] = 0.0;
+
     void* top = nullptr;
     void* bottom = nullptr;
     if (nds_->GPU.GetFramebuffers(&top, &bottom) && top && bottom) {
@@ -767,30 +729,56 @@ bool Emulator::LoadStateFromFile(const std::string& path) {
 }
 
 bool Emulator::Begin() {
+    std::lock_guard<std::mutex> stepLk(emuStepMutex_);
+    std::lock_guard<std::mutex> lk(ndsMutex_);
     if (!nds_) return false;
     nds_->Start();
     return true;
 }
 
 void Emulator::Start() {
-    if (running_ || !Begin()) return;
-    running_ = true;
-    paused_ = false;
-    thread_ = std::thread([this] { ThreadMain(); });
+    std::lock_guard<std::mutex> lifeLk(lifecycleMutex_);
+    if (running_.load(std::memory_order_acquire) || thread_.joinable()) return;
+    {
+        std::lock_guard<std::mutex> stepLk(emuStepMutex_);
+        std::lock_guard<std::mutex> lk(ndsMutex_);
+        if (!nds_) return;
+        nds_->Start();
+    }
+    {
+        std::lock_guard<std::mutex> lk(pauseMutex_);
+        paused_.store(false, std::memory_order_release);
+        running_.store(true, std::memory_order_release);
+    }
+    try {
+        thread_ = std::thread([this] { ThreadMain(); });
+    } catch (...) {
+        {
+            std::lock_guard<std::mutex> lk(pauseMutex_);
+            running_.store(false, std::memory_order_release);
+        }
+        pauseCv_.notify_all();
+        throw;
+    }
 }
 
 void Emulator::Pause() {
-    paused_ = true;
+    paused_.store(true, std::memory_order_release);
 }
 
 void Emulator::Resume() {
-    { std::lock_guard<std::mutex> lk(pauseMutex_); paused_ = false; }
+    { std::lock_guard<std::mutex> lk(pauseMutex_); paused_.store(false, std::memory_order_release); }
     pauseCv_.notify_all();
 }
 
 void Emulator::Stop() {
-    if (!running_ && !thread_.joinable()) return;
-    running_ = false;
+    std::lock_guard<std::mutex> lifeLk(lifecycleMutex_);
+    {
+        // running_ se cambia con pauseMutex_ tomado: si no, el hilo pausado puede evaluar el
+        // predicado, perder este notify y quedarse dormido para siempre (join colgado al salir).
+        std::lock_guard<std::mutex> lk(pauseMutex_);
+        running_.store(false, std::memory_order_release);
+    }
     pauseCv_.notify_all();
     if (thread_.joinable()) thread_.join();
 }
@@ -822,6 +810,7 @@ void Emulator::ApplyPendingRuntimeSettings() {
     rs.ScaleFactor = 1;
     rs.Threaded = localCfg.threadedRender;
     rs.DisableEdgeMarking = localCfg.disableEdgeMarking;
+    rs.Depth16Bit = localCfg.depth16Bit;
     rs.KeepMainScreenTop = localCfg.keepMainScreenTop;
     rs.HiresCoordinates = false;
     rs.BetterPolygons = false;
@@ -836,38 +825,43 @@ void Emulator::ApplyPendingRuntimeSettings() {
 }
 
 void Emulator::ApplyInput() {
-    uint32_t pressed = buttons_.load(std::memory_order_relaxed);
+    uint32_t pressed = buttons_.load(std::memory_order_acquire);
     nds_->SetKeyMask(~pressed & 0xFFF);
 
-    bool touching = touching_;
-    if (touching) {
-        int x = touchX_, y = touchY_;
-        x = x < 0 ? 0 : (x > kScreenW - 1 ? kScreenW - 1 : x);
-        y = y < 0 ? 0 : (y > kScreenH - 1 ? kScreenH - 1 : y);
-        nds_->TouchScreen((uint16_t)x, (uint16_t)y);
+    if (touching_.load(std::memory_order_acquire)) {
+        const int x = touchX_.load(std::memory_order_relaxed);
+        const int y = touchY_.load(std::memory_order_relaxed);
+        nds_->TouchScreen(
+            static_cast<uint16_t>(x < 0 ? 0 : (x > kScreenW - 1 ? kScreenW - 1 : x)),
+            static_cast<uint16_t>(y < 0 ? 0 : (y > kScreenH - 1 ? kScreenH - 1 : y)));
+        wasTouching_ = true;
     } else if (wasTouching_) {
         nds_->ReleaseScreen();
+        wasTouching_ = false;
     }
-    wasTouching_ = touching;
 }
 
-bool Emulator::ShouldSkipFrame(const Config& cfg) {
+bool Emulator::ShouldSkipFrame() {
     const auto mode = static_cast<FrameSkipMode>(
-        std::clamp(static_cast<int>(cfg.frameSkipMode), 0, 2));
-    const int maxSkips = std::clamp(cfg.maxConsecutiveFrameSkips, 0, 9);
-    if (mode != lastFrameSkipMode_ ||
-        maxSkips != lastMaxConsecutiveFrameSkips_) {
+        std::clamp(frameSkipMode_.load(std::memory_order_relaxed), 0, 2));
+    const int maxSkips = std::clamp(frameSkipMax_.load(std::memory_order_relaxed), 0, 9);
+    const bool safeSkip = frameSkipSafe_.load(std::memory_order_relaxed);
+    const bool configChanged = mode != lastFrameSkipMode_ ||
+        maxSkips != lastMaxConsecutiveFrameSkips_;
+    if (configChanged) {
         lastFrameSkipMode_ = mode;
         lastMaxConsecutiveFrameSkips_ = maxSkips;
-        manualFrameSkipsRemaining_ = 0;
+        manualFrameSkipsRemaining_ = mode == FrameSkipMode::kManual ? maxSkips : 0;
         consecutiveFrameSkips_ = 0;
         automaticFrameSkipActive_ = false;
+        automaticSkipRamp_ = kAutoSkipInitialConsecutive;
     }
 
     if (mode == FrameSkipMode::kNone || maxSkips == 0) {
         manualFrameSkipsRemaining_ = 0;
         consecutiveFrameSkips_ = 0;
         automaticFrameSkipActive_ = false;
+        automaticSkipRamp_ = kAutoSkipInitialConsecutive;
         return false;
     }
 
@@ -875,21 +869,45 @@ bool Emulator::ShouldSkipFrame(const Config& cfg) {
     if (mode == FrameSkipMode::kManual) {
         wantsSkip = manualFrameSkipsRemaining_ > 0;
     } else {
-        // Se decide en cada fotograma segun cuanto se ha atrasado el hilo respecto a su reloj
-        // (pacingLagNs_), no con los FPS medidos en el ultimo segundo, que reaccionaban tarde
-        // y oscilaban. Con histeresis para no alternar saltos y dibujos.
-        if (pacingLagNs_ > kAutoSkipStartLagNs) {
-            automaticFrameSkipActive_ = true;
-        } else if (pacingLagNs_ < kAutoSkipStopLagNs) {
-            automaticFrameSkipActive_ = false;
+        // Se decide el salto del SIGUIENTE frame antes de que este termine, para que el
+        // render 3D que se lanza al final de este frame (VCount 215) corresponda al mismo
+        // frame que el 2D. Se proyecta el atraso del siguiente inicio con el tiempo que
+        // suele tardar un frame del mismo tipo (dibujado o saltado).
+        int64_t projectedLagNs = 0;
+        if (pacingActive_) {
+            const double estimate = autoSkipWorkEstimateNs_[currentFrameSkipped_ ? 1 : 0];
+            const double estimatedWorkNs = estimate > 0.0
+                ? estimate
+                : static_cast<double>(kFrameNs);
+            projectedLagNs = std::max<int64_t>(
+                0, pacingLagNs_ + static_cast<int64_t>(estimatedWorkNs) - kFrameNs);
         }
-        wantsSkip = automaticFrameSkipActive_ &&
-            consecutiveFrameSkips_ < maxSkips;
+
+        if (!automaticFrameSkipActive_) {
+            if (projectedLagNs > kAutoSkipStartLagNs) {
+                automaticFrameSkipActive_ = true;
+                automaticSkipRamp_ = kAutoSkipInitialConsecutive;
+            }
+        } else if (projectedLagNs < kAutoSkipStopLagNs) {
+            automaticFrameSkipActive_ = false;
+            automaticSkipRamp_ = kAutoSkipInitialConsecutive;
+        }
+
+        if (automaticFrameSkipActive_) {
+            const int allowedSkips = std::min(maxSkips, automaticSkipRamp_);
+            wantsSkip = consecutiveFrameSkips_ < allowedSkips;
+            // Si el tope inicial de saltos seguidos se queda corto y el atraso persiste,
+            // se permite un salto consecutivo mas (hasta el maximo configurado).
+            if (!wantsSkip && projectedLagNs > kAutoSkipStartLagNs &&
+                automaticSkipRamp_ < maxSkips) {
+                ++automaticSkipRamp_;
+            }
+        }
     }
 
     const bool captureActive = nds_ &&
         (nds_->GPU.CaptureEnable || (nds_->GPU.CaptureCnt & (1u << 31)));
-    const bool skip = wantsSkip && !(cfg.safeFrameSkip && captureActive);
+    const bool skip = wantsSkip && !(safeSkip && captureActive);
     if (skip) {
         ++consecutiveFrameSkips_;
         if (mode == FrameSkipMode::kManual)
@@ -905,23 +923,33 @@ bool Emulator::ShouldSkipFrame(const Config& cfg) {
 }
 
 void Emulator::RunOneFrame() {
+    // Serializa un frame completo frente a Reset/Savestate/FlushSave/reemplazo de nds_.
+    std::lock_guard<std::mutex> stepLk(emuStepMutex_);
     if (!nds_) return;
+    const int64_t frameStartNs = NowNs();
     const int newRate = pendingSampleRate_.exchange(0, std::memory_order_acquire);
-    if (newRate > 0 && newRate != cfg_.audioSampleRate) {
-        cfg_.audioSampleRate = newRate;
-        nds_->SPU.SetOutputSampleRate(static_cast<double>(newRate));
+    if (newRate > 0) {
+        bool rateChanged = false;
+        {
+            std::lock_guard<std::mutex> lk(configMutex_);
+            rateChanged = newRate != cfg_.audioSampleRate;
+            if (rateChanged) cfg_.audioSampleRate = newRate;
+        }
+        if (rateChanged) nds_->SPU.SetOutputSampleRate(static_cast<double>(newRate));
     }
 
-    ApplyPendingRuntimeSettings();
-    Config frameCfg;
-    {
-        std::lock_guard<std::mutex> lk(configMutex_);
-        frameCfg = cfg_;
-    }
-    const bool skipFrame = ShouldSkipFrame(frameCfg);
+    const bool skipFrame = currentFrameSkipped_;
+    if (skipFrame) skippedFramesCounter_.fetch_add(1, std::memory_order_relaxed);
+    const bool nextFrameSkip = ShouldSkipFrame();
+    // Los flags de salto deben estar fijados antes de aplicar ajustes en caliente:
+    // SetRenderSettings/SetThreaded consulta si el frame actual se salta.
     nds_->GPU.GetRenderer().SetFrameSkipped(skipFrame);
+    nds_->GPU.GetRenderer().SetNextFrameSkipped(nextFrameSkip);
+    ApplyPendingRuntimeSettings();
     ApplyInput();
+    const int64_t runStartNs = NowNs();
     nds_->RunFrame();
+    perfRunNs_ += NowNs() - runStartNs;
 
     // Sincronizacion de audio sin bloquear el hilo de emulacion: se ajusta ligeramente la
     // velocidad de remuestreo del SPU segun el nivel del buffer (buffer lleno -> se producen
@@ -948,11 +976,25 @@ void Emulator::RunOneFrame() {
         nds_->SPU.SetOutputSkew(1.0);
     }
 
-    if (skipFrame) return;
+    const auto finishFrame = [&]() {
+        const double workNs = static_cast<double>(NowNs() - frameStartNs);
+        double& estimate = autoSkipWorkEstimateNs_[skipFrame ? 1 : 0];
+        estimate = estimate <= 0.0
+            ? workNs
+            : estimate + (workNs - estimate) * kAutoSkipWorkSmoothing;
+        currentFrameSkipped_ = nextFrameSkip;
+    };
+
+    if (skipFrame) {
+        finishFrame();
+        return;
+    }
 
 #ifdef __ANDROID__
-    if (fastForward_.load(std::memory_order_relaxed)) return;
-
+    if (fastForward_.load(std::memory_order_relaxed)) {
+        finishFrame();
+        return;
+    }
 #endif
 
     void* top = nullptr; void* bottom = nullptr;
@@ -962,12 +1004,26 @@ void Emulator::RunOneFrame() {
             std::lock_guard<std::mutex> lk(cbMutex_);
             frameCb = frameCb_;
         }
-        if (frameCb) frameCb(static_cast<const uint32_t*>(top), static_cast<const uint32_t*>(bottom));
+        if (frameCb) {
+            const int64_t cbStartNs = NowNs();
+            frameCb(static_cast<const uint32_t*>(top), static_cast<const uint32_t*>(bottom));
+            perfCallbackNs_ += NowNs() - cbStartNs;
+        }
     }
+    finishFrame();
 }
 
 void Emulator::PaceFrame() {
-    if (fastForward_) {
+    const bool fastForward = fastForward_.load(std::memory_order_acquire);
+    if (fastForward != pacingFastForward_) {
+        // Al entrar o salir del avance rapido se reinicia el reloj de ritmo: evita
+        // arrastrar deuda del modo anterior (acelerones al salir, esperas al entrar).
+        pacingFastForward_ = fastForward;
+        nextFrameNs_ = NowNs();
+        pacingLagNs_ = 0;
+    }
+
+    if (fastForward) {
         const int mult = fastForwardMultiplier_.load(std::memory_order_relaxed);
         if (mult <= 0) {
             nextFrameNs_ = NowNs();
@@ -979,8 +1035,9 @@ void Emulator::PaceFrame() {
             const steady_clock::time_point deadline =
                 steady_clock::time_point(nanoseconds(nextFrameNs_));
             std::this_thread::sleep_until(deadline);
-        } else if (now - nextFrameNs_ > 100000000) {
-            nextFrameNs_ = now;
+            perfSleepNs_ += NowNs() - now;
+        } else if (now - nextFrameNs_ > kMaxCatchUpNs) {
+            nextFrameNs_ = now;  // mismo limite que el ritmo normal: sin rafagas irregulares
         }
         return;
     }
@@ -992,6 +1049,7 @@ void Emulator::PaceFrame() {
         const steady_clock::time_point deadline =
             steady_clock::time_point(nanoseconds(nextFrameNs_));
         std::this_thread::sleep_until(deadline);
+        perfSleepNs_ += NowNs() - now;
     } else if (now - nextFrameNs_ > kMaxCatchUpNs) {
         nextFrameNs_ = now;  // nos atrasamos mas de ~2 fotogramas: resincroniza sin acelerar
     }
@@ -1005,28 +1063,16 @@ void Emulator::RecordPresentFrame(int64_t durationNs) {
 void Emulator::ThreadMain() {
 #ifdef __ANDROID__
     ConfigureEmulationThread();
-    GraphicsContextMakeCurrent makeCurrent;
-    GraphicsContextRelease release;
-    {
-        std::lock_guard<std::mutex> lk(graphicsContextMutex_);
-        makeCurrent = graphicsContextMakeCurrent_;
-        release = graphicsContextRelease_;
-    }
-
-    Config localCfg;
-    {
-        std::lock_guard<std::mutex> configLk(configMutex_);
-        localCfg = cfg_;
-    }
-
-    bool graphicsContextCurrent = makeCurrent && makeCurrent();
-    graphicsContextCurrent_ = graphicsContextCurrent;
-    if (graphicsContextCurrent && nds_) {
-        __android_log_print(ANDROID_LOG_INFO, "PenguinDS", "Renderer selected: Software");
-    }
+    __android_log_print(ANDROID_LOG_INFO, "PenguinDS", "Renderer selected: Software");
 #endif
     nextFrameNs_ = NowNs();
+    pacingActive_ = true;
+    pacingFastForward_ = false;
+    skippedFramesCounter_.store(0, std::memory_order_relaxed);
     int64_t statsLastLogNs = nextFrameNs_;
+    int64_t perfLogElapsedNs = 0;
+    uint64_t perfLogFrames = 0;
+    uint64_t lastUnderrunFrames = audioUnderrunFrames_.load(std::memory_order_relaxed);
     uint32_t emuFrames = 0;
     int64_t emuWorkTotalNs = 0;
     std::array<int64_t, 120> emuFrameTimesNs{};
@@ -1035,31 +1081,51 @@ void Emulator::ThreadMain() {
     presentFrames_.store(0, std::memory_order_relaxed);
     presentWorkNs_.store(0, std::memory_order_relaxed);
     currentEmuFrameAvgMs_.store(0.0f, std::memory_order_relaxed);
+    currentEmuFrameP50Ms_.store(0.0f, std::memory_order_relaxed);
     currentEmuFrameP95Ms_.store(0.0f, std::memory_order_relaxed);
+    currentEmuFrameP99Ms_.store(0.0f, std::memory_order_relaxed);
+    currentCpuBusyPercent_.store(0.0f, std::memory_order_relaxed);
+    currentSkippedFrames_.store(0, std::memory_order_relaxed);
+    currentSkippedPercent_.store(0.0f, std::memory_order_relaxed);
 
     while (running_) {
         if (paused_) {
             std::unique_lock<std::mutex> lk(pauseMutex_);
             pauseCv_.wait(lk, [this] { return !paused_ || !running_; });
             nextFrameNs_ = NowNs();
+            pacingFastForward_ = false;
             pacingLagNs_ = 0;
+            automaticFrameSkipActive_ = false;
+            automaticSkipRamp_ = kAutoSkipInitialConsecutive;
+            consecutiveFrameSkips_ = 0;
+            autoSkipWorkEstimateNs_[0] = 0.0;
+            autoSkipWorkEstimateNs_[1] = 0.0;
             statsLastLogNs = nextFrameNs_;
+            perfLogElapsedNs = 0;
+            perfLogFrames = 0;
+            lastUnderrunFrames = audioUnderrunFrames_.load(std::memory_order_relaxed);
             emuFrames = 0;
             emuWorkTotalNs = 0;
             emuFrameTimeCount = 0;
             emuFrameTimeIndex = 0;
+            perfRunNs_ = perfCallbackNs_ = perfSleepNs_ = 0;
             presentFrames_.store(0, std::memory_order_relaxed);
             presentWorkNs_.store(0, std::memory_order_relaxed);
+            skippedFramesCounter_.store(0, std::memory_order_relaxed);
+            currentEmuFrameAvgMs_.store(0.0f, std::memory_order_relaxed);
+            currentEmuFrameP50Ms_.store(0.0f, std::memory_order_relaxed);
+            currentEmuFrameP95Ms_.store(0.0f, std::memory_order_relaxed);
+            currentEmuFrameP99Ms_.store(0.0f, std::memory_order_relaxed);
+            currentCpuBusyPercent_.store(0.0f, std::memory_order_relaxed);
+            currentSkippedFrames_.store(0, std::memory_order_relaxed);
+            currentSkippedPercent_.store(0.0f, std::memory_order_relaxed);
             continue;
         }
 
         const int64_t t0 = NowNs();
         // Retraso del inicio real respecto al previsto (lo usa el salto automatico).
         pacingLagNs_ = std::max<int64_t>(0, t0 - nextFrameNs_);
-        {
-            std::lock_guard<std::mutex> stepLk(emuStepMutex_);
-            RunOneFrame();
-        }
+        RunOneFrame();
         const int64_t t1 = NowNs();
 
         ++emuFrames;
@@ -1072,6 +1138,7 @@ void Emulator::ThreadMain() {
         if (elapsedNs >= 1000000000LL) {
             const uint32_t presFrames = presentFrames_.exchange(0, std::memory_order_relaxed);
             const int64_t presWorkTotalNs = presentWorkNs_.exchange(0, std::memory_order_relaxed);
+            const uint32_t skippedFrames = skippedFramesCounter_.exchange(0, std::memory_order_relaxed);
             const double secs = static_cast<double>(elapsedNs) / 1e9;
             const double emuFps = static_cast<double>(emuFrames) / secs;
             const double emuAvgMs = emuFrames > 0
@@ -1084,11 +1151,16 @@ void Emulator::ThreadMain() {
             std::array<int64_t, 120> sortedFrameTimes = emuFrameTimesNs;
             const size_t sortedCount = emuFrameTimeCount;
             std::sort(sortedFrameTimes.begin(), sortedFrameTimes.begin() + sortedCount);
-            const double emuP95Ms = sortedCount > 0
-                ? static_cast<double>(sortedFrameTimes[(sortedCount - 1) * 95 / 100]) / 1e6
-                : 0.0;
-            const double emuP99Ms = sortedCount > 0
-                ? static_cast<double>(sortedFrameTimes[(sortedCount - 1) * 99 / 100]) / 1e6
+            const auto percentileMs = [&](int pct) -> double {
+                return sortedCount > 0
+                    ? static_cast<double>(sortedFrameTimes[(sortedCount - 1) * pct / 100]) / 1e6
+                    : 0.0;
+            };
+            const double emuP50Ms = percentileMs(50);
+            const double emuP95Ms = percentileMs(95);
+            const double emuP99Ms = percentileMs(99);
+            const double skipPercent = emuFrames > 0
+                ? 100.0 * static_cast<double>(skippedFrames) / emuFrames
                 : 0.0;
             int64_t overLimitCount = 0;
             for (size_t i = 0; i < sortedCount; ++i) {
@@ -1101,15 +1173,46 @@ void Emulator::ThreadMain() {
             currentEmuFps_.store(static_cast<float>(emuFps), std::memory_order_relaxed);
             currentPresentFps_.store(static_cast<float>(presFps), std::memory_order_relaxed);
             currentEmuFrameAvgMs_.store(static_cast<float>(emuAvgMs), std::memory_order_relaxed);
+            currentEmuFrameP50Ms_.store(static_cast<float>(emuP50Ms), std::memory_order_relaxed);
             currentEmuFrameP95Ms_.store(static_cast<float>(emuP95Ms), std::memory_order_relaxed);
+            currentEmuFrameP99Ms_.store(static_cast<float>(emuP99Ms), std::memory_order_relaxed);
+            currentSkippedFrames_.store(skippedFrames, std::memory_order_relaxed);
+            currentSkippedPercent_.store(static_cast<float>(skipPercent), std::memory_order_relaxed);
 
+            perfLogElapsedNs += elapsedNs;
+            perfLogFrames += emuFrames;
+            if (perfLogElapsedNs >= kPerfLogIntervalNs) {
+                const double busyPct = perfLogElapsedNs > 0
+                    ? 100.0 * (1.0 - static_cast<double>(perfSleepNs_) /
+                                       static_cast<double>(perfLogElapsedNs))
+                    : 0.0;
+                currentCpuBusyPercent_.store(static_cast<float>(busyPct), std::memory_order_relaxed);
+                const uint64_t underrunNow = audioUnderrunFrames_.load(std::memory_order_relaxed);
+                const uint64_t underrunDelta = underrunNow >= lastUnderrunFrames
+                    ? underrunNow - lastUnderrunFrames : 0;
+                lastUnderrunFrames = underrunNow;
 #ifdef __ANDROID__
-            __android_log_print(ANDROID_LOG_INFO, "PenguinDS",
-                "Perf | Emu: %.1f fps (avg %.2f ms/frame, p95 %.2f, p99 %.2f, >16.715ms %.2f%%) | Present: %.1f fps (avg %.2f ms/frame)",
-                emuFps, emuAvgMs, emuP95Ms, emuP99Ms, overLimitPercent, presFps, presAvgMs);
+                __android_log_print(ANDROID_LOG_INFO, "PenguinDS",
+                    "Perf | Emu: %.1f fps (avg %.2f ms/frame, p50 %.2f, p95 %.2f, p99 %.2f, >16.715ms %.2f%%, skip %.1f%% = %u/s) | Present: %.1f fps (avg %.2f ms/frame)",
+                    emuFps, emuAvgMs, emuP50Ms, emuP95Ms, emuP99Ms, overLimitPercent,
+                    skipPercent, skippedFrames, presFps, presAvgMs);
+                if (perfLogFrames > 0 && perfLogElapsedNs > 0) {
+                    const double perFrame = 1.0 / (static_cast<double>(perfLogFrames) * 1e6);
+                    __android_log_print(ANDROID_LOG_INFO, "PenguinDS",
+                        "PerfPhases | RunFrame %.2f ms | callback %.2f ms | sleep %.2f ms | CPU ocupada %.0f%% (si ~100%% no hay margen) | audio underrun %llu frames",
+                        static_cast<double>(perfRunNs_) * perFrame,
+                        static_cast<double>(perfCallbackNs_) * perFrame,
+                        static_cast<double>(perfSleepNs_) * perFrame,
+                        busyPct,
+                        static_cast<unsigned long long>(underrunDelta));
+                }
 #else
-            (void)emuAvgMs; (void)presAvgMs;
+                (void)emuAvgMs; (void)presAvgMs; (void)underrunDelta;
 #endif
+                perfRunNs_ = perfCallbackNs_ = perfSleepNs_ = 0;
+                perfLogElapsedNs = 0;
+                perfLogFrames = 0;
+            }
             statsLastLogNs = t1;
             emuFrames = 0;
             emuWorkTotalNs = 0;
@@ -1117,14 +1220,9 @@ void Emulator::ThreadMain() {
 
         PaceFrame();
     }
+    pacingActive_ = false;
     currentEmuFps_.store(0.0f, std::memory_order_relaxed);
     currentPresentFps_.store(0.0f, std::memory_order_relaxed);
-#ifdef __ANDROID__
-    if (graphicsContextCurrent) {
-        if (release) release();
-    }
-    graphicsContextCurrent_ = false;
-#endif
 }
 
 void Emulator::ReadAudio(int16_t* out, int frames) {
@@ -1135,27 +1233,40 @@ void Emulator::ReadAudio(int16_t* out, int frames) {
         got = nds_->SPU.ReadOutput(out, frames);
     }
 
-    if (got > 0) {
-        lastAudioLeft_.store(out[(got - 1) * 2], std::memory_order_relaxed);
-        lastAudioRight_.store(out[(got - 1) * 2 + 1], std::memory_order_relaxed);
+    if (got >= frames) {
+        lastAudioLeft_.store(out[(frames - 1) * 2], std::memory_order_relaxed);
+        lastAudioRight_.store(out[(frames - 1) * 2 + 1], std::memory_order_relaxed);
         hasLastAudio_.store(true, std::memory_order_release);
-    }
-
-    int16_t left = hasLastAudio_.load(std::memory_order_acquire)
-        ? lastAudioLeft_.load(std::memory_order_relaxed) : 0;
-    int16_t right = hasLastAudio_.load(std::memory_order_acquire)
-        ? lastAudioRight_.load(std::memory_order_relaxed) : 0;
-    if (got < 1) {
-        for (int i = 0; i < frames; ++i) {
-            out[i * 2] = left;
-            out[i * 2 + 1] = right;
-        }
         return;
     }
-    for (int i = got; i < frames; ++i) {
-        out[i * 2] = left;
-        out[i * 2 + 1] = right;
+
+    const int missing = frames - got;
+    audioUnderrunFrames_.fetch_add(static_cast<uint64_t>(missing), std::memory_order_relaxed);
+
+    // Sin muestras suficientes: desvanecer la ultima muestra hacia silencio en vez de
+    // repetirla (DC) o cortar en seco; asi no hay clic audible al recuperarse.
+    int16_t left = 0, right = 0;
+    if (hasLastAudio_.load(std::memory_order_acquire)) {
+        if (got > 0) {
+            left = out[(got - 1) * 2];
+            right = out[(got - 1) * 2 + 1];
+        } else {
+            left = lastAudioLeft_.load(std::memory_order_relaxed);
+            right = lastAudioRight_.load(std::memory_order_relaxed);
+        }
     }
+    for (int i = 0; i < missing; ++i) {
+        const int factor = missing - 1 - i;  // (missing-1)/missing ... 0
+        out[(got + i) * 2] = factor > 0
+            ? static_cast<int16_t>((static_cast<int32_t>(left) * factor) / missing)
+            : 0;
+        out[(got + i) * 2 + 1] = factor > 0
+            ? static_cast<int16_t>((static_cast<int32_t>(right) * factor) / missing)
+            : 0;
+    }
+    hasLastAudio_.store(false, std::memory_order_release);
+    lastAudioLeft_.store(0, std::memory_order_relaxed);
+    lastAudioRight_.store(0, std::memory_order_relaxed);
 }
 
 void Emulator::OnNdsSaveWrite(const uint8_t* data, uint32_t len, uint32_t offset, uint32_t writeLen) {

@@ -330,6 +330,9 @@ public:
     virtual void Reset() = 0;
 
     virtual void RenderFrame() = 0;
+    // El frame que se mostraria a continuacion se salta: no se lanza el render 3D,
+    // pero se invalida la cache del renderer si esa escena no estaba ya en el buffer.
+    virtual void SkipRenderFrame() {}
     virtual void FinishRendering() {}
     virtual void RestartFrame() {};
 

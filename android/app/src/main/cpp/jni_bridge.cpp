@@ -1,7 +1,6 @@
 // Puente JNI: Kotlin (NativeBridge) <-> C++ (penguinds::Emulator + GlRenderer + Oboe)
 // Modificado por PenguinDS (2026-12-15): retiro de la seleccion OpenGL del motor; conserva la presentacion GLES.
 #include <android/log.h>
-#include <EGL/egl.h>
 #include <fcntl.h>
 #include <jni.h>
 #include <sys/mman.h>
@@ -38,6 +37,9 @@ bool                             g_screenLayoutReady = false;
 bool                             g_romLoaded = false;
 std::atomic<bool>                g_audioEnabled{true};
 std::atomic<bool>                g_emulationActive{false};
+// Copia atomica de micSource: el callback de micro corre en el hilo de audio/emulacion
+// mientras la UI puede cambiar la fuente desde configureEngine/setMicSource.
+std::atomic<int>                 g_micSource{static_cast<int>(penguinds::MicSource::kSilence)};
 penguinds::Config                    g_lastConfig;
 
 std::mutex g_renderTargetMutex;
@@ -45,11 +47,6 @@ jobject    g_renderTarget = nullptr;
 jmethodID  g_requestRenderMid = nullptr;
 jmethodID  g_captureScreenshotMid = nullptr;
 jmethodID  g_screenshotReadyMid = nullptr;
-std::mutex g_eglMutex;
-EGLDisplay g_emuEglDisplay = EGL_NO_DISPLAY;
-EGLContext g_emuEglContext = EGL_NO_CONTEXT;
-EGLSurface g_emuEglSurface = EGL_NO_SURFACE;
-std::atomic<bool> g_emuEglReady{false};
 
 struct JniThreadAttacher {
     bool attached = false;
@@ -92,102 +89,6 @@ void OnFrameReady(const uint32_t* top, const uint32_t* bottom) {
     if (env->ExceptionCheck()) env->ExceptionClear();
 }
 
-bool MakeEmulationEglCurrent() {
-    std::lock_guard<std::mutex> lk(g_eglMutex);
-    if (!g_emuEglReady.load(std::memory_order_acquire)) return false;
-    return eglMakeCurrent(
-        g_emuEglDisplay, g_emuEglSurface, g_emuEglSurface, g_emuEglContext) == EGL_TRUE;
-}
-
-void ReleaseEmulationEglCurrent() {
-    std::lock_guard<std::mutex> lk(g_eglMutex);
-    if (g_emuEglDisplay != EGL_NO_DISPLAY) {
-        eglMakeCurrent(g_emuEglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-    }
-}
-
-bool CreateEmulationEglContext() {
-    std::lock_guard<std::mutex> lk(g_eglMutex);
-    if (g_emuEglReady.load(std::memory_order_acquire)) return true;
-
-    const EGLDisplay display = eglGetCurrentDisplay();
-    const EGLContext shareContext = eglGetCurrentContext();
-    if (display == EGL_NO_DISPLAY || shareContext == EGL_NO_CONTEXT) {
-        LOGE("Cannot create emulation EGL context: no current GLSurfaceView context");
-        return false;
-    }
-
-    EGLint configId = 0;
-    if (eglQueryContext(display, shareContext, EGL_CONFIG_ID, &configId) != EGL_TRUE) {
-        LOGE("Cannot query GLSurfaceView EGL config: 0x%x", eglGetError());
-        return false;
-    }
-
-    const EGLint configAttrs[] = {EGL_CONFIG_ID, configId, EGL_NONE};
-    EGLConfig config = nullptr;
-    EGLint configCount = 0;
-    if (eglChooseConfig(display, configAttrs, &config, 1, &configCount) != EGL_TRUE ||
-        configCount != 1) {
-        LOGE("Cannot find GLSurfaceView EGL config %d", configId);
-        return false;
-    }
-
-    EGLint surfaceType = 0;
-    if (eglGetConfigAttrib(display, config, EGL_SURFACE_TYPE, &surfaceType) != EGL_TRUE) {
-        LOGE("Cannot query EGL surface capabilities: 0x%x", eglGetError());
-        return false;
-    }
-
-    EGLSurface surface = EGL_NO_SURFACE;
-    if ((surfaceType & EGL_PBUFFER_BIT) != 0) {
-        const EGLint pbufferAttrs[] = {EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE};
-        surface = eglCreatePbufferSurface(display, config, pbufferAttrs);
-    }
-
-    const EGLint contextAttrs[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
-    EGLContext context = eglCreateContext(display, config, shareContext, contextAttrs);
-    if (context == EGL_NO_CONTEXT) {
-        if (surface != EGL_NO_SURFACE) eglDestroySurface(display, surface);
-        LOGE("Cannot create shared GLES context: 0x%x", eglGetError());
-        return false;
-    }
-
-    g_emuEglDisplay = display;
-    g_emuEglContext = context;
-    g_emuEglSurface = surface;
-    g_emuEglReady.store(true, std::memory_order_release);
-    LOGI("Created shared GLES context for the emulation thread");
-    return true;
-}
-
-void DestroyEmulationEglContext() {
-    std::lock_guard<std::mutex> lk(g_eglMutex);
-    if (g_emuEglDisplay != EGL_NO_DISPLAY) {
-        if (eglGetCurrentContext() == g_emuEglContext) {
-            eglMakeCurrent(g_emuEglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-        }
-        if (g_emuEglSurface != EGL_NO_SURFACE &&
-            eglDestroySurface(g_emuEglDisplay, g_emuEglSurface) != EGL_TRUE) {
-            LOGE("Failed to destroy emulation EGL surface: 0x%x", eglGetError());
-        }
-        if (g_emuEglContext != EGL_NO_CONTEXT &&
-            eglDestroyContext(g_emuEglDisplay, g_emuEglContext) != EGL_TRUE) {
-            LOGE("Failed to destroy emulation EGL context: 0x%x", eglGetError());
-        }
-    }
-    g_emuEglDisplay = EGL_NO_DISPLAY;
-    g_emuEglContext = EGL_NO_CONTEXT;
-    g_emuEglSurface = EGL_NO_SURFACE;
-    g_emuEglReady.store(false, std::memory_order_release);
-}
-
-void InstallEmulationEglCallbacks() {
-    if (g_emu && g_emuEglReady.load(std::memory_order_acquire)) {
-        g_emu->SetGraphicsContextCallbacks(
-            MakeEmulationEglCurrent, ReleaseEmulationEglCurrent);
-    }
-}
-
 void BindMicCallbacks(penguinds::Emulator* emu) {
     if (!emu) return;
     emu->SetMicCallbacks(
@@ -196,7 +97,9 @@ void BindMicCallbacks(penguinds::Emulator* emu) {
         },
         [](bool active) {
             if (!g_mic) return;
-            if (active && g_lastConfig.micSource == penguinds::MicSource::kDevice) {
+            const bool useDevice =
+                g_micSource.load(std::memory_order_relaxed) == static_cast<int>(penguinds::MicSource::kDevice);
+            if (active && useDevice) {
                 g_mic->Start();
             } else {
                 g_mic->Stop();
@@ -211,6 +114,8 @@ void UnmapRomBuffer(uint8_t* data, size_t length) noexcept {
     }
 }
 
+constexpr size_t kMaxRomBytes = 512u * 1024u * 1024u;
+
 penguinds::RomBuffer ReadWholeFd(int fd, uint32_t& outSize) {
     lseek(fd, 0, SEEK_SET);
     struct stat st{};
@@ -221,7 +126,7 @@ penguinds::RomBuffer ReadWholeFd(int fd, uint32_t& outSize) {
         }
         if (st.st_size > 0) {
             size_t len = (size_t)st.st_size;
-            if (len > 512u * 1024u * 1024u) {
+            if (len > kMaxRomBytes) {
                 LOGE("ReadWholeFd: ROM exceeds the 512 MiB core limit");
                 return nullptr;
             }
@@ -264,6 +169,10 @@ penguinds::RomBuffer ReadWholeFd(int fd, uint32_t& outSize) {
             break;
         }
         if (r == 0) break;
+        if (v.size() + (size_t)r > kMaxRomBytes) {
+            LOGE("ReadWholeFd: stream ROM exceeds the 512 MiB core limit");
+            return nullptr;
+        }
         v.insert(v.end(), tmp, tmp + r);
     }
     if (v.empty()) {
@@ -307,7 +216,6 @@ Java_com_penguinds_emu_NativeBridge_init(JNIEnv* env, jobject, jstring dataDir, 
     g_lastConfig.useJit = (useJit == JNI_TRUE);
     g_lastConfig.threadedRender = true;
     g_emu = std::make_unique<penguinds::Emulator>(g_lastConfig);
-    InstallEmulationEglCallbacks();
     g_audio = std::make_unique<AudioOutput>();
     g_mic = std::make_unique<MicInput>();
     BindMicCallbacks(g_emu.get());
@@ -367,7 +275,9 @@ Java_com_penguinds_emu_NativeBridge_configureEngine(
     g_lastConfig.arm9BiosPath = ToStd(env, arm9BiosPath);
     g_lastConfig.arm7BiosPath = ToStd(env, arm7BiosPath);
     g_lastConfig.firmwarePath = ToStd(env, firmwarePath);
-    g_lastConfig.micSource = static_cast<penguinds::MicSource>(std::clamp<int>(micSource, 0, 2));
+    const int clampedMicSource = std::clamp<int>(micSource, 0, 2);
+    g_lastConfig.micSource = static_cast<penguinds::MicSource>(clampedMicSource);
+    g_micSource.store(clampedMicSource, std::memory_order_relaxed);
 
     if (g_emu) {
         g_emu->ApplyConfig(g_lastConfig);
@@ -485,9 +395,11 @@ Java_com_penguinds_emu_NativeBridge_setAudioLatency(JNIEnv*, jobject, jint laten
 
 JNIEXPORT void JNICALL
 Java_com_penguinds_emu_NativeBridge_setMicSource(JNIEnv*, jobject, jint micSource) {
-    g_lastConfig.micSource = static_cast<penguinds::MicSource>(std::clamp<int>(micSource, 0, 2));
+    const int clampedMicSource = std::clamp<int>(micSource, 0, 2);
+    g_lastConfig.micSource = static_cast<penguinds::MicSource>(clampedMicSource);
+    g_micSource.store(clampedMicSource, std::memory_order_relaxed);
     if (g_emu) g_emu->SetMicSource(g_lastConfig.micSource);
-    if (g_mic && g_lastConfig.micSource != penguinds::MicSource::kDevice) {
+    if (g_mic && clampedMicSource != static_cast<int>(penguinds::MicSource::kDevice)) {
         g_mic->Stop();
     }
 }
@@ -598,8 +510,6 @@ Java_com_penguinds_emu_NativeBridge_setRenderTarget(JNIEnv* env, jobject, jobjec
 JNIEXPORT void JNICALL
 Java_com_penguinds_emu_NativeBridge_onGlSurfaceCreated(JNIEnv*, jobject) {
     g_glRenderer.OnSurfaceCreated();
-    CreateEmulationEglContext();
-    InstallEmulationEglCallbacks();
 }
 
 JNIEXPORT void JNICALL
@@ -609,7 +519,7 @@ Java_com_penguinds_emu_NativeBridge_onGlSurfaceChanged(JNIEnv*, jobject, jint wi
 
 JNIEXPORT void JNICALL
 Java_com_penguinds_emu_NativeBridge_onGlDrawFrame(JNIEnv* env, jobject) {
-    const int64_t drawNs = g_glRenderer.OnDrawFrame(!g_emulationActive.load());
+    const int64_t drawNs = g_glRenderer.OnDrawFrame();
     if (drawNs > 0 && g_emu) {
         g_emu->RecordPresentFrame(drawNs);
     }
@@ -753,15 +663,14 @@ Java_com_penguinds_emu_NativeBridge_destroy(JNIEnv* env, jobject) {
             g_screenshotReadyMid = nullptr;
         }
     }
-    if (g_mic) g_mic->Stop();
     if (g_audio) g_audio->Stop();
     if (g_emu) {
         if (g_romLoaded) g_emu->FlushSave();
         g_emu->Stop();
     }
+    if (g_mic) g_mic->Stop();
     g_glRenderer.ResetFrames();
     g_emu.reset();
-    DestroyEmulationEglContext();
     g_audio.reset();
     g_mic.reset();
     g_romLoaded = false;

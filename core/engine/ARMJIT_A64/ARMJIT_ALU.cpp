@@ -103,22 +103,26 @@ void Compiler::Comp_RegShiftImm(int op, int amount, bool S, Op2& op2, ARM64Reg t
         S = false;
 
     CPSRDirty |= S;
-    
+
+    // tmp puede coincidir con Rm (p. ej. W0), lo que corromperia el operando
+    // antes de construir el Op2 resultante. W1 nunca lo asigna el RegCache.
+    ARM64Reg scratch = (tmp == op2.Reg.Rm) ? W1 : tmp;
+
     switch (op)
     {
     case 0: // LSL
         if (S && amount)
         {
-            UBFX(tmp, op2.Reg.Rm, 32 - amount, 1);
-            BFI(RCPSR, tmp, 29, 1);
+            UBFX(scratch, op2.Reg.Rm, 32 - amount, 1);
+            BFI(RCPSR, scratch, 29, 1);
         }
         op2 = Op2(op2.Reg.Rm, ST_LSL, amount);
         return;
     case 1: // LSR
         if (S)
         {
-            UBFX(tmp, op2.Reg.Rm, (amount ? amount : 32) - 1, 1);
-            BFI(RCPSR, tmp, 29, 1);
+            UBFX(scratch, op2.Reg.Rm, (amount ? amount : 32) - 1, 1);
+            BFI(RCPSR, scratch, 29, 1);
         }
         if (amount == 0)
         {
@@ -130,28 +134,28 @@ void Compiler::Comp_RegShiftImm(int op, int amount, bool S, Op2& op2, ARM64Reg t
     case 2: // ASR
         if (S)
         {
-            UBFX(tmp, op2.Reg.Rm, (amount ? amount : 32) - 1, 1);
-            BFI(RCPSR, tmp, 29, 1);
+            UBFX(scratch, op2.Reg.Rm, (amount ? amount : 32) - 1, 1);
+            BFI(RCPSR, scratch, 29, 1);
         }
         op2 = Op2(op2.Reg.Rm, ST_ASR, amount ? amount : 31);
         return;
     case 3: // ROR
         if (amount == 0)
         {
-            UBFX(tmp, RCPSR, 29, 1);
-            LSL(tmp, tmp, 31);
+            UBFX(scratch, RCPSR, 29, 1);
+            LSL(scratch, scratch, 31);
             if (S)
                 BFI(RCPSR, op2.Reg.Rm, 29, 1);
-            ORR(tmp, tmp, op2.Reg.Rm, ArithOption(tmp, ST_LSR, 1));
+            ORR(scratch, scratch, op2.Reg.Rm, ArithOption(scratch, ST_LSR, 1));
 
-            op2 = Op2(tmp, ST_LSL, 0);
+            op2 = Op2(scratch, ST_LSL, 0);
         }
         else
         {
             if (S)
             {
-                UBFX(tmp, op2.Reg.Rm, amount - 1, 1);
-                BFI(RCPSR, tmp, 29, 1);
+                UBFX(scratch, op2.Reg.Rm, amount - 1, 1);
+                BFI(RCPSR, scratch, 29, 1);
             }
             op2 = Op2(op2.Reg.Rm, ST_ROR, amount);
         }
@@ -275,10 +279,7 @@ void Compiler::Comp_Arithmetic(int op, bool S, ARM64Reg rd, ARM64Reg rn, Op2 op2
         else
         {
             if (op2.IsImm)
-            {
-                MOVI2R(W2, op2.Imm);
                 SUBI2R(rd, rn, op2.Imm, W0);
-            }
             else
                 SUB(rd, rn, op2.Reg.Rm, op2.ToArithOption());
         }
@@ -617,8 +618,15 @@ void Compiler::Comp_Mul_Mla(bool S, bool mla, ARM64Reg rd, ARM64Reg rm, ARM64Reg
     }
     else
     {
-        CLS(W0, rs);
-        Comp_AddCycles_CI(mla ? 1 : 0, W0, ArithOption(W0, ST_LSR, 3));
+        // ARM7 timing depends on the number of significant bytes of rs
+        // (with sign extension for signed multiplies).
+        ASR(W1, rs, 31);
+        EOR(W0, rs, W1);
+        CLZ(W0, W0);
+        MOVI2R(W1, 31);
+        SUBS(W0, W1, W0);
+        CSEL(W0, W0, WZR, CC_GE);
+        Comp_AddCycles_CI(mla ? 2 : 1, W0, ArithOption(W0, ST_LSR, 3));
     }
 
     if (mla)
@@ -651,10 +659,18 @@ void Compiler::A_Comp_Mul_Long()
     else
     {
         if (sign)
-            CLS(W0, rs);
+        {
+            ASR(W1, rs, 31);
+            EOR(W0, rs, W1);
+        }
         else
-            CLZ(W0, rs);
-        Comp_AddCycles_CI(0, W0, ArithOption(W0, ST_LSR, 3));
+            MOV(W0, rs);
+
+        CLZ(W0, W0);
+        MOVI2R(W1, 31);
+        SUBS(W0, W1, W0);
+        CSEL(W0, W0, WZR, CC_GE);
+        Comp_AddCycles_CI(2, W0, ArithOption(W0, ST_LSR, 3));
     }
 
     if (add)
@@ -853,7 +869,7 @@ void Compiler::T_Comp_ALU()
     
     if ((op >= 0x2 && op <= 0x4) || op == 0x7)
         Comp_AddCycles_CI(1);
-    else
+    else if (op != 0xD) // MUL adds its own (variable) cycles in Comp_Mul_Mla
         Comp_AddCycles_C();
 
     switch (op)
@@ -900,7 +916,9 @@ void Compiler::T_Comp_ALU()
         Comp_Logical(0xC, true, rd, rd, Op2(rs));
         break;
     case 0xD:
-        Comp_Mul_Mla(true, false, rd, rd, rs, INVALID_REG);
+        // The interpreter (T_MUL_REG) bases the cycles on Rd, which is also
+        // the destination; the product is commutative so swap rm/rs.
+        Comp_Mul_Mla(true, false, rd, rs, rd, INVALID_REG);
         break;
     case 0xE:
         Comp_Logical(0xE, true, rd, rd, Op2(rs));

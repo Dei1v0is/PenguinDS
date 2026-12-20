@@ -325,7 +325,8 @@ void SoftRenderer2D::DrawScanline_BGOBJ(u32 line, u32* dst)
             *(u64*)&BGOBJLine[i] = 0;
     }
 
-    if (GPU2D.DispCnt & 0xE000)
+    WindowChecksActive = (GPU2D.DispCnt & 0xE000) != 0;
+    if (WindowChecksActive)
         GPU2D.CalculateWindowMask(WindowMask, OBJWindow);
     else
         memset(WindowMask, 0xFF, 256);
@@ -346,14 +347,20 @@ void SoftRenderer2D::DrawScanline_BGOBJ(u32 line, u32* dst)
     }
 
     // color special effects
-    // can likely be optimized
-
-    for (int i = 0; i < 256; i++)
+    if (GPU2D.BlendCnt == 0)
     {
-        u32 val1 = BGOBJLine[i];
-        u32 val2 = BGOBJLine[256+i];
+        // No blending/brightness effects enabled: ColorComposite() always returns val1.
+        memcpy(dst, BGOBJLine, 256 * sizeof(u32));
+    }
+    else
+    {
+        for (int i = 0; i < 256; i++)
+        {
+            u32 val1 = BGOBJLine[i];
+            u32 val2 = BGOBJLine[256+i];
 
-        dst[i] = ColorComposite(i, val1, val2);
+            dst[i] = ColorComposite(i, val1, val2);
+        }
     }
 }
 
@@ -375,7 +382,7 @@ void SoftRenderer2D::DrawBG_3D()
         u32 c = Parent.Output3D[i];
 
         if ((c >> 24) == 0) continue;
-        if (!(WindowMask[i] & 0x01)) continue;
+        if (WindowChecksActive && !(WindowMask[i] & 0x01)) continue;
 
         BGOBJLine[i+256] = BGOBJLine[i];
         BGOBJLine[i] = c | 0x40000000;
@@ -384,6 +391,15 @@ void SoftRenderer2D::DrawBG_3D()
 
 template<bool mosaic>
 void SoftRenderer2D::DrawBG_Text(u32 line, u32 bgnum)
+{
+    if (WindowChecksActive)
+        DrawBG_TextImpl<mosaic, true>(line, bgnum);
+    else
+        DrawBG_TextImpl<mosaic, false>(line, bgnum);
+}
+
+template<bool mosaic, bool windows>
+void SoftRenderer2D::DrawBG_TextImpl(u32 line, u32 bgnum)
 {
     // workaround for backgrounds missing on aarch64 with lto build
     asm volatile ("" : : : "memory");
@@ -401,13 +417,6 @@ void SoftRenderer2D::DrawBG_Text(u32 line, u32 bgnum)
         yoff += GPU2D.BGMosaicLine;
     else
         yoff += line;
-    /*u16 yoff = GPU2D.BGYPos[bgnum] + line;
-
-    if (bgcnt & (1<<6))
-    {
-        // vertical mosaic
-        yoff -= GPU2D.BGMosaicY;
-    }*/
 
     u32 widexmask = (bgcnt & (1<<14)) ? 0x100 : 0;
 
@@ -442,115 +451,152 @@ void SoftRenderer2D::DrawBG_Text(u32 line, u32 bgnum)
     else
         tilemapaddr += ((yoff & 0xF8) << 3);
 
-    u16 curtile;
-    u16* curpal;
-    u32 pixelsaddr;
-    u8 color;
-    u32 lastxpos;
+    const u32 bgflag = 0x01000000u << bgnum;
+    const u32 bgbit = 1u << bgnum;
+    const u32 yrow = yoff & 0x7;
 
-    if (bgcnt & (1<<7))
+    if constexpr (!mosaic)
     {
-        // 256-color
-
-        // preload shit as needed
-        if ((xoff & 0x7) || mosaic)
+        // Tile-based path: a tilemap entry is fetched once per 8 pixels instead of
+        // checking for tile boundaries and recomputing the tile address per pixel.
+        if (bgcnt & (1<<7))
         {
-            curtile = *(u16*)&bgvram[(tilemapaddr + ((xoff & 0xF8) >> 2) + ((xoff & widexmask) << 3)) & bgvrammask];
-
-            if (extpal) curpal = GPU2D.GetBGExtPal(extpalslot, curtile>>12);
-            else        curpal = pal;
-
-            pixelsaddr = tilesetaddr + ((curtile & 0x03FF) << 6)
-                                     + (((curtile & (1<<11)) ? (7-(yoff&0x7)) : (yoff&0x7)) << 3);
-        }
-
-        if (mosaic) lastxpos = xoff;
-
-        for (int i = 0; i < 256; i++)
-        {
-            u32 xpos;
-            if (mosaic) xpos = xoff - CurBGXMosaicTable[i];
-            else        xpos = xoff;
-
-            if ((!mosaic && (!(xpos & 0x7))) ||
-                (mosaic && ((xpos >> 3) != (lastxpos >> 3))))
+            // 256-color
+            int i = 0;
+            u32 xpos = xoff;
+            while (i < 256)
             {
-                // load a new tile
-                curtile = *(u16*)&bgvram[(tilemapaddr + ((xpos & 0xF8) >> 2) + ((xpos & widexmask) << 3)) & bgvrammask];
+                u16 curtile = *(u16*)&bgvram[(tilemapaddr + ((xpos & 0xF8) >> 2) + ((xpos & widexmask) << 3)) & bgvrammask];
 
+                u16* curpal;
                 if (extpal) curpal = GPU2D.GetBGExtPal(extpalslot, curtile>>12);
                 else        curpal = pal;
 
-                pixelsaddr = tilesetaddr + ((curtile & 0x03FF) << 6)
-                                         + (((curtile & (1<<11)) ? (7-(yoff&0x7)) : (yoff&0x7)) << 3);
+                u32 pixelsaddr = tilesetaddr + ((curtile & 0x03FF) << 6)
+                                 + (((curtile & (1<<11)) ? (7-yrow) : yrow) << 3);
+                bool xflip = (curtile & (1<<10)) != 0;
 
-                if (mosaic) lastxpos = xpos;
+                u32 count = 8 - (xpos & 7);
+                if (count > (u32)(256 - i)) count = (u32)(256 - i);
+
+                for (u32 k = 0; k < count; k++, i++, xpos++)
+                {
+                    if constexpr (windows)
+                    {
+                        if (!(WindowMask[i] & bgbit)) continue;
+                    }
+                    u32 tilexoff = xflip ? (7 - (xpos & 7)) : (xpos & 7);
+                    u8 color = bgvram[(pixelsaddr + tilexoff) & bgvrammask];
+                    if (color)
+                        DrawPixel(&BGOBJLine[i], curpal[color], bgflag);
+                }
             }
-
-            // draw pixel
-            if (WindowMask[i] & (1<<bgnum))
+        }
+        else
+        {
+            // 16-color
+            int i = 0;
+            u32 xpos = xoff;
+            while (i < 256)
             {
-                u32 tilexoff = (curtile & (1<<10)) ? (7-(xpos&0x7)) : (xpos&0x7);
-                color = bgvram[(pixelsaddr + tilexoff) & bgvrammask];
+                u16 curtile = *(u16*)&bgvram[(tilemapaddr + ((xpos & 0xF8) >> 2) + ((xpos & widexmask) << 3)) & bgvrammask];
+                u16* curpal = pal + ((curtile & 0xF000) >> 8);
+                u32 pixelsaddr = tilesetaddr + ((curtile & 0x03FF) << 5)
+                                 + (((curtile & (1<<11)) ? (7-yrow) : yrow) << 2);
+                bool xflip = (curtile & (1<<10)) != 0;
 
-                if (color)
-                    DrawPixel(&BGOBJLine[i], curpal[color], 0x01000000<<bgnum);
+                u32 count = 8 - (xpos & 7);
+                if (count > (u32)(256 - i)) count = (u32)(256 - i);
+
+                for (u32 k = 0; k < count; k++, i++, xpos++)
+                {
+                    if constexpr (windows)
+                    {
+                        if (!(WindowMask[i] & bgbit)) continue;
+                    }
+                    u32 tilexoff = xflip ? (7 - (xpos & 7)) : (xpos & 7);
+                    u8 color = bgvram[(pixelsaddr + (tilexoff >> 1)) & bgvrammask];
+                    color = (tilexoff & 1) ? (color >> 4) : (color & 0x0F);
+                    if (color)
+                        DrawPixel(&BGOBJLine[i], curpal[color], bgflag);
+                }
             }
-
-            xoff++;
         }
     }
     else
     {
-        // 16-color
+        u16 curtile = 0;
+        u16* curpal = nullptr;
+        u32 pixelsaddr = 0;
+        u8 color;
+        u32 lastxpos = xoff;
 
-        // preload shit as needed
-        if ((xoff & 0x7) || mosaic)
+        if (bgcnt & (1<<7))
         {
+            // 256-color (mosaic)
+            curtile = *(u16*)&bgvram[(tilemapaddr + ((xoff & 0xF8) >> 2) + ((xoff & widexmask) << 3)) & bgvrammask];
+            if (extpal) curpal = GPU2D.GetBGExtPal(extpalslot, curtile>>12);
+            else        curpal = pal;
+            pixelsaddr = tilesetaddr + ((curtile & 0x03FF) << 6)
+                                     + (((curtile & (1<<11)) ? (7-yrow) : yrow) << 3);
+
+            for (int i = 0; i < 256; i++)
+            {
+                u32 xpos = xoff - CurBGXMosaicTable[i];
+
+                if ((xpos >> 3) != (lastxpos >> 3))
+                {
+                    curtile = *(u16*)&bgvram[(tilemapaddr + ((xpos & 0xF8) >> 2) + ((xpos & widexmask) << 3)) & bgvrammask];
+                    if (extpal) curpal = GPU2D.GetBGExtPal(extpalslot, curtile>>12);
+                    else        curpal = pal;
+                    pixelsaddr = tilesetaddr + ((curtile & 0x03FF) << 6)
+                                             + (((curtile & (1<<11)) ? (7-yrow) : yrow) << 3);
+                    lastxpos = xpos;
+                }
+
+                if (!windows || (WindowMask[i] & bgbit))
+                {
+                    u32 tilexoff = (curtile & (1<<10)) ? (7-(xpos&0x7)) : (xpos&0x7);
+                    color = bgvram[(pixelsaddr + tilexoff) & bgvrammask];
+                    if (color)
+                        DrawPixel(&BGOBJLine[i], curpal[color], bgflag);
+                }
+
+                xoff++;
+            }
+        }
+        else
+        {
+            // 16-color (mosaic)
             curtile = *(u16*)&bgvram[((tilemapaddr + ((xoff & 0xF8) >> 2) + ((xoff & widexmask) << 3))) & bgvrammask];
             curpal = pal + ((curtile & 0xF000) >> 8);
             pixelsaddr = tilesetaddr + ((curtile & 0x03FF) << 5)
-                                     + (((curtile & (1<<11)) ? (7-(yoff&0x7)) : (yoff&0x7)) << 2);
-        }
+                                     + (((curtile & (1<<11)) ? (7-yrow) : yrow) << 2);
 
-        if (mosaic) lastxpos = xoff;
-
-        for (int i = 0; i < 256; i++)
-        {
-            u32 xpos;
-            if (mosaic) xpos = xoff - CurBGXMosaicTable[i];
-            else        xpos = xoff;
-
-            if ((!mosaic && (!(xpos & 0x7))) ||
-                (mosaic && ((xpos >> 3) != (lastxpos >> 3))))
+            for (int i = 0; i < 256; i++)
             {
-                // load a new tile
-                curtile = *(u16*)&bgvram[(tilemapaddr + ((xpos & 0xF8) >> 2) + ((xpos & widexmask) << 3)) & bgvrammask];
-                curpal = pal + ((curtile & 0xF000) >> 8);
-                pixelsaddr = tilesetaddr + ((curtile & 0x03FF) << 5)
-                                         + (((curtile & (1<<11)) ? (7-(yoff&0x7)) : (yoff&0x7)) << 2);
+                u32 xpos = xoff - CurBGXMosaicTable[i];
 
-                if (mosaic) lastxpos = xpos;
-            }
-
-            // draw pixel
-            if (WindowMask[i] & (1<<bgnum))
-            {
-                u32 tilexoff = (curtile & (1<<10)) ? (7-(xpos&0x7)) : (xpos&0x7);
-                if (tilexoff & 0x1)
+                if ((xpos >> 3) != (lastxpos >> 3))
                 {
-                    color = bgvram[(pixelsaddr + (tilexoff >> 1)) & bgvrammask] >> 4;
-                }
-                else
-                {
-                    color = bgvram[(pixelsaddr + (tilexoff >> 1)) & bgvrammask] & 0x0F;
+                    curtile = *(u16*)&bgvram[(tilemapaddr + ((xpos & 0xF8) >> 2) + ((xpos & widexmask) << 3)) & bgvrammask];
+                    curpal = pal + ((curtile & 0xF000) >> 8);
+                    pixelsaddr = tilesetaddr + ((curtile & 0x03FF) << 5)
+                                             + (((curtile & (1<<11)) ? (7-yrow) : yrow) << 2);
+                    lastxpos = xpos;
                 }
 
-                if (color)
-                    DrawPixel(&BGOBJLine[i], curpal[color], 0x01000000<<bgnum);
-            }
+                if (!windows || (WindowMask[i] & bgbit))
+                {
+                    u32 tilexoff = (curtile & (1<<10)) ? (7-(xpos&0x7)) : (xpos&0x7);
+                    color = bgvram[(pixelsaddr + (tilexoff >> 1)) & bgvrammask];
+                    color = (tilexoff & 1) ? (color >> 4) : (color & 0x0F);
+                    if (color)
+                        DrawPixel(&BGOBJLine[i], curpal[color], bgflag);
+                }
 
-            xoff++;
+                xoff++;
+            }
         }
     }
 }

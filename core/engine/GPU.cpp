@@ -592,6 +592,8 @@ void GPU::MapVRAM_AB(u32 bank, u8 cnt) noexcept
 
     if (oldcnt == cnt) return;
 
+    VRAMMapGeneration++;
+
     u8 oldofs = (oldcnt >> 3) & 0x3;
     u8 ofs = (cnt >> 3) & 0x3;
     u32 bankmask = 1 << bank;
@@ -655,6 +657,8 @@ void GPU::MapVRAM_CD(u32 bank, u8 cnt) noexcept
     VRAMCNT[bank] = cnt;
 
     if (oldcnt == cnt) return;
+
+    VRAMMapGeneration++;
 
     VRAMSTAT &= ~(1 << (bank-2));
 
@@ -751,6 +755,8 @@ void GPU::MapVRAM_E(u32 bank, u8 cnt) noexcept
 
     if (oldcnt == cnt) return;
 
+    VRAMMapGeneration++;
+
     u32 bankmask = 1 << bank;
 
     if (oldcnt & (1<<7))
@@ -818,6 +824,8 @@ void GPU::MapVRAM_FG(u32 bank, u8 cnt) noexcept
     VRAMCNT[bank] = cnt;
 
     if (oldcnt == cnt) return;
+
+    VRAMMapGeneration++;
 
     u8 oldofs = (oldcnt >> 3) & 0x7;
     u8 ofs = (cnt >> 3) & 0x7;
@@ -927,6 +935,8 @@ void GPU::MapVRAM_H(u32 bank, u8 cnt) noexcept
 
     if (oldcnt == cnt) return;
 
+    VRAMMapGeneration++;
+
     u32 bankmask = 1 << bank;
 
     if (oldcnt & (1<<7))
@@ -984,6 +994,8 @@ void GPU::MapVRAM_I(u32 bank, u8 cnt) noexcept
     VRAMCNT[bank] = cnt;
 
     if (oldcnt == cnt) return;
+
+    VRAMMapGeneration++;
 
     u32 bankmask = 1 << bank;
 
@@ -1190,6 +1202,8 @@ void GPU::FinishFrame(u32 lines) noexcept
 
     if (GPU3D.AbortFrame)
     {
+        // RestartFrame limpia el hilo de render sin lanzar un frame 3D si el
+        // siguiente frame visible se va a saltar.
         Rend->Restart3DRendering();
         GPU3D.AbortFrame = false;
     }
@@ -1394,7 +1408,31 @@ template <u32 Size, u32 MappingGranularity>
 NonStupidBitField<Size/VRAMDirtyGranularity> VRAMTrackingSet<Size, MappingGranularity>::DeriveState(const u32* currentMappings, GPU& gpu)
 {
     NonStupidBitField<Size/VRAMDirtyGranularity> result;
+
+    if (CacheValid && LastMapGeneration == gpu.VRAMMapGeneration)
+    {
+        // Camino rapido para scanlines sin escrituras en los bancos mapeados:
+        // DeriveState solo limpiaria bits ya a cero y devolveria un resultado vacio.
+        u16 banks = MappedBanks;
+        bool dirty = false;
+        while (banks != 0)
+        {
+            u32 num = __builtin_ctz(banks);
+            banks &= banks - 1;
+
+            const u64* data = gpu.VRAMDirty[num].Data;
+            if ((data[0] | data[1] | data[2] | data[3]) != 0)
+            {
+                dirty = true;
+                break;
+            }
+        }
+        if (!dirty)
+            return result;
+    }
+
     u16 banksToBeZeroed = 0;
+    u16 mappedBanks = 0;
     for (u32 i = 0; i < Size / MappingGranularity; i++)
     {
         if (currentMappings[i] != Mapping[i])
@@ -1402,12 +1440,13 @@ NonStupidBitField<Size/VRAMDirtyGranularity> VRAMTrackingSet<Size, MappingGranul
             result.SetRange(i*VRAMBitsPerMapping, VRAMBitsPerMapping);
             banksToBeZeroed |= currentMappings[i];
             Mapping[i] = currentMappings[i];
+            mappedBanks |= currentMappings[i];
         }
         else
         {
             u32 mapping = Mapping[i];
 
-            banksToBeZeroed |= mapping;
+            mappedBanks |= mapping;
 
             while (mapping != 0)
             {
@@ -1421,19 +1460,36 @@ NonStupidBitField<Size/VRAMDirtyGranularity> VRAMTrackingSet<Size, MappingGranul
                 if (MappingGranularity == 16*1024)
                 {
                     u32 dirty = ((u32*)gpu.VRAMDirty[num].Data)[i & (gpu.VRAMMask[num] >> 14)];
-                    result.Data[i / 2] |= (u64)dirty << ((i&1)*32);
+                    if (dirty)
+                    {
+                        result.Data[i / 2] |= (u64)dirty << ((i&1)*32);
+                        banksToBeZeroed |= (1 << num);
+                    }
                 }
                 else if (MappingGranularity == 8*1024)
                 {
                     u16 dirty = ((u16*)gpu.VRAMDirty[num].Data)[i & (gpu.VRAMMask[num] >> 13)];
-                    result.Data[i / 4] |= (u64)dirty << ((i&3)*16);
+                    if (dirty)
+                    {
+                        result.Data[i / 4] |= (u64)dirty << ((i&3)*16);
+                        banksToBeZeroed |= (1 << num);
+                    }
                 }
                 else if (MappingGranularity == 128*1024)
                 {
-                    result.Data[i * 4 + 0] |= gpu.VRAMDirty[num].Data[0];
-                    result.Data[i * 4 + 1] |= gpu.VRAMDirty[num].Data[1];
-                    result.Data[i * 4 + 2] |= gpu.VRAMDirty[num].Data[2];
-                    result.Data[i * 4 + 3] |= gpu.VRAMDirty[num].Data[3];
+                    const u64* src = gpu.VRAMDirty[num].Data;
+                    const u64 d0 = src[0];
+                    const u64 d1 = src[1];
+                    const u64 d2 = src[2];
+                    const u64 d3 = src[3];
+                    if ((d0 | d1 | d2 | d3) != 0)
+                    {
+                        result.Data[i * 4 + 0] |= d0;
+                        result.Data[i * 4 + 1] |= d1;
+                        result.Data[i * 4 + 2] |= d2;
+                        result.Data[i * 4 + 3] |= d3;
+                        banksToBeZeroed |= (1 << num);
+                    }
                 }
                 else
                 {
@@ -1450,6 +1506,10 @@ NonStupidBitField<Size/VRAMDirtyGranularity> VRAMTrackingSet<Size, MappingGranul
         banksToBeZeroed &= ~(1 << num);
         gpu.VRAMDirty[num].Clear();
     }
+
+    MappedBanks = mappedBanks;
+    LastMapGeneration = gpu.VRAMMapGeneration;
+    CacheValid = true;
 
     return result;
 }

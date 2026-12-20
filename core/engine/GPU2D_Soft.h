@@ -59,6 +59,7 @@ private:
     alignas(8) u8 OBJWindow[256];
 
     u32 NumSprites;
+    bool WindowChecksActive = false;
 
     u8* CurBGXMosaicTable;
     array2d<u8, 16, 256> MosaicTable = []() constexpr
@@ -88,6 +89,7 @@ private:
 
     void DrawBG_3D();
     template<bool mosaic> void DrawBG_Text(u32 line, u32 bgnum);
+    template<bool mosaic, bool windows> void DrawBG_TextImpl(u32 line, u32 bgnum);
     template<bool mosaic> void DrawBG_Affine(u32 line, u32 bgnum);
     template<bool mosaic> void DrawBG_Extended(u32 line, u32 bgnum);
     template<bool mosaic> void DrawBG_Large(u32 line);

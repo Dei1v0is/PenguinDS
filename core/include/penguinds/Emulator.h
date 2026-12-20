@@ -56,6 +56,7 @@ struct Config {
     bool syncRtc = true;                     // sincronizar reloj RTC con la hora del sistema
     bool threadedRender = true;              // renderer 3D por software en hilo aparte
     bool disableEdgeMarking = false;         // conservar el pase de contornos por defecto
+    bool depth16Bit = false;                 // buffer de profundidad 3D de 16 bits (ahorro en gama baja)
     bool keepMainScreenTop = false;           // mantener el motor 3D en la pantalla superior
     bool includeSavestateSram = true;          // mantener compatibilidad incluyendo SRAM por defecto
     FrameSkipMode frameSkipMode = FrameSkipMode::kNone;
@@ -73,8 +74,6 @@ struct Config {
 using FrameCallback = std::function<void(const uint32_t* top, const uint32_t* bottom)>;
 using MicReadCallback = std::function<int(int16_t* out, int maxSamples)>;
 using MicActiveCallback = std::function<void(bool active)>;
-using GraphicsContextMakeCurrent = std::function<bool()>;
-using GraphicsContextRelease = std::function<void()>;
 
 class Emulator {
 public:
@@ -106,15 +105,11 @@ public:
     void Resume();
     void Stop();
     bool IsRunning() const { return running_; }
-    void SetFastForward(bool on) { fastForward_ = on; }
+    void SetFastForward(bool on) { fastForward_.store(on, std::memory_order_release); }
     void SetFirmwareUsername(const std::string& username);
     void ApplyConfig(const Config& cfg);
     void SetMicSource(MicSource source);
     void SetFrameCallback(FrameCallback cb);
-    void SetGraphicsContextCallbacks(
-        GraphicsContextMakeCurrent makeCurrent,
-        GraphicsContextRelease release
-    );
     void SetMicCallbacks(MicReadCallback readCb, MicActiveCallback activeCb);
 
     // --- Savestates y volcado de partida ---
@@ -126,9 +121,14 @@ public:
     void RunOneFrame();
 
     // --- Entrada (cualquier hilo) ---
-    void SetButtons(uint32_t pressedMask) { buttons_ = pressedMask; }
-    void TouchDown(int x, int y) { touchX_ = x; touchY_ = y; touching_ = true; }
-    void TouchUp() { touching_ = false; }
+    // Orden release/acquire: el hilo de emulacion ve la ultima mascara/coordenada sin carreras.
+    void SetButtons(uint32_t pressedMask) { buttons_.store(pressedMask, std::memory_order_release); }
+    void TouchDown(int x, int y) {
+        touchX_.store(x, std::memory_order_relaxed);
+        touchY_.store(y, std::memory_order_relaxed);
+        touching_.store(true, std::memory_order_release);
+    }
+    void TouchUp() { touching_.store(false, std::memory_order_release); }
 
     // --- Audio (llamado desde el hilo de audio) ---
     void SetAudioActive(bool active, int bufferFrames);
@@ -145,7 +145,13 @@ public:
     float GetCurrentEmuFps() const { return currentEmuFps_.load(std::memory_order_relaxed); }
     float GetCurrentPresentFps() const { return currentPresentFps_.load(std::memory_order_relaxed); }
     float GetCurrentFrameTimeAverageMs() const { return currentEmuFrameAvgMs_.load(std::memory_order_relaxed); }
+    float GetCurrentFrameTimeP50Ms() const { return currentEmuFrameP50Ms_.load(std::memory_order_relaxed); }
     float GetCurrentFrameTimeP95Ms() const { return currentEmuFrameP95Ms_.load(std::memory_order_relaxed); }
+    float GetCurrentFrameTimeP99Ms() const { return currentEmuFrameP99Ms_.load(std::memory_order_relaxed); }
+    float GetCurrentCpuBusyPercent() const { return currentCpuBusyPercent_.load(std::memory_order_relaxed); }
+    uint32_t GetLastSecondSkippedFrames() const { return currentSkippedFrames_.load(std::memory_order_relaxed); }
+    float GetLastSecondSkippedPercent() const { return currentSkippedPercent_.load(std::memory_order_relaxed); }
+    uint64_t GetTotalAudioUnderrunFrames() const { return audioUnderrunFrames_.load(std::memory_order_relaxed); }
     int GetAudioBufferFrames() const { return audioBufFrames_.load(std::memory_order_relaxed); }
     bool IsAudioActive() const { return audioActive_.load(std::memory_order_relaxed); }
 
@@ -156,7 +162,7 @@ private:
     void ThreadMain();
     void ApplyInput();
     void ApplyPendingRuntimeSettings();
-    bool ShouldSkipFrame(const Config& cfg);
+    bool ShouldSkipFrame();
     void SyncRtcToSystemTime();
     void PaceFrame();
     bool WriteFullSaveLocked();
@@ -166,12 +172,22 @@ private:
     std::atomic<bool> runtimeSettingsDirty_{false};
     std::atomic<int> fastForwardMultiplier_{2};
     std::atomic<int> micSource_{static_cast<int>(MicSource::kSilence)};
+    // Parametros de salto de fotogramas que lee el hilo de emulacion en cada frame
+    // (evita copiar toda la Config, con sus std::string, bajo mutex 60 veces por segundo).
+    std::atomic<int> frameSkipMode_{static_cast<int>(FrameSkipMode::kNone)};
+    std::atomic<int> frameSkipMax_{0};
+    std::atomic<bool> frameSkipSafe_{true};
     FrameSkipMode lastFrameSkipMode_ = FrameSkipMode::kNone;
     int lastMaxConsecutiveFrameSkips_ = 0;
     int manualFrameSkipsRemaining_ = 0;
     int consecutiveFrameSkips_ = 0;
     bool automaticFrameSkipActive_ = false;
-    int64_t pacingLagNs_ = 0;   // solo hilo de emulacion; 0 en el runner headless (sin salto automatico)
+    int automaticSkipRamp_ = 1;      // limite inicial de saltos seguidos; sube si el atraso persiste
+    bool currentFrameSkipped_ = false; // salto ya decidido para este frame (y su 3D ya se lanzo acorde)
+    double autoSkipWorkEstimateNs_[2] = {0.0, 0.0}; // [0]=con dibujado, [1]=saltado
+    bool pacingActive_ = false;      // solo hilo de emulacion; el runner headless no salta solo
+    bool pacingFastForward_ = false; // ultimo estado de avance rapido visto por PaceFrame
+    int64_t pacingLagNs_ = 0;        // solo hilo de emulacion; 0 en el runner headless (sin salto automatico)
     double audioSkew_ = 1.0;    // velocidad de remuestreo actual del SPU (1.0 = nominal)
 
     std::unique_ptr<melonDS::NDS> nds_;
@@ -179,6 +195,7 @@ private:
     std::mutex emuStepMutex_;   // serializa un frame frente a Reset / Savestate / FlushSave
     std::string romName_;
 
+    std::mutex lifecycleMutex_; // serializa Start()/Stop() frente al hilo de emulacion
     std::thread thread_;
     std::atomic<bool> running_{false};
     std::atomic<bool> paused_{false};
@@ -193,10 +210,6 @@ private:
 
     FrameCallback frameCb_;
     std::mutex cbMutex_;
-    GraphicsContextMakeCurrent graphicsContextMakeCurrent_;
-    GraphicsContextRelease graphicsContextRelease_;
-    std::mutex graphicsContextMutex_;
-    bool graphicsContextCurrent_ = false;
 
     MicReadCallback micReadCb_;
     MicActiveCallback micActiveCb_;
@@ -210,15 +223,27 @@ private:
     std::atomic<bool> hasLastAudio_{false};
     std::atomic<int16_t> lastAudioLeft_{0};
     std::atomic<int16_t> lastAudioRight_{0};
+    std::atomic<uint64_t> audioUnderrunFrames_{0};
     int64_t nextFrameNs_ = 0;
+
+    // Desglose de tiempo por fase (solo hilo de emulacion); se vuelca en el log "PerfPhases" cada segundo.
+    int64_t perfRunNs_ = 0;        // nds_->RunFrame(): ARM9 + ARM7 + 2D + 3D + SPU + DMA/timers/IPC
+    int64_t perfCallbackNs_ = 0;   // frameCb_: copia del frame + aviso al hilo GL (incluye espera de mutex)
+    int64_t perfSleepNs_ = 0;      // tiempo dormido en PaceFrame = margen real de CPU
 
     // Contadores de presentacion para log de rendimiento por segundo y HUD FPS
     std::atomic<uint32_t> presentFrames_{0};
     std::atomic<int64_t> presentWorkNs_{0};
+    std::atomic<uint32_t> skippedFramesCounter_{0};
     std::atomic<float> currentEmuFps_{0.0f};
     std::atomic<float> currentPresentFps_{0.0f};
     std::atomic<float> currentEmuFrameAvgMs_{0.0f};
+    std::atomic<float> currentEmuFrameP50Ms_{0.0f};
     std::atomic<float> currentEmuFrameP95Ms_{0.0f};
+    std::atomic<float> currentEmuFrameP99Ms_{0.0f};
+    std::atomic<float> currentCpuBusyPercent_{0.0f};
+    std::atomic<uint32_t> currentSkippedFrames_{0};
+    std::atomic<float> currentSkippedPercent_{0.0f};
 
     // Guardado
     std::string savePath_;

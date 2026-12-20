@@ -1,6 +1,7 @@
 /*
     PenguinDS - capa propia sobre el nucleo de melonDS (GPLv3).
     Modificado por PenguinDS (2026-12-12): presentacion GLES 3.0, filtro y quads dinamicos.
+    Modificado por PenguinDS (2026-12-17): subida directa sin doble copia y sin ruta EGL muerta.
 
     This program is free software: you can redistribute it and/or modify it under
     the terms of the GNU General Public License as published by the Free
@@ -38,33 +39,23 @@ constexpr float kBotV1 = 383.5f / 384.0f;
 constexpr const char* kVertexShaderSrc = R"(#version 300 es
 layout(location = 0) in vec2 aPos;
 layout(location = 1) in vec2 aUv;
-layout(location = 2) in float aLayer;
 out vec2 vUv;
-out float vLayer;
 void main() {
     vUv = aUv;
-    vLayer = aLayer;
     gl_Position = vec4(aPos, 0.0, 1.0);
 }
 )";
 
+// El framebuffer de melonDS es BGRA (byte0=B, byte1=G, byte2=R); la textura se
+// sube como GL_RGBA, asi que el shader intercambia R/B al presentar.
 constexpr const char* kFragmentShaderSrc = R"(#version 300 es
 precision mediump float;
-precision lowp sampler2DArray;
 in vec2 vUv;
-in float vLayer;
 uniform sampler2D uTex;
-uniform sampler2DArray uSharedTex;
-uniform bool uSharedMode;
 out vec4 fragColor;
 void main() {
-    if (uSharedMode) {
-        vec2 sampleUv = vec2(vUv.x, vUv.y * 2.0 - vLayer);
-        fragColor = texture(uSharedTex, vec3(sampleUv, vLayer));
-    } else {
-        vec4 c = texture(uTex, vUv);
-        fragColor = vec4(c.b, c.g, c.r, 1.0);
-    }
+    vec4 c = texture(uTex, vUv);
+    fragColor = vec4(c.b, c.g, c.r, 1.0);
 }
 )";
 
@@ -85,7 +76,7 @@ GLuint CompileShader(GLenum type, const char* src) {
     return shader;
 }
 
-void BuildVerticesFromNormRects(const std::array<float, 8>& r, float outVerts[60]) {
+void BuildVerticesFromNormRects(const std::array<float, 8>& r, float outVerts[72]) {
     auto ndcX = [](float nx) { return nx * 2.0f - 1.0f; };
     auto ndcY = [](float ny) { return 1.0f - ny * 2.0f; };
 
@@ -99,19 +90,19 @@ void BuildVerticesFromNormRects(const std::array<float, 8>& r, float outVerts[60
     const float bR = ndcX(r[6]);
     const float bB = ndcY(r[7]);
 
-    const float verts[60] = {
-        tL, tT, 0.0f, kTopV0, 0.0f,
-        tL, tB, 0.0f, kTopV1, 0.0f,
-        tR, tB, 1.0f, kTopV1, 0.0f,
-        tL, tT, 0.0f, kTopV0, 0.0f,
-        tR, tB, 1.0f, kTopV1, 0.0f,
-        tR, tT, 1.0f, kTopV0, 0.0f,
-        bL, bT, 0.0f, kBotV0, 1.0f,
-        bL, bB, 0.0f, kBotV1, 1.0f,
-        bR, bB, 1.0f, kBotV1, 1.0f,
-        bL, bT, 0.0f, kBotV0, 1.0f,
-        bR, bB, 1.0f, kBotV1, 1.0f,
-        bR, bT, 1.0f, kBotV0, 1.0f,
+    const float verts[48] = {
+        tL, tT, 0.0f, kTopV0,
+        tL, tB, 0.0f, kTopV1,
+        tR, tB, 1.0f, kTopV1,
+        tL, tT, 0.0f, kTopV0,
+        tR, tB, 1.0f, kTopV1,
+        tR, tT, 1.0f, kTopV0,
+        bL, bT, 0.0f, kBotV0,
+        bL, bB, 0.0f, kBotV1,
+        bR, bB, 1.0f, kBotV1,
+        bL, bT, 0.0f, kBotV0,
+        bR, bB, 1.0f, kBotV1,
+        bR, bT, 1.0f, kBotV0,
     };
     std::memcpy(outVerts, verts, sizeof(verts));
 }
@@ -119,46 +110,24 @@ void BuildVerticesFromNormRects(const std::array<float, 8>& r, float outVerts[60
 } // namespace
 
 GlRenderer::GlRenderer()
-    : sharedTop_(kScreenPixels, 0xFF000000u),
-      sharedBottom_(kScreenPixels, 0xFF000000u),
-      glFrame_(kScreenPixels * 2, 0xFF000000u) {}
+    : pendingFrame_(kScreenPixels * 2, 0xFF000000u),
+      uploadFrame_(kScreenPixels * 2, 0xFF000000u) {}
 
 void GlRenderer::SubmitFrame(const uint32_t* top, const uint32_t* bottom) {
     if (!top || !bottom) return;
     std::lock_guard<std::mutex> lk(frameMutex_);
-    std::memcpy(sharedTop_.data(), top, kScreenBytes);
-    std::memcpy(sharedBottom_.data(), bottom, kScreenBytes);
+    std::memcpy(pendingFrame_.data(), top, kScreenBytes);
+    std::memcpy(pendingFrame_.data() + kScreenPixels, bottom, kScreenBytes);
     hasFrame_ = true;
-    dirty_ = true;
-}
-
-bool GlRenderer::SubmitSharedFrame(uint32_t texture, int width, int height, uintptr_t producerFence) {
-    if (!texture || width <= 0 || height <= 0 || !producerFence) return false;
-    std::lock_guard<std::mutex> lk(frameMutex_);
-    sharedFrames_.push_back({texture, width, height, reinterpret_cast<GLsync>(producerFence)});
-    return true;
-}
-
-bool GlRenderer::CancelSharedFrame(uintptr_t producerFence) {
-    std::lock_guard<std::mutex> lk(frameMutex_);
-    const auto it = std::find_if(sharedFrames_.begin(), sharedFrames_.end(), [producerFence](const SharedFrame& frame) {
-        return reinterpret_cast<uintptr_t>(frame.producerFence) == producerFence;
-    });
-    if (it == sharedFrames_.end()) return false;
-    sharedFrames_.erase(it);
-    return true;
-}
-
-void GlRenderer::SetSharedFrameConsumedCallback(std::function<void(uint32_t, uintptr_t)> callback) {
-    std::lock_guard<std::mutex> lk(frameMutex_);
-    sharedFrameConsumedCallback_ = std::move(callback);
+    hasPending_ = true;
+    needUpload_ = true;
 }
 
 void GlRenderer::ResetFrames() {
     std::lock_guard<std::mutex> lk(frameMutex_);
-    sharedFrames_.clear();
     hasFrame_ = false;
-    dirty_ = false;
+    hasPending_ = false;
+    needUpload_ = false;
     screenshotCaptureReady_ = false;
     screenshotCapturePixels_.clear();
     screenshotCaptureRequested_.store(false, std::memory_order_release);
@@ -211,14 +180,14 @@ void GlRenderer::SetScreenTransforms(const float* packedTransforms, int length) 
     geomDirty_.store(true, std::memory_order_release);
 }
 
-void GlRenderer::BuildScreenVertices(float outVerts[90]) const {
+void GlRenderer::BuildScreenVertices(float outVerts[72]) const {
     if (!useScreenTransforms_) {
         BuildVerticesFromNormRects(screenNormRects_, outVerts);
-        std::fill(outVerts + 60, outVerts + 90, 0.0f);
+        std::fill(outVerts + 48, outVerts + 72, 0.0f);
         return;
     }
     if (viewWidth_ <= 0 || viewHeight_ <= 0) {
-        std::fill(outVerts, outVerts + 90, 0.0f);
+        std::fill(outVerts, outVerts + 72, 0.0f);
         return;
     }
 
@@ -237,28 +206,28 @@ void GlRenderer::BuildScreenVertices(float outVerts[90]) const {
             const float y = srcX * matrix[1] + srcY * matrix[3] + matrix[5];
             const float u = srcX / 256.0f;
             const float v = v0 + (srcY / 192.0f) * (v1 - v0);
-            const int output = screen * 30 + vertex * 5;
+            const int output = screen * 24 + vertex * 4;
             outVerts[output] = (x / viewWidth_) * 2.0f - 1.0f;
             outVerts[output + 1] = 1.0f - (y / viewHeight_) * 2.0f;
             outVerts[output + 2] = u;
             outVerts[output + 3] = v;
-            outVerts[output + 4] = static_cast<float>(kind);
         }
     }
-    std::fill(outVerts + screenTransformCount_ * 30, outVerts + 90, 0.0f);
+    std::fill(outVerts + screenTransformCount_ * 24, outVerts + 72, 0.0f);
 }
 
 bool GlRenderer::CaptureStackedArgb(std::vector<int32_t>& outPixels) {
     std::lock_guard<std::mutex> lk(frameMutex_);
-    if (!hasFrame_ || sharedTop_.size() != kScreenPixels || sharedBottom_.size() != kScreenPixels) {
+    if (!hasFrame_) return false;
+    // Si hay un frame pendiente aun no presentado, ese es el mas reciente;
+    // si no, el ultimo subido sigue siendo el ultimo frame completo.
+    const std::vector<uint32_t>& src = hasPending_ ? pendingFrame_ : uploadFrame_;
+    if (src.size() != kScreenPixels * 2) {
         return false;
     }
     outPixels.resize(kScreenPixels * 2);
-    for (size_t i = 0; i < kScreenPixels; ++i) {
-        outPixels[i] = static_cast<int32_t>((sharedTop_[i] & 0x00FFFFFFu) | 0xFF000000u);
-    }
-    for (size_t i = 0; i < kScreenPixels; ++i) {
-        outPixels[kScreenPixels + i] = static_cast<int32_t>((sharedBottom_[i] & 0x00FFFFFFu) | 0xFF000000u);
+    for (size_t i = 0; i < kScreenPixels * 2; ++i) {
+        outPixels[i] = static_cast<int32_t>((src[i] & 0x00FFFFFFu) | 0xFF000000u);
     }
     return true;
 }
@@ -273,42 +242,6 @@ bool GlRenderer::TakeScreenshotCapture(std::vector<int32_t>& outPixels) {
     outPixels = std::move(screenshotCapturePixels_);
     screenshotCapturePixels_.clear();
     screenshotCaptureReady_ = false;
-    return true;
-}
-
-bool GlRenderer::CaptureSharedTexture(
-    uint32_t texture, int width, int height, std::vector<int32_t>& outPixels) {
-    if (!captureFramebuffer_ || !texture || width < kW || height < kH ||
-        width % kW != 0 || height % kH != 0) return false;
-
-    const int scaleX = width / kW;
-    const int scaleY = height / kH;
-    std::vector<uint8_t> pixels(static_cast<size_t>(width) * height * 4);
-    outPixels.resize(kScreenPixels * 2);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, captureFramebuffer_);
-    glReadBuffer(GL_COLOR_ATTACHMENT0);
-    for (int layer = 0; layer < 2; ++layer) {
-        glFramebufferTextureLayer(
-            GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, 0, layer);
-        if (glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-            outPixels.clear();
-            return false;
-        }
-        glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
-        for (int y = 0; y < kH; ++y) {
-            const int sourceY = y * scaleY + scaleY / 2;
-            for (int x = 0; x < kW; ++x) {
-                const int sourceX = x * scaleX + scaleX / 2;
-                const uint8_t* pixel = &pixels[
-                    (static_cast<size_t>(sourceY) * width + sourceX) * 4];
-                outPixels[static_cast<size_t>(layer) * kScreenPixels + y * kW + x] =
-                    static_cast<int32_t>(0xFF000000u | (static_cast<uint32_t>(pixel[0]) << 16) |
-                                         (static_cast<uint32_t>(pixel[1]) << 8) | pixel[2]);
-            }
-        }
-    }
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
     return true;
 }
 
@@ -349,13 +282,16 @@ bool GlRenderer::CreateProgram() {
 
     program_ = prog;
     texUniform_ = glGetUniformLocation(program_, "uTex");
-    sharedTexUniform_ = glGetUniformLocation(program_, "uSharedTex");
-    sharedModeUniform_ = glGetUniformLocation(program_, "uSharedMode");
+    if (texUniform_ >= 0) {
+        glUseProgram(program_);
+        glUniform1i(texUniform_, 0);
+        glUseProgram(0);
+    }
     return true;
 }
 
 void GlRenderer::CreateGeometry() {
-    float vertices[90];
+    float vertices[72];
     {
         std::lock_guard<std::mutex> lk(geomMutex_);
         BuildScreenVertices(vertices);
@@ -369,11 +305,9 @@ void GlRenderer::CreateGeometry() {
     glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_DYNAMIC_DRAW);
 
     glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 5 * sizeof(float), reinterpret_cast<void*>(0));
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), reinterpret_cast<void*>(0));
     glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 5 * sizeof(float), reinterpret_cast<void*>(2 * sizeof(float)));
-    glEnableVertexAttribArray(2);
-    glVertexAttribPointer(2, 1, GL_FLOAT, GL_FALSE, 5 * sizeof(float), reinterpret_cast<void*>(4 * sizeof(float)));
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), reinterpret_cast<void*>(2 * sizeof(float)));
 
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     glBindVertexArray(0);
@@ -381,7 +315,7 @@ void GlRenderer::CreateGeometry() {
 
 void GlRenderer::UploadScreenGeometryIfDirty() {
     if (!geomDirty_.exchange(false, std::memory_order_acquire) || !vbo_) return;
-    float vertices[90];
+    float vertices[72];
     {
         std::lock_guard<std::mutex> lk(geomMutex_);
         BuildScreenVertices(vertices);
@@ -408,17 +342,12 @@ void GlRenderer::CreateTexture() {
 
 void GlRenderer::OnSurfaceCreated() {
     // El contexto EGL anterior ya no existe cuando onSurfaceCreated vuelve a llamarse.
+    glHasFrame_ = false;
     program_ = 0;
     vao_ = 0;
     vbo_ = 0;
     texture_ = 0;
-    captureFramebuffer_ = 0;
-    lastSharedTexture_ = 0;
-    lastSharedWidth_ = 0;
-    lastSharedHeight_ = 0;
     texUniform_ = -1;
-    sharedTexUniform_ = -1;
-    sharedModeUniform_ = -1;
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
     glDisable(GL_CULL_FACE);
@@ -427,12 +356,11 @@ void GlRenderer::OnSurfaceCreated() {
     if (!CreateProgram()) return;
     CreateGeometry();
     CreateTexture();
-    glGenFramebuffers(1, &captureFramebuffer_);
 
     // Si ya habia un frame listo antes de recrear el contexto, forzamos re-subida.
     {
         std::lock_guard<std::mutex> lk(frameMutex_);
-        if (hasFrame_) dirty_ = true;
+        if (hasFrame_) needUpload_ = true;
     }
 
     LOGI("GLES 3.0 initialized: renderer=%s | version=%s",
@@ -446,56 +374,64 @@ void GlRenderer::OnSurfaceChanged(int width, int height) {
     glViewport(0, 0, width, height);
 }
 
-int64_t GlRenderer::OnDrawFrame(bool allowLastFrameCapture) {
+int64_t GlRenderer::OnDrawFrame() {
     using namespace std::chrono;
     const auto t0 = steady_clock::now();
     ClearRenderRequest();
 
     if (resetRequested_.exchange(false, std::memory_order_acquire)) {
         glHasFrame_ = false;
-        lastSharedTexture_ = 0;
     }
 
-    std::deque<SharedFrame> frames;
-    std::function<void(uint32_t, uintptr_t)> consumedCallback;
-    bool needUpload = false;
+    bool doUpload = false;
+    bool doCapture = false;
     {
         std::lock_guard<std::mutex> lk(frameMutex_);
-        frames.swap(sharedFrames_);
-        consumedCallback = sharedFrameConsumedCallback_;
         if (hasFrame_) {
             glHasFrame_ = true;
-            if (dirty_) {
-                std::memcpy(glFrame_.data(), sharedTop_.data(), kScreenBytes);
-                std::memcpy(glFrame_.data() + kScreenPixels, sharedBottom_.data(), kScreenBytes);
-                dirty_ = false;
-                needUpload = true;
+            if (hasPending_) {
+                // Intercambio O(1): el hilo de emulacion puede seguir escribiendo
+                // en el buffer anterior mientras el hilo GL sube este sin mutex.
+                pendingFrame_.swap(uploadFrame_);
+                hasPending_ = false;
+                needUpload_ = true;
+            }
+            if (needUpload_ && texture_) {
+                doUpload = true;
+                needUpload_ = false;
             }
         }
+        if (screenshotCaptureRequested_.exchange(false, std::memory_order_acq_rel)) {
+            doCapture = true;
+        }
+    }
+
+    if (doUpload) {
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, texture_);
+        glTexSubImage2D(
+            GL_TEXTURE_2D, 0, 0, 0, kW, kH * 2,
+            GL_RGBA, GL_UNSIGNED_BYTE, uploadFrame_.data());
+    }
+
+    if (doCapture) {
+        // Copia fuera del mutex; uploadFrame_ solo se sustituye en este mismo hilo GL.
+        std::vector<int32_t> capturePixels;
+        if (glHasFrame_ && uploadFrame_.size() == kScreenPixels * 2) {
+            capturePixels.resize(kScreenPixels * 2);
+            for (size_t i = 0; i < kScreenPixels * 2; ++i) {
+                capturePixels[i] = static_cast<int32_t>(
+                    (uploadFrame_[i] & 0x00FFFFFFu) | 0xFF000000u);
+            }
+        }
+        std::lock_guard<std::mutex> lk(frameMutex_);
+        screenshotCapturePixels_ = std::move(capturePixels);
+        // Aunque no haya frame, avisamos para que el latch de Kotlin no espere 10 s.
+        screenshotCaptureReady_ = true;
     }
 
     glClear(GL_COLOR_BUFFER_BIT);
-    const bool captureRequested = screenshotCaptureRequested_.load(std::memory_order_acquire);
-    if (frames.empty() && !glHasFrame_ && captureRequested && allowLastFrameCapture && lastSharedTexture_) {
-        std::vector<int32_t> pixels;
-        CaptureSharedTexture(lastSharedTexture_, lastSharedWidth_, lastSharedHeight_, pixels);
-        {
-            std::lock_guard<std::mutex> lk(frameMutex_);
-            screenshotCapturePixels_ = std::move(pixels);
-            screenshotCaptureReady_ = true;
-        }
-        screenshotCaptureRequested_.store(false, std::memory_order_release);
-    }
-
-    if (frames.empty() && (!glHasFrame_ || !program_ || !vao_ || !texture_)) {
-        return 0;
-    }
-
-    if (!program_ || !vao_ || !texture_) {
-        for (const SharedFrame& frame : frames) {
-            glWaitSync(frame.producerFence, 0, GL_TIMEOUT_IGNORED);
-            if (consumedCallback) consumedCallback(frame.texture, 0);
-        }
+    if (!glHasFrame_ || !program_ || !vao_ || !texture_) {
         return 0;
     }
 
@@ -508,59 +444,12 @@ int64_t GlRenderer::OnDrawFrame(bool allowLastFrameCapture) {
         if (useScreenTransforms_) vertexCount = screenTransformCount_ * 6;
     }
 
-    auto draw = [&](bool shared, uint32_t sharedTexture) {
-        glUseProgram(program_);
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, texture_);
-        glActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_2D_ARRAY, shared ? sharedTexture : 0);
-        glUniform1i(texUniform_, 0);
-        glUniform1i(sharedTexUniform_, 1);
-        glUniform1i(sharedModeUniform_, shared ? GL_TRUE : GL_FALSE);
-        glBindVertexArray(vao_);
-        glDrawArrays(GL_TRIANGLES, 0, vertexCount);
-        glBindVertexArray(0);
-    };
-
-    if (!frames.empty()) {
-        for (size_t index = 0; index < frames.size(); ++index) {
-            const SharedFrame& frame = frames[index];
-            glWaitSync(frame.producerFence, 0, GL_TIMEOUT_IGNORED);
-            draw(true, frame.texture);
-            lastSharedTexture_ = frame.texture;
-            lastSharedWidth_ = frame.width;
-            lastSharedHeight_ = frame.height;
-            if (index + 1 == frames.size() &&
-                screenshotCaptureRequested_.exchange(false, std::memory_order_acq_rel)) {
-                std::vector<int32_t> pixels;
-                CaptureSharedTexture(frame.texture, frame.width, frame.height, pixels);
-                std::lock_guard<std::mutex> lk(frameMutex_);
-                screenshotCapturePixels_ = std::move(pixels);
-                screenshotCaptureReady_ = true;
-            }
-            GLsync consumerFence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-            if (!consumerFence) {
-                glFinish();
-                if (consumedCallback) consumedCallback(frame.texture, 0);
-            } else {
-                glFlush();
-                if (consumedCallback) {
-                    consumedCallback(frame.texture, reinterpret_cast<uintptr_t>(consumerFence));
-                } else {
-                    glDeleteSync(consumerFence);
-                }
-            }
-        }
-    } else {
-        if (needUpload) {
-            glActiveTexture(GL_TEXTURE0);
-            glBindTexture(GL_TEXTURE_2D, texture_);
-            glTexSubImage2D(
-                GL_TEXTURE_2D, 0, 0, 0, kW, kH * 2,
-                GL_RGBA, GL_UNSIGNED_BYTE, glFrame_.data());
-        }
-        draw(false, 0);
-    }
+    glUseProgram(program_);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, texture_);
+    glBindVertexArray(vao_);
+    glDrawArrays(GL_TRIANGLES, 0, vertexCount);
+    glBindVertexArray(0);
 
     const auto t1 = steady_clock::now();
     return duration_cast<nanoseconds>(t1 - t0).count();

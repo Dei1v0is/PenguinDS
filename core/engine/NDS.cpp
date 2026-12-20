@@ -20,6 +20,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <inttypes.h>
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
 #include "NDS.h"
 #include "ARM.h"
 #include "NDSCart.h"
@@ -813,21 +816,30 @@ void NDS::SetARM9BIOS(const std::array<u8, ARM9BIOSSize>& bios) noexcept
     ARM9BIOSNative = CRC32(ARM9BIOS.data(), ARM9BIOS.size()) == ARM9BIOSCRC32;
 }
 
+// Iterate only the events actually scheduled (SchedListMask) using ctz.
+static inline int NextScheduledEvent(u32& mask)
+{
+#if defined(_MSC_VER)
+    unsigned long index;
+    _BitScanForward(&index, mask);
+    int i = (int)index;
+#else
+    int i = __builtin_ctz(mask);
+#endif
+    mask &= mask - 1;
+    return i;
+}
+
 u64 NDS::NextTarget()
 {
     u64 minEvent = UINT64_MAX;
 
     u32 mask = SchedListMask;
-    for (int i = 0; i < Event_MAX; i++)
+    while (mask)
     {
-        if (!mask) break;
-        if (mask & 0x1)
-        {
-            if (SchedList[i].Timestamp < minEvent)
-                minEvent = SchedList[i].Timestamp;
-        }
-
-        mask >>= 1;
+        int i = NextScheduledEvent(mask);
+        if (SchedList[i].Timestamp < minEvent)
+            minEvent = SchedList[i].Timestamp;
     }
 
     u64 max = SysTimestamp + kMaxIterationCycles;
@@ -843,23 +855,18 @@ void NDS::RunSystem(u64 timestamp)
     SysTimestamp = timestamp;
 
     u32 mask = SchedListMask;
-    for (int i = 0; i < Event_MAX; i++)
+    while (mask)
     {
-        if (!mask) break;
-        if (mask & 0x1)
+        int i = NextScheduledEvent(mask);
+        SchedEvent& evt = SchedList[i];
+
+        if (evt.Timestamp <= SysTimestamp)
         {
-            SchedEvent& evt = SchedList[i];
+            SchedListMask &= ~(1<<i);
 
-            if (evt.Timestamp <= SysTimestamp)
-            {
-                SchedListMask &= ~(1<<i);
-
-                EventFunc func = evt.Funcs[evt.FuncID];
-                func(evt.That, evt.Param);
-            }
+            EventFunc func = evt.Funcs[evt.FuncID];
+            func(evt.That, evt.Param);
         }
-
-        mask >>= 1;
     }
 }
 
@@ -868,19 +875,14 @@ u64 NDS::NextTargetSleep()
     u64 minEvent = UINT64_MAX;
 
     u32 mask = SchedListMask;
-    for (int i = 0; i < Event_MAX; i++)
+    while (mask)
     {
-        if (!mask) break;
+        int i = NextScheduledEvent(mask);
         if (i == Event_SPU || i == Event_RTC)
         {
-            if (mask & 0x1)
-            {
-                if (SchedList[i].Timestamp < minEvent)
-                    minEvent = SchedList[i].Timestamp;
-            }
+            if (SchedList[i].Timestamp < minEvent)
+                minEvent = SchedList[i].Timestamp;
         }
-
-        mask >>= 1;
     }
 
     return minEvent;
@@ -892,33 +894,28 @@ void NDS::RunSystemSleep(u64 timestamp)
     SysTimestamp = timestamp;
 
     u32 mask = SchedListMask;
-    for (int i = 0; i < Event_MAX; i++)
+    while (mask)
     {
-        if (!mask) break;
+        int i = NextScheduledEvent(mask);
         if (i == Event_RTC)
         {
-            if (mask & 0x1)
+            SchedEvent& evt = SchedList[i];
+
+            if (evt.Timestamp <= SysTimestamp)
             {
-                SchedEvent& evt = SchedList[i];
+                SchedListMask &= ~(1<<i);
 
-                if (evt.Timestamp <= SysTimestamp)
-                {
-                    SchedListMask &= ~(1<<i);
-
-                    EventFunc func = evt.Funcs[evt.FuncID];
-                    func(evt.That, evt.Param);
-                }
+                EventFunc func = evt.Funcs[evt.FuncID];
+                func(evt.That, evt.Param);
             }
         }
-        else if (mask & 0x1)
+        else
         {
             if (SchedList[i].Timestamp <= SysTimestamp)
             {
                 SchedList[i].Timestamp += offset;
             }
         }
-
-        mask >>= 1;
     }
 }
 

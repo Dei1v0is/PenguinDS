@@ -507,8 +507,46 @@ void Compiler::SaveCPSR(bool markClean)
 
 FixupBranch Compiler::CheckCondition(u32 cond)
 {
+    // El FixupBranch devuelto se toma cuando la condición es FALSA.
+    // Especializamos las condiciones compuestas para evitar la secuencia genérica
+    // (LSR + MOVI2R + LSLV + ANDI2R + CBZ), que además depende de una tabla.
+    switch (cond)
+    {
+    case 0x8: // HI: C==1 && Z==0 -> falsa si (Z,C) != 0b01
+        UBFX(W1, RCPSR, 29, 2);
+        CMP(W1, 1);
+        return B(CC_NEQ);
+
+    case 0x9: // LS: C==0 || Z==1 -> falsa si (Z,C) == 0b01
+        UBFX(W1, RCPSR, 29, 2);
+        CMP(W1, 1);
+        return B(CC_EQ);
+
+    case 0xA: // GE: N==V -> falsa si N!=V
+        EOR(W1, RCPSR, RCPSR, ArithOption(RCPSR, ST_LSR, 3));
+        return TBNZ(W1, 28);
+
+    case 0xB: // LT: N!=V -> falsa si N==V
+        EOR(W1, RCPSR, RCPSR, ArithOption(RCPSR, ST_LSR, 3));
+        return TBZ(W1, 28);
+
+    case 0xC: // GT: Z==0 && N==V -> falsa si Z==1 || N!=V
+        EOR(W1, RCPSR, RCPSR, ArithOption(RCPSR, ST_LSR, 3));
+        ORR(W1, W1, RCPSR, ArithOption(RCPSR, ST_LSR, 2));
+        return TBNZ(W1, 28);
+
+    case 0xD: // LE: Z==1 || N!=V -> falsa si Z==0 && N==V
+        EOR(W1, RCPSR, RCPSR, ArithOption(RCPSR, ST_LSR, 3));
+        ORR(W1, W1, RCPSR, ArithOption(RCPSR, ST_LSR, 2));
+        return TBZ(W1, 28);
+
+    default:
+        break;
+    }
+
     if (cond >= 0x8)
     {
+        // AL/NV (u otras condiciones no cubiertas arriba): tabla genérica.
         LSR(W1, RCPSR, 28);
         MOVI2R(W2, 1);
         LSLV(W2, W2, W1);
@@ -847,10 +885,10 @@ void Compiler::Comp_AddCycles_C(bool forceNonConstant)
         NDS.ARM7MemTimings[CurInstr.CodeCycles][Thumb ? 1 : 3]
         : ((R15 & 0x2) ? 0 : CurInstr.CodeCycles);
 
-    if (forceNonConstant)
-        ConstantCycles += cycles;
-    else
+    if ((!Thumb && CurInstr.Cond() < 0xE) || forceNonConstant)
         ADD(RCycles, RCycles, cycles);
+    else
+        ConstantCycles += cycles;
 }
 
 void Compiler::Comp_AddCycles_CI(u32 numI)
@@ -861,10 +899,10 @@ void Compiler::Comp_AddCycles_CI(u32 numI)
         NDS.ARM7MemTimings[CurInstr.CodeCycles][Thumb ? 0 : 2]
         : ((R15 & 0x2) ? 0 : CurInstr.CodeCycles)) + numI;
 
-    if (Thumb || CurInstr.Cond() == 0xE)
-        ConstantCycles += cycles;
-    else
+    if (!Thumb && CurInstr.Cond() < 0xE)
         ADD(RCycles, RCycles, cycles);
+    else
+        ConstantCycles += cycles;
 }
 
 void Compiler::Comp_AddCycles_CI(u32 c, ARM64Reg numI, ArithOption shift)
@@ -875,11 +913,12 @@ void Compiler::Comp_AddCycles_CI(u32 c, ARM64Reg numI, ArithOption shift)
         NDS.ARM7MemTimings[CurInstr.CodeCycles][Thumb ? 0 : 2]
         : ((R15 & 0x2) ? 0 : CurInstr.CodeCycles)) + c;
 
-    ADD(RCycles, RCycles, cycles);
-    if (Thumb || CurInstr.Cond() >= 0xE)
-        ConstantCycles += cycles;
-    else
+    if (!Thumb && CurInstr.Cond() < 0xE)
         ADD(RCycles, RCycles, cycles);
+    else
+        ConstantCycles += cycles;
+
+    ADD(RCycles, RCycles, numI, shift);
 }
 
 void Compiler::Comp_AddCycles_CDI()

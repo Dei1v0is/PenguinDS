@@ -5,6 +5,16 @@ set(CMAKE_BUILD_TYPE "Release" CACHE STRING "Build type" FORCE)
 
 project(PenguinDSNative LANGUAGES C CXX)
 
+# Ocultar simbolos internos del motor y de la capa nativa: solo las funciones JNIEXPORT
+# quedan visibles en libpenguinds_android.so. Ademas de reducir la tabla dinamica, esto
+# permite al compilador/LTO resolver llamadas internas sin interposicion (mas directas).
+set(CMAKE_C_VISIBILITY_PRESET hidden)
+set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
+
+# Release sin DWARF: reduce el .so y el APK sin cambiar el codigo generado.
+add_compile_options($<$<CONFIG:Release>:-g0>)
+
 # Raiz del proyecto: android/app/src/main/cpp -> 5 niveles arriba = PenguinDS/
 get_filename_component(PENGUINDS_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../.." ABSOLUTE)
 

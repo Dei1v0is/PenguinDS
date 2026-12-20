@@ -13,8 +13,11 @@ namespace penguinds { class Emulator; }
 // El callback le pide muestras a Emulator::ReadAudio().
 class AudioOutput {
 public:
-    AudioOutput() = default;
-    ~AudioOutput() { Stop(); }
+    AudioOutput();
+    ~AudioOutput();
+
+    AudioOutput(const AudioOutput&) = delete;
+    AudioOutput& operator=(const AudioOutput&) = delete;
 
     bool Start(penguinds::Emulator* emu);
     void Stop();
@@ -23,38 +26,30 @@ public:
     void SetFastForward(bool active);
 
 private:
+    struct State;
     class Callback;
-    bool Open();
-
-    std::mutex mutex_;
-    std::atomic<penguinds::Emulator*> emu_{nullptr};
-    std::atomic<int> volumeScaleQ12_{4096};
-    std::atomic<bool> fastForward_{false};
-    int latencyMode_ = 0;
-    std::shared_ptr<oboe::AudioStream> stream_;
-    std::shared_ptr<Callback> callback_;
-    friend class Callback;
+    static bool OpenLocked(const std::shared_ptr<State>& state);
+    static void ReconnectLoop(std::shared_ptr<State> state);
+    std::shared_ptr<State> state_;
 };
 
 // Entrada de microfono del dispositivo con Oboe (para juegos DS que usan microfono).
 class MicInput {
 public:
-    MicInput() = default;
-    ~MicInput() { Stop(); }
+    MicInput();
+    ~MicInput();
+
+    MicInput(const MicInput&) = delete;
+    MicInput& operator=(const MicInput&) = delete;
 
     void Start();
     void Stop();
     int ReadSamples(int16_t* out, int maxSamples);
 
 private:
+    struct State;
     class Callback;
     static constexpr size_t kRingCapacity = 8192;
 
-    std::mutex mutex_;
-    std::shared_ptr<oboe::AudioStream> stream_;
-    std::shared_ptr<Callback> callback_;
-    std::array<int16_t, kRingCapacity> ring_{};
-    std::atomic<size_t> writePos_{0};
-    std::atomic<size_t> readPos_{0};
-    friend class Callback;
+    std::shared_ptr<State> state_;
 };

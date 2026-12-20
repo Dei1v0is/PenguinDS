@@ -177,6 +177,10 @@ void GPU3D::ResetRenderingState() noexcept
 
     RenderClearAttr1 = 0x3F000000;
     RenderClearAttr2 = 0x00007FFF;
+
+    // Al deshabilitar/reiniciar el render 3D no hay ningun frame previo valido
+    // que pueda reutilizarse como "identico".
+    RenderFrameIdentical = false;
 }
 
 void GPU3D::Reset() noexcept

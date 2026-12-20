@@ -1,6 +1,7 @@
 /*
     PenguinDS - capa propia sobre el nucleo de melonDS (GPLv3).
     Modificado por PenguinDS (2026-12-12): presentacion GLES 3.0, filtro y quads dinamicos.
+    Modificado por PenguinDS (2026-12-17): subida directa sin doble copia y sin ruta EGL muerta.
 
     This program is free software: you can redistribute it and/or modify it under
     the terms of the GNU General Public License as published by the Free
@@ -14,8 +15,6 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
-#include <deque>
-#include <functional>
 #include <mutex>
 #include <vector>
 
@@ -29,9 +28,6 @@ public:
 
     // Llamado desde el hilo de emulacion al completar un frame (256x192 por pantalla).
     void SubmitFrame(const uint32_t* top, const uint32_t* bottom);
-    bool SubmitSharedFrame(uint32_t texture, int width, int height, uintptr_t producerFence);
-    bool CancelSharedFrame(uintptr_t producerFence);
-    void SetSharedFrameConsumedCallback(std::function<void(uint32_t, uintptr_t)> callback);
     void ResetFrames();
     void SetFilterLinear(bool linear);
     bool TryRequestRender();
@@ -50,7 +46,7 @@ public:
     void OnSurfaceCreated();
     void OnSurfaceChanged(int width, int height);
     // Dibuja los dos quads; devuelve la duracion del frame GL en nanosegundos si dibujo un frame.
-    int64_t OnDrawFrame(bool allowLastFrameCapture = false);
+    int64_t OnDrawFrame();
 
 private:
     bool CreateProgram();
@@ -58,17 +54,13 @@ private:
     void CreateTexture();
     void ApplyTextureFilter(bool linear);
     void UploadScreenGeometryIfDirty();
-    void BuildScreenVertices(float outVerts[90]) const;
-    bool CaptureSharedTexture(uint32_t texture, int width, int height, std::vector<int32_t>& outPixels);
+    void BuildScreenVertices(float outVerts[72]) const;
 
     GLuint program_ = 0;
     GLuint vao_ = 0;
     GLuint vbo_ = 0;
     GLuint texture_ = 0;
-    GLuint captureFramebuffer_ = 0;
     GLint texUniform_ = -1;
-    GLint sharedTexUniform_ = -1;
-    GLint sharedModeUniform_ = -1;
 
     int viewWidth_ = 0;
     int viewHeight_ = 0;
@@ -87,26 +79,18 @@ private:
     std::atomic<bool> geomDirty_{true};
     std::atomic<bool> renderRequestPending_{false};
 
-    // Double buffer: emu writes shared under lock and GL copies it once to its upload buffer.
-    struct SharedFrame {
-        uint32_t texture = 0;
-        int width = 0;
-        int height = 0;
-        GLsync producerFence = nullptr;
-    };
+    // Doble buffer CPU: top (256x192) seguido de bottom (256x192). El hilo de
+    // emulacion escribe en pendingFrame_; el hilo GL intercambia los vectores
+    // (O(1)) bajo frameMutex_ y sube uploadFrame_ a la textura fuera del mutex,
+    // sin bloquear la emulacion durante glTexSubImage2D.
     std::mutex frameMutex_;
-    std::deque<SharedFrame> sharedFrames_;
-    std::function<void(uint32_t, uintptr_t)> sharedFrameConsumedCallback_;
-    std::vector<uint32_t> sharedTop_;
-    std::vector<uint32_t> sharedBottom_;
+    std::vector<uint32_t> pendingFrame_;
+    std::vector<uint32_t> uploadFrame_;
     bool hasFrame_ = false;
-    bool dirty_ = false;
+    bool hasPending_ = false;
+    bool needUpload_ = false;
 
-    std::vector<uint32_t> glFrame_;
     bool glHasFrame_ = false;
-    uint32_t lastSharedTexture_ = 0;
-    int lastSharedWidth_ = 0;
-    int lastSharedHeight_ = 0;
     std::atomic<bool> screenshotCaptureRequested_{false};
     bool screenshotCaptureReady_ = false;
     std::vector<int32_t> screenshotCapturePixels_;
