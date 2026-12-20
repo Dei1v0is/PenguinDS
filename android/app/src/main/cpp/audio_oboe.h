@@ -24,6 +24,7 @@ public:
     void SetVolume(int volumePercent);
     void SetLatencyMode(int latencyMode); // 0=Low, 1=Medium, 2=High
     void SetFastForward(bool active);
+    int32_t GetXRunCount() const;
 
 private:
     struct State;

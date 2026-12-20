@@ -597,7 +597,7 @@ class AppPreferences(private val context: Context) {
         prefs[Keys.EDGE_MARKING_ENABLED] = false
         prefs[Keys.DEPTH_16_BIT] = true
         prefs[Keys.LOW_BANDWIDTH_RGB565] = true
-        prefs[Keys.ADAPTIVE_PERFORMANCE] = true
+        prefs[Keys.ADAPTIVE_PERFORMANCE] = false
         prefs[Keys.FRAME_SKIP_MODE] = FrameSkipMode.AUTOMATIC.name
         prefs[Keys.MAX_CONSECUTIVE_FRAME_SKIPS] = 3
         prefs[Keys.SAFE_FRAME_SKIP] = true

@@ -1132,7 +1132,7 @@ void SPU::InitOutput()
     blip_set_rates(BlipLeft, INTERNAL_SAMPLE_RATE * OutputSkew, OutputSampleRate);
     blip_set_rates(BlipRight, INTERNAL_SAMPLE_RATE * OutputSkew, OutputSampleRate);
 
-    // Dimensionar el anillo para ~170 ms (8192 frames a 48 kHz, 32 KiB) en lugar de ~42 ms
+    // Dimensionar el anillo para ~85 ms (4096 frames a 48 kHz, 16 KiB) en lugar de ~42 ms
     // (2048 frames), evitando underruns y cortes bruscos con latencia Media/Alta o picos 3D.
     u32 needSamples = (u32) ceil(OutputSampleRate / 12.0);
     if (needSamples < 1024) needSamples = 1024;
@@ -1236,7 +1236,7 @@ int SPU::ReadOutput(s16* data, int samples)
 
 void SPU::SetOutputSampleRate(double rate)
 {
-    if (rate <= 0.0)
+    if (rate <= 0.0 || fabs(rate - OutputSampleRate) < 1.0)
         return;
     OutputSampleRate = rate;
     InitOutput();

@@ -52,21 +52,33 @@ public:
     int64_t OnDrawFrame();
 
 private:
-    bool CreateProgram(bool rgb565);
+    bool CreateProgramVariant(bool rgb565, GLuint& outProgram, GLint& outTexUniform, bool& outSavedToCache);
     bool TryLoadProgramBinary(GLuint prog, uint64_t sourceHash, uint64_t metaHash, const std::string& cachePath);
-    void SaveProgramBinary(GLuint prog, uint64_t sourceHash, uint64_t metaHash, const std::string& cachePath);
+    bool SaveProgramBinary(GLuint prog, uint64_t sourceHash, uint64_t metaHash, const std::string& cachePath);
+    void SavePendingShaderBinaries();
+    bool IsBinaryFormatSupported(GLenum format) const noexcept;
     void CreateGeometry();
     void CreateTexture(bool rgb565);
-    void RecreatePipelineForFormat(bool rgb565);
+    void SwitchFormatResources(bool rgb565);
     void ApplyTextureFilter(bool linear);
     void UploadScreenGeometryIfDirty();
     void BuildScreenVertices(float outVerts[72]) const;
+    GLuint ActiveProgram() const noexcept { return appliedRgb565_ ? program565_ : programRgba_; }
 
-    GLuint program_ = 0;
+    GLuint programRgba_ = 0;
+    GLint texUniformRgba_ = -1;
+    GLuint program565_ = 0;
+    GLint texUniform565_ = -1;
+    std::vector<GLint> supportedBinaryFormats_;
+    uint64_t shaderMetaHash_ = 0;
+    bool rgbaCacheSaved_ = false;
+    bool rgb565CacheSaved_ = false;
+    std::atomic<bool> shaderCacheInfoSet_{false};
+    std::atomic<bool> shaderCacheSavePending_{false};
+
     GLuint vao_ = 0;
     GLuint vbo_ = 0;
     GLuint texture_ = 0;
-    GLint texUniform_ = -1;
 
     int viewWidth_ = 0;
     int viewHeight_ = 0;
@@ -91,10 +103,11 @@ private:
     std::atomic<bool> geomDirty_{true};
     std::atomic<bool> renderRequestPending_{false};
 
-    // Doble buffer CPU: top (256x192) seguido de bottom (256x192). El hilo de
-    // emulacion escribe en pendingFrame_; el hilo GL intercambia los vectores
-    // (O(1)) bajo frameMutex_ y sube uploadFrame_ a la textura fuera del mutex,
-    // sin bloquear la emulacion durante glTexSubImage2D.
+    // Triple buffer CPU: el hilo de emulacion copia o convierte BGRA->RGB565 (NEON)
+    // en stagingFrame_* fuera de frameMutex_; bajo el mutex solo se intercambia (O(1))
+    // con pendingFrame_*, y el hilo GL intercambia con uploadFrame_* para subir sin bloquear.
+    std::vector<uint32_t> stagingFrame_;
+    std::vector<uint16_t> stagingFrame565_;
     std::mutex frameMutex_;
     std::vector<uint32_t> pendingFrame_;
     std::vector<uint32_t> uploadFrame_;

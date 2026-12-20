@@ -96,6 +96,7 @@ void SoftRenderer::SetRenderSettings(RendererSettings& settings)
 {
     auto rend3d = dynamic_cast<SoftRenderer3D*>(Rend3D.get());
     rend3d->SetThreaded(settings.Threaded);
+    rend3d->SetAllowParallelBands(settings.AllowParallelBands);
     rend3d->SetEdgeMarkingEnabled(!settings.DisableEdgeMarking);
     rend3d->SetDepth16Bit(settings.Depth16Bit);
     rend3d->SetTextureCacheBudget(

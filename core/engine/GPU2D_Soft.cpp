@@ -400,10 +400,15 @@ void SoftRenderer2D::DrawBG_3D()
         {
             uint32x4_t c = vld1q_u32(&src3d[i]);
             uint32x4_t alpha = vandq_u32(c, alphaMask);
+#if defined(__aarch64__)
+            if (vmaxvq_u32(alpha) == 0)
+                continue;
+#else
             uint32x2_t pair = vorr_u32(vget_low_u32(alpha), vget_high_u32(alpha));
             pair = vpmax_u32(pair, pair);
             if (vget_lane_u32(pair, 0) == 0)
                 continue;
+#endif
 
             uint32x4_t nz = vtstq_u32(c, alphaMask);
             uint32x4_t bg = vld1q_u32(&BGOBJLine[i]);

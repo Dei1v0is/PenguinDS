@@ -509,7 +509,13 @@ Java_com_penguinds_emu_NativeBridge_getAudioQueuedFrames(JNIEnv*, jobject) {
 
 JNIEXPORT jint JNICALL
 Java_com_penguinds_emu_NativeBridge_getAudioXRunCount(JNIEnv*, jobject) {
-    return g_emu ? static_cast<jint>(g_emu->GetAudioXRunCount()) : -1;
+    if (!g_emu) return -1;
+    if (g_audio) {
+        const int32_t xr = g_audio->GetXRunCount();
+        g_emu->SetAudioXRunCount(xr);
+        return static_cast<jint>(xr);
+    }
+    return static_cast<jint>(g_emu->GetAudioXRunCount());
 }
 
 JNIEXPORT jlong JNICALL

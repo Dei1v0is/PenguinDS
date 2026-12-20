@@ -48,6 +48,7 @@ public:
 
     void SetThreaded(bool threaded) noexcept;
     [[nodiscard]] bool IsThreaded() const noexcept { return Threaded; }
+    void SetAllowParallelBands(bool enabled) noexcept;
     void SetEdgeMarkingEnabled(bool enabled) noexcept;
     void SetDepth16Bit(bool enabled) noexcept;
     void SetTextureCacheBudget(size_t budgetBytes, size_t maxEntries, size_t recycleMaxEntries) noexcept;
@@ -586,15 +587,24 @@ private:
     RendererPolygon PolygonList[2048];
     int LastRendererPolygonCount = 0;
 
+    struct DecodedTexView
+    {
+        const u32* Pixels = nullptr;
+        int Width = 0;
+        int Height = 0;
+        u8 WrapMode = 0;
+    };
+
     void TextureLookup(u32 texparam, u32 texpal, s16 s, s16 t, u16* color, u8* alpha) const;
-    static u32 SampleDecodedTexture(const DecodedTexture& tex, s16 s, s16 t) noexcept;
+    static inline u32 SampleDecodedTexture(const DecodedTexView& tex, s16 s, s16 t) noexcept;
     std::shared_ptr<DecodedTexture> ResolveTexture(const Polygon* polygon);
     void DecodeTexture(DecodedTexture& tex, u32 texparam, u32 texpal) const;
+    void RecycleEntryLocked(std::shared_ptr<DecodedTexture>&& entry) noexcept;
     void InvalidateTextureCache(const NonStupidBitField<512*1024/VRAMDirtyGranularity>& textureDirty,
                                 const NonStupidBitField<128*1024/VRAMDirtyGranularity>& texPalDirty,
                                 bool textureChanged, bool texPalChanged);
     void ClearTextureCache() noexcept;
-    u32 RenderPixel(const Polygon* polygon, const DecodedTexture* decoded, u8 vr, u8 vg, u8 vb, s16 s, s16 t) const;
+    u32 RenderPixel(const Polygon* polygon, const DecodedTexView& texView, u8 vr, u8 vg, u8 vb, s16 s, s16 t) const;
     template<bool D16> void PlotTranslucentPixel(u32 pixeladdr, u32 color, u32 z, u32 polyattr, u32 shadow);
     void SetupPolygonLeftEdge(RendererPolygon* rp, s32 y) const;
     void SetupPolygonRightEdge(RendererPolygon* rp, s32 y) const;
@@ -603,7 +613,8 @@ private:
     template<int DT, bool D16, bool IsBandWorker = false> void RenderPolygonScanline(RendererPolygon* rp, s32 y);
     void RenderScanline(s32 y, int npolys);
     void RenderBand1Scanline(s32 y, int npolys);
-    u32 CalculateFogDensity(u32 pixeladdr) const;
+    u32 CalculateFogDensity(u32 z) const noexcept;
+    template<bool D16> void ScanlineFinalPassImpl(s32 y);
     void ScanlineFinalPass(s32 y);
     void ClearBuffers();
     void RenderPolygons(bool threaded, Polygon** polygons, int npolys);
@@ -721,22 +732,33 @@ private:
     static constexpr size_t DefaultCacheMaxEntries = 4096;
     static constexpr size_t DefaultCacheRecycleMaxEntries = 32;
     static constexpr size_t CacheRecycleMaxTexels = 16384; // <= 64 KiB por entrada (max 2 MiB en pool)
+    static constexpr size_t kRecycleBuckets = 3; // <=1024, <=4096, <=16384 texels
     mutable std::mutex CacheMutex;
     size_t CacheBudgetBytes = DefaultCacheBudgetBytes;
     size_t CacheMaxEntries = DefaultCacheMaxEntries;
     size_t CacheRecycleMaxEntries = DefaultCacheRecycleMaxEntries;
     std::unordered_map<u64, std::shared_ptr<DecodedTexture>> TexCache;
     std::list<u64> TexLru;
-    std::vector<std::shared_ptr<DecodedTexture>> TexRecyclePool;
+    std::array<std::vector<std::shared_ptr<DecodedTexture>>, kRecycleBuckets> TexRecyclePools;
+    size_t TexRecycleTotalCount = 0;
+    u64 TexCacheCoverageSummary[512*1024/VRAMDirtyGranularity/64] {};
+    u64 PalCacheCoverageSummary[128*1024/VRAMDirtyGranularity/64] {};
+    bool CoverageSummaryValid = true;
     size_t TexCacheBytes = 0;
     u32 CacheFrame = 0;
     u64 CacheUseTick = 0;
 
+    // Cache L0 de un solo slot para poligonos consecutivos con la misma textura en el frame.
+    u64 LastResolvedKey = 0;
+    u32 LastResolvedFrame = 0;
+    bool LastResolvedValid = false;
+    std::shared_ptr<const DecodedTexture> LastResolvedTex;
+
     // Listas compactas de poligonos activos por scanline (se reconstruyen una
     // vez por frame para no recorrer todos los poligonos en cada linea).
     static constexpr int BucketThreshold = 12;
-    static constexpr int BandParallelThreshold = 48;
-    static constexpr int ScanlinePublishBatch = 4;
+    static constexpr int BandParallelThreshold = 128;
+    static constexpr int ScanlinePublishBatch = 2;
     int BandSplitY = 96;
     std::array<u32, 192> ScanlineCounts {};
     std::vector<u32> ScanlineOffsets;
@@ -745,7 +767,7 @@ private:
     bool ScanlineBucketsActive = false;
 
     bool Threaded = false;
-    bool AllowParallelBands = false;
+    std::atomic_bool AllowParallelBands{false};
     Platform::Thread* RenderThread;
     std::atomic_bool RenderThreadRunning;
     std::atomic_bool RenderThreadRendering;

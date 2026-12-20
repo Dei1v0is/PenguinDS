@@ -114,6 +114,71 @@ FastCoreAffinityResult ApplyFastCoreAffinityToCurrentThread() {
     }
     return result;
 }
+
+static std::atomic<int> g_cachedFastCoreCount{-1};
+
+int GetFastCoreCount() {
+    const int cached = g_cachedFastCoreCount.load(std::memory_order_acquire);
+    if (cached >= 0) return cached;
+
+    long ncpus = ::sysconf(_SC_NPROCESSORS_CONF);
+    if (ncpus <= 0) ncpus = 8;
+    if (ncpus > CPU_SETSIZE) ncpus = CPU_SETSIZE;
+
+    auto readSysfsLL = [](int cpu, const char* leaf) -> long long {
+        char path[160];
+        std::snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/%s", cpu, leaf);
+        FILE* f = std::fopen(path, "r");
+        if (!f) return -1;
+        long long v = -1;
+        if (std::fscanf(f, "%lld", &v) != 1) v = -1;
+        std::fclose(f);
+        return v;
+    };
+
+    long long freqs[CPU_SETSIZE];
+    long long caps[CPU_SETSIZE];
+    bool online[CPU_SETSIZE]{};
+    bool allHaveCapacity = true;
+    int onlineCount = 0;
+
+    for (int cpu = 0; cpu < (int)ncpus; ++cpu) {
+        freqs[cpu] = -1;
+        caps[cpu] = -1;
+        if (readSysfsLL(cpu, "online") == 0) continue;
+        freqs[cpu] = readSysfsLL(cpu, "cpufreq/cpuinfo_max_freq");
+        caps[cpu] = readSysfsLL(cpu, "cpu_capacity");
+        if (freqs[cpu] <= 0 && caps[cpu] <= 0) continue;
+        online[cpu] = true;
+        ++onlineCount;
+        if (caps[cpu] <= 0) allHaveCapacity = false;
+    }
+
+    const long long* metric = allHaveCapacity ? caps : freqs;
+    long long minMetric = -1;
+    long long maxMetric = 0;
+    bool metricComplete = onlineCount > 0;
+    for (int cpu = 0; cpu < (int)ncpus; ++cpu) {
+        if (!online[cpu]) continue;
+        if (metric[cpu] <= 0) { metricComplete = false; break; }
+        if (metric[cpu] > maxMetric) maxMetric = metric[cpu];
+        if (minMetric < 0 || metric[cpu] < minMetric) minMetric = metric[cpu];
+    }
+
+    int fastCount = 0;
+    if (metricComplete && maxMetric > minMetric) {
+        const long long threshold = minMetric + 1;
+        for (int cpu = 0; cpu < (int)ncpus; ++cpu) {
+            if (online[cpu] && metric[cpu] >= threshold) ++fastCount;
+        }
+    }
+    g_cachedFastCoreCount.store(fastCount, std::memory_order_release);
+    return fastCount;
+}
+#else
+int GetFastCoreCount() {
+    return 0;
+}
 #endif
 }
 

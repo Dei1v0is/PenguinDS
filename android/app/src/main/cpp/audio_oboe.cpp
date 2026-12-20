@@ -22,8 +22,6 @@ struct AudioOutput::State {
     std::atomic<penguinds::Emulator*> emu{nullptr};
     std::atomic<int> volumeScaleQ12{4096};
     std::atomic<bool> fastForward{false};
-    std::atomic<bool> xrunSupported{false};
-    std::atomic<uint32_t> callbackCount{0};
     int latencyMode = 0;
     bool active = false;
     bool stopWorker = false;
@@ -50,15 +48,6 @@ public:
 
         penguinds::Emulator* emu = state->emu.load(std::memory_order_acquire);
         if (emu) {
-            if (stream && state->xrunSupported.load(std::memory_order_relaxed)) {
-                const uint32_t n = state->callbackCount.fetch_add(1, std::memory_order_relaxed);
-                if ((n & 31u) == 0u) {
-                    const auto xr = stream->getXRunCount();
-                    if (xr.error() == oboe::Result::OK) {
-                        emu->SetAudioXRunCount(xr.value());
-                    }
-                }
-            }
             // En avance rapido se silencia la salida sin consumir el anillo del SPU:
             // asi el audio no se entrecorta ni se vacia a destiempo al volver a velocidad normal.
             if (state->fastForward.load(std::memory_order_acquire)) {
@@ -137,7 +126,6 @@ bool AudioOutput::OpenLocked(const std::shared_ptr<State>& state) {
     if (r != oboe::Result::OK) {
         LOGE("openStream fallo: %s", oboe::convertToText(r));
         state->stream.reset();
-        state->xrunSupported.store(false, std::memory_order_relaxed);
         if (auto* emu = state->emu.load(std::memory_order_acquire)) emu->SetAudioActive(false, 1024);
         return false;
     }
@@ -158,7 +146,6 @@ bool AudioOutput::OpenLocked(const std::shared_ptr<State>& state) {
         LOGE("requestStart fallo: %s", oboe::convertToText(r));
         state->stream->close();
         state->stream.reset();
-        state->xrunSupported.store(false, std::memory_order_relaxed);
         if (auto* emu = state->emu.load(std::memory_order_acquire)) emu->SetAudioActive(false, 1024);
         return false;
     }
@@ -166,8 +153,6 @@ bool AudioOutput::OpenLocked(const std::shared_ptr<State>& state) {
     const int32_t actualRate = state->stream->getSampleRate();
     const int32_t bufFrames = state->stream->getBufferSizeInFrames();
     const bool xrunOk = state->stream->isXRunCountSupported();
-    state->xrunSupported.store(xrunOk, std::memory_order_relaxed);
-    state->callbackCount.store(0, std::memory_order_relaxed);
     const char* apiName = (state->stream->getAudioApi() == oboe::AudioApi::AAudio) ? "AAudio" : "OpenSLES";
     const char* perfName = (state->stream->getPerformanceMode() == oboe::PerformanceMode::LowLatency)
         ? "LowLatency" : "Normal";
@@ -247,6 +232,14 @@ void AudioOutput::SetVolume(int volumePercent) {
 
 void AudioOutput::SetFastForward(bool active) {
     state_->fastForward.store(active, std::memory_order_release);
+}
+
+int32_t AudioOutput::GetXRunCount() const {
+    auto state = state_;
+    std::lock_guard<std::mutex> lk(state->mutex);
+    if (!state->stream || !state->stream->isXRunCountSupported()) return -1;
+    const auto xr = state->stream->getXRunCount();
+    return (xr.error() == oboe::Result::OK) ? xr.value() : -1;
 }
 
 void AudioOutput::SetLatencyMode(int latencyMode) {

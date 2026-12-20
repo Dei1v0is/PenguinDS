@@ -857,6 +857,9 @@ struct RendererSettings
     size_t TextureCacheBudgetBytes = 8 * 1024 * 1024;
     size_t TextureCacheMaxEntries = 4096;
     size_t TextureCacheRecycleMaxEntries = 32;
+
+    // Allow splitting heavy 3D frames across an extra band worker thread (safe on >=4 fast cores).
+    bool AllowParallelBands = false;
 };
 
 class Renderer

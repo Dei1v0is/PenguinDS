@@ -28,4 +28,8 @@ struct FastCoreAffinityResult {
 FastCoreAffinityResult ApplyFastCoreAffinityToCurrentThread();
 #endif
 
+// Devuelve el numero de nucleos en el cluster rapido (0 si es homogeneo,
+// no legible o no Android). Resultado cacheado tras la primera lectura.
+int GetFastCoreCount();
+
 } // namespace penguinds

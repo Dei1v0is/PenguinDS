@@ -64,6 +64,7 @@ constexpr int kAutoSkipInitialConsecutive = 1;
 // Sincronizacion de audio: nivel objetivo del buffer de salida del SPU (muestras estereo) y
 // variacion maxima de velocidad de remuestreo (+-0,5 % no se aprecia en el tono).
 constexpr int kAudioFadeInFrames = 64;
+static_assert(kAudioFadeInFrames == 64, "ReadAudio uses >> 6 for fade-in scaling");
 constexpr double kAudioMaxSkew = 0.006;
 constexpr double kAudioSkewSmoothing = 0.1;
 
@@ -106,11 +107,11 @@ void ComputeTextureCacheBudget(size_t& budgetBytes, size_t& maxEntries, size_t& 
     const long pageSize = ::sysconf(_SC_PAGE_SIZE);
     if (pages > 0 && pageSize > 0) {
         const uint64_t totalMiB = (static_cast<uint64_t>(pages) * static_cast<uint64_t>(pageSize)) / (1024ull * 1024ull);
-        if (totalMiB <= 1536) {
+        if (totalMiB <= 1200) {
             budgetBytes = 2 * 1024 * 1024;
             maxEntries = 512;
             recycleMaxEntries = 8;
-        } else if (totalMiB <= 2560) {
+        } else if (totalMiB <= 1800) {
             budgetBytes = 4 * 1024 * 1024;
             maxEntries = 1024;
             recycleMaxEntries = 16;
@@ -127,11 +128,11 @@ void ComputeTextureCacheBudget(size_t& budgetBytes, size_t& maxEntries, size_t& 
 #endif
 }
 
-constexpr int64_t kAdaptiveSlowThresholdNs = 17500000;
-constexpr int64_t kAdaptiveFastThresholdNs = 12500000;
-constexpr int kAdaptiveLevel1SlowFrames = 6;
-constexpr int kAdaptiveLevel2SlowFrames = 12;
-constexpr int kAdaptiveRecoverFastFrames = 60;
+constexpr int64_t kAdaptiveSlowThresholdNs = 18500000;
+constexpr int64_t kAdaptiveFastThresholdNs = 11500000;
+constexpr int kAdaptiveLevel1SlowFrames = 15;
+constexpr int kAdaptiveLevel2SlowFrames = 30;
+constexpr int kAdaptiveRecoverFastFrames = 120;
 
 int64_t NowNs() {
     return duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
@@ -388,7 +389,6 @@ void Emulator::ApplyConfig(const Config& cfg) {
         cfg_.audioInterpolation = std::clamp(cfg.audioInterpolation, 0, 3);
         cfg_.audioBitDepth = std::clamp(cfg.audioBitDepth, 0, 2);
         cfg_.fastForwardMultiplier = NormalizeFastForwardPercent(cfg.fastForwardMultiplier);
-    audioSampleRate_.store(cfg_.audioSampleRate > 0 ? cfg_.audioSampleRate : 48000, std::memory_order_relaxed);
         cfg_.fastForwardFrameSkip = cfg.fastForwardFrameSkip;
         cfg_.micSource = cfg.micSource;
 
@@ -567,6 +567,7 @@ bool Emulator::InitConsole(std::string& error) {
     rs.TextureCacheBudgetBytes = texCacheBudgetBytes_;
     rs.TextureCacheMaxEntries = texCacheMaxEntries_;
     rs.TextureCacheRecycleMaxEntries = texCacheRecycleMaxEntries_;
+    rs.AllowParallelBands = (GetFastCoreCount() >= 4);
     nds->GetRenderer().SetRenderSettings(rs);
     adaptiveLevel_ = 0;
     adaptiveSlowFrames_ = 0;
@@ -898,13 +899,16 @@ void Emulator::ApplyRendererAndAudioSettings(const Config& localCfg, int adaptiv
     rs.ScaleFactor = 1;
     rs.Threaded = localCfg.threadedRender;
     rs.DisableEdgeMarking = localCfg.disableEdgeMarking || adaptiveLevel >= 1;
-    rs.Depth16Bit = localCfg.depth16Bit || adaptiveLevel >= 1;
+    // No alternar Depth16Bit desde el gobernador adaptativo: reasignar el buffer
+    // de profundidad llama a SetupRenderThread() y genera tirones visibles.
+    rs.Depth16Bit = localCfg.depth16Bit;
     rs.KeepMainScreenTop = localCfg.keepMainScreenTop;
     rs.HiresCoordinates = false;
     rs.BetterPolygons = false;
     rs.TextureCacheBudgetBytes = texCacheBudgetBytes_;
     rs.TextureCacheMaxEntries = texCacheMaxEntries_;
     rs.TextureCacheRecycleMaxEntries = texCacheRecycleMaxEntries_;
+    rs.AllowParallelBands = (GetFastCoreCount() >= 4);
     nds_->GetRenderer().SetRenderSettings(rs);
 
     const int effInterp = adaptiveLevel >= 2 ? 0 : localCfg.audioInterpolation;
@@ -1489,9 +1493,9 @@ void Emulator::ReadAudio(int16_t* out, int frames) {
             for (int i = 0; i < apply; ++i) {
                 const int gain = start + i + 1;
                 out[i * 2] = static_cast<int16_t>(
-                    (static_cast<int32_t>(out[i * 2]) * gain) / kAudioFadeInFrames);
+                    (static_cast<int32_t>(out[i * 2]) * gain) >> 6);
                 out[i * 2 + 1] = static_cast<int16_t>(
-                    (static_cast<int32_t>(out[i * 2 + 1]) * gain) / kAudioFadeInFrames);
+                    (static_cast<int32_t>(out[i * 2 + 1]) * gain) >> 6);
             }
             audioFadeInRemaining_.store(fadeRem - apply, std::memory_order_release);
         }
@@ -1506,8 +1510,9 @@ void Emulator::ReadAudio(int16_t* out, int frames) {
 
     // Sin muestras suficientes: desvanecer la ultima muestra hacia silencio en vez de
     // repetirla (DC) o cortar en seco; asi no hay clic audible al recuperarse.
+    const bool wasActive = hasLastAudio_.load(std::memory_order_acquire);
     int16_t left = 0, right = 0;
-    if (hasLastAudio_.load(std::memory_order_acquire)) {
+    if (wasActive) {
         if (got > 0) {
             left = out[(got - 1) * 2];
             right = out[(got - 1) * 2 + 1];
@@ -1528,7 +1533,12 @@ void Emulator::ReadAudio(int16_t* out, int frames) {
     hasLastAudio_.store(false, std::memory_order_release);
     lastAudioLeft_.store(0, std::memory_order_relaxed);
     lastAudioRight_.store(0, std::memory_order_relaxed);
-    audioFadeInRemaining_.store(kAudioFadeInFrames, std::memory_order_release);
+    // Solo armar rampa de entrada tras silencio prolongado (dos callbacks vacios seguidos);
+    // en micro-underruns sueltos la muestra ya decayo suavemente a 0 y repetir el fade-in
+    // provoca tremolo/crujidos audibles cuando caen los FPS.
+    if (got == 0 && !wasActive) {
+        audioFadeInRemaining_.store(kAudioFadeInFrames, std::memory_order_release);
+    }
 }
 
 void Emulator::OnNdsSaveWrite(const uint8_t* data, uint32_t len, uint32_t offset, uint32_t writeLen) {
