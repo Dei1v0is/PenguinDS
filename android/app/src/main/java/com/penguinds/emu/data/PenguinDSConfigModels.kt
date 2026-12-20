@@ -234,11 +234,32 @@ data class TouchLayoutProfile(
 }
 
 @Immutable
+data class GameProfile(
+    val threadedRender: Boolean? = null,
+    val depth16Bit: Boolean? = null,
+    val edgeMarkingEnabled: Boolean? = null,
+    val frameSkipMode: FrameSkipMode? = null,
+    val maxConsecutiveFrameSkips: Int? = null,
+    val safeFrameSkip: Boolean? = null,
+    val videoFilter: VideoFilterMode? = null,
+) {
+    fun isEmpty(): Boolean =
+        threadedRender == null &&
+            depth16Bit == null &&
+            edgeMarkingEnabled == null &&
+            frameSkipMode == null &&
+            maxConsecutiveFrameSkips == null &&
+            safeFrameSkip == null &&
+            videoFilter == null
+}
+
+@Immutable
 data class PenguinDSConfig(
     // General
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val receiveUpdates: Boolean = true,
     val fastForwardMultiplier: Int = 200, // porcentaje; 0 = sin límite
+    val fastForwardFrameSkip: Boolean = true, // salto medido en avance rápido
     val showFastForwardIndicator: Boolean = false,
     val sustainedPerformanceMode: Boolean = false,
 
@@ -267,6 +288,9 @@ data class PenguinDSConfig(
     // Video
     val threadedRender: Boolean = true,
     val edgeMarkingEnabled: Boolean = true,
+    val depth16Bit: Boolean = false,
+    val lowBandwidthRgb565: Boolean = false,
+    val adaptivePerformance: Boolean = false,
     val frameSkipMode: FrameSkipMode = FrameSkipMode.NONE,
     val maxConsecutiveFrameSkips: Int = 0,
     val safeFrameSkip: Boolean = true,
@@ -308,7 +332,20 @@ data class PenguinDSConfig(
     val touchLayoutProfiles: List<TouchLayoutProfile> = listOf(TouchLayoutProfile.default()),
     val activeTouchLayoutId: String = TouchLayoutProfile.DEFAULT_ID,
     val keyMappings: Map<Int, Int> = DefaultKeyMappings,
+    val gameProfiles: Map<String, GameProfile> = emptyMap(),
 ) {
+    fun withGameProfile(profile: GameProfile?): PenguinDSConfig {
+        if (profile == null || profile.isEmpty()) return this
+        return copy(
+            threadedRender = profile.threadedRender ?: threadedRender,
+            depth16Bit = profile.depth16Bit ?: depth16Bit,
+            edgeMarkingEnabled = profile.edgeMarkingEnabled ?: edgeMarkingEnabled,
+            frameSkipMode = profile.frameSkipMode ?: frameSkipMode,
+            maxConsecutiveFrameSkips = (profile.maxConsecutiveFrameSkips ?: maxConsecutiveFrameSkips).coerceIn(0, 9),
+            safeFrameSkip = profile.safeFrameSkip ?: safeFrameSkip,
+            videoFilter = profile.videoFilter ?: videoFilter,
+        )
+    }
     companion object {
         const val FAST_FORWARD_ACTION = -1
 

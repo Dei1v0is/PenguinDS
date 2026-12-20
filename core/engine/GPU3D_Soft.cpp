@@ -23,6 +23,9 @@
 #include <algorithm>
 #include <stdio.h>
 #include <string.h>
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include <arm_neon.h>
+#endif
 #include "NDS.h"
 #include "GPU.h"
 
@@ -32,12 +35,54 @@ namespace melonDS
 void RenderThreadFunc();
 
 
+void SoftRenderer3D::PublishReadyScanlines(int count) noexcept
+{
+    ReadyScanlines.store(count, std::memory_order_seq_cst);
+    if (ScanlineWaiter.load(std::memory_order_seq_cst))
+    {
+        std::lock_guard<std::mutex> lk(ScanlineWaitMutex);
+        ScanlineWaitCv.notify_all();
+    }
+}
+
+void SoftRenderer3D::EnsureBandWorker()
+{
+    if (BandThreadRunning.load(std::memory_order_relaxed))
+        return;
+    if (!Sema_BandStart) Sema_BandStart = Platform::Semaphore_Create();
+    if (!Sema_BandDone) Sema_BandDone = Platform::Semaphore_Create();
+    Platform::Semaphore_Reset(Sema_BandStart);
+    Platform::Semaphore_Reset(Sema_BandDone);
+    if (BandPolygonList.size() < 2048)
+        BandPolygonList.resize(2048);
+    BandThreadRunning.store(true, std::memory_order_release);
+    BandThread = Platform::Thread_Create([this]() {
+        BandThreadFunc();
+    });
+}
+
+void SoftRenderer3D::StopBandWorker()
+{
+    if (BandThreadRunning.load(std::memory_order_relaxed))
+    {
+        BandThreadRunning.store(false, std::memory_order_release);
+        if (Sema_BandStart) Platform::Semaphore_Post(Sema_BandStart);
+        if (BandThread)
+        {
+            Platform::Thread_Wait(BandThread);
+            Platform::Thread_Free(BandThread);
+            BandThread = nullptr;
+        }
+    }
+}
+
 void SoftRenderer3D::StopRenderThread()
 {
     if (RenderThreadRunning.load(std::memory_order_relaxed))
     {
         // Tell the render thread to stop drawing new frames, and finish up the current one.
         RenderThreadRunning = false;
+        PublishReadyScanlines(192);
 
         Platform::Semaphore_Post(Sema_RenderStart);
 
@@ -45,6 +90,9 @@ void SoftRenderer3D::StopRenderThread()
         Platform::Thread_Free(RenderThread);
         RenderThread = nullptr;
     }
+    // Detener el hilo auxiliar solo despues de que RenderThread haya salido:
+    // asi RenderPolygons nunca queda esperando Sema_BandDone de un hilo muerto.
+    StopBandWorker();
 }
 
 void SoftRenderer3D::SetupRenderThread()
@@ -78,10 +126,7 @@ void SoftRenderer3D::SetupRenderThread()
         // "Don't do anything until you get the message."
         Platform::Semaphore_Reset(Sema_RenderStart);
 
-        // "This is the signal you'll send every time you finish drawing a line."
-        // "I might need some of your scanlines before you finish the whole buffer,"
-        // "so let me know as soon as you're done with each one."
-        Platform::Semaphore_Reset(Sema_ScanlineCount);
+        ReadyScanlines.store(0, std::memory_order_release);
     }
     else
     {
@@ -93,6 +138,7 @@ void SoftRenderer3D::EnableRenderThread()
 {
     if (Threaded && Sema_RenderStart)
     {
+        ReadyScanlines.store(0, std::memory_order_release);
         Platform::Semaphore_Post(Sema_RenderStart);
     }
 }
@@ -103,8 +149,8 @@ SoftRenderer3D::SoftRenderer3D(melonDS::GPU3D& gpu3D, SoftRenderer& parent) noex
     DepthBuffer = std::make_unique<u32[]>(BufferSize * 2);
     Sema_RenderStart = Platform::Semaphore_Create();
     Sema_RenderDone = Platform::Semaphore_Create();
-    Sema_ScanlineCount = Platform::Semaphore_Create();
 
+    AllowParallelBands = (std::thread::hardware_concurrency() >= 4);
     RenderThreadRunning = false;
     RenderThreadRendering = false;
     RenderThread = nullptr;
@@ -116,7 +162,8 @@ SoftRenderer3D::~SoftRenderer3D()
 
     Platform::Semaphore_Free(Sema_RenderStart);
     Platform::Semaphore_Free(Sema_RenderDone);
-    Platform::Semaphore_Free(Sema_ScanlineCount);
+    if (Sema_BandStart) Platform::Semaphore_Free(Sema_BandStart);
+    if (Sema_BandDone) Platform::Semaphore_Free(Sema_BandDone);
 }
 
 void SoftRenderer3D::Reset()
@@ -140,6 +187,7 @@ void SoftRenderer3D::Reset()
     for (int i = 0; i < 2048; i++)
     {
         PolygonList[i].DecodedTex.reset();
+        PolygonList[i].DecodedTexPtr = nullptr;
         PolygonList[i].TexResolved = false;
     }
     LastRendererPolygonCount = 0;
@@ -169,6 +217,16 @@ void SoftRenderer3D::SetEdgeMarkingEnabled(bool enabled) noexcept
 void SoftRenderer3D::SetDepth16Bit(bool enabled) noexcept
 {
     Depth16Bit.store(enabled, std::memory_order_relaxed);
+}
+
+void SoftRenderer3D::SetTextureCacheBudget(size_t budgetBytes, size_t maxEntries, size_t recycleMaxEntries) noexcept
+{
+    std::lock_guard<std::mutex> lock(CacheMutex);
+    CacheBudgetBytes = std::max<size_t>(budgetBytes, 512 * 1024);
+    CacheMaxEntries = std::max<size_t>(maxEntries, 128);
+    CacheRecycleMaxEntries = std::max<size_t>(recycleMaxEntries, 4);
+    while (TexRecyclePool.size() > CacheRecycleMaxEntries)
+        TexRecyclePool.pop_back();
 }
 
 void SoftRenderer3D::ApplyDepthMode()
@@ -292,6 +350,7 @@ void SoftRenderer3D::ClearTextureCache() noexcept
     std::lock_guard<std::mutex> lock(CacheMutex);
     TexCache.clear();
     TexLru.clear();
+    TexRecyclePool.clear();
     TexCacheBytes = 0;
     CacheFrame = 0;
     CacheUseTick = 0;
@@ -342,6 +401,12 @@ void SoftRenderer3D::InvalidateTextureCache(
         {
             TexCacheBytes -= sizeof(DecodedTexture) + tex.Pixels.size() * sizeof(u32);
             TexLru.erase(tex.LruIt);
+            if (it->second.use_count() == 1 &&
+                tex.Pixels.capacity() <= CacheRecycleMaxTexels &&
+                TexRecyclePool.size() < CacheRecycleMaxEntries)
+            {
+                TexRecyclePool.push_back(std::move(it->second));
+            }
             it = TexCache.erase(it);
         }
         else
@@ -351,26 +416,24 @@ void SoftRenderer3D::InvalidateTextureCache(
     }
 }
 
-u32 SoftRenderer3D::SampleDecodedTexture(const DecodedTexture& tex, s16 s, s16 t) noexcept
+namespace
 {
-    int ss = s >> 4;
-    int tt = t >> 4;
-    const int width = (int)tex.Width;
-    const int height = (int)tex.Height;
+template<int Mode>
+u32 SampleDecodedWithMode(int ss, int tt, int width, int height, const u32* pixels) noexcept
+{
+    constexpr bool repeatS = (Mode & 8) != 0;
+    constexpr bool flipS = (Mode & 4) != 0;
+    constexpr bool repeatT = (Mode & 2) != 0;
+    constexpr bool flipT = (Mode & 1) != 0;
     const int widthMask = width - 1;
     const int heightMask = height - 1;
 
-    if (tex.RepeatS)
+    if constexpr (repeatS)
     {
-        if (tex.FlipS)
-        {
-            if (ss & width) ss = widthMask - (ss & widthMask);
-            else            ss = ss & widthMask;
-        }
+        if constexpr (flipS)
+            ss = (ss & width) ? (widthMask - (ss & widthMask)) : (ss & widthMask);
         else
-        {
             ss &= widthMask;
-        }
     }
     else
     {
@@ -378,17 +441,12 @@ u32 SoftRenderer3D::SampleDecodedTexture(const DecodedTexture& tex, s16 s, s16 t
         else if (ss >= width) ss = widthMask;
     }
 
-    if (tex.RepeatT)
+    if constexpr (repeatT)
     {
-        if (tex.FlipT)
-        {
-            if (tt & height) tt = heightMask - (tt & heightMask);
-            else             tt = tt & heightMask;
-        }
+        if constexpr (flipT)
+            tt = (tt & height) ? (heightMask - (tt & heightMask)) : (tt & heightMask);
         else
-        {
             tt &= heightMask;
-        }
     }
     else
     {
@@ -396,7 +454,27 @@ u32 SoftRenderer3D::SampleDecodedTexture(const DecodedTexture& tex, s16 s, s16 t
         else if (tt >= height) tt = heightMask;
     }
 
-    return tex.Pixels[(u32)tt * tex.Width + (u32)ss];
+    return pixels[static_cast<u32>(tt) * static_cast<u32>(width) + static_cast<u32>(ss)];
+}
+
+using SampleWrapFn = u32(*)(int, int, int, int, const u32*) noexcept;
+
+constexpr SampleWrapFn kSampleWrapTable[16] = {
+    &SampleDecodedWithMode<0>,  &SampleDecodedWithMode<1>,
+    &SampleDecodedWithMode<2>,  &SampleDecodedWithMode<3>,
+    &SampleDecodedWithMode<4>,  &SampleDecodedWithMode<5>,
+    &SampleDecodedWithMode<6>,  &SampleDecodedWithMode<7>,
+    &SampleDecodedWithMode<8>,  &SampleDecodedWithMode<9>,
+    &SampleDecodedWithMode<10>, &SampleDecodedWithMode<11>,
+    &SampleDecodedWithMode<12>, &SampleDecodedWithMode<13>,
+    &SampleDecodedWithMode<14>, &SampleDecodedWithMode<15>,
+};
+} // namespace
+
+u32 SoftRenderer3D::SampleDecodedTexture(const DecodedTexture& tex, s16 s, s16 t) noexcept
+{
+    return kSampleWrapTable[tex.WrapMode & 0xF](
+        s >> 4, t >> 4, (int)tex.Width, (int)tex.Height, tex.Pixels.data());
 }
 
 void SoftRenderer3D::DecodeTexture(DecodedTexture& tex, u32 texparam, u32 texpal) const
@@ -413,7 +491,14 @@ void SoftRenderer3D::DecodeTexture(DecodedTexture& tex, u32 texparam, u32 texpal
     tex.FlipS = (texparam & (1u << 18)) != 0;
     tex.RepeatT = (texparam & (1u << 17)) != 0;
     tex.FlipT = (texparam & (1u << 19)) != 0;
+    tex.WrapMode =
+        (tex.RepeatS ? 8u : 0u) |
+        (tex.FlipS ? 4u : 0u) |
+        (tex.RepeatT ? 2u : 0u) |
+        (tex.FlipT ? 1u : 0u);
     tex.Pixels.resize(texelCount);
+    if (tex.Pixels.capacity() > texelCount * 4 && tex.Pixels.capacity() > 4096)
+        tex.Pixels.shrink_to_fit();
     memset(tex.TexCoverage, 0, sizeof(tex.TexCoverage));
     memset(tex.PalCoverage, 0, sizeof(tex.PalCoverage));
 
@@ -654,33 +739,46 @@ std::shared_ptr<SoftRenderer3D::DecodedTexture> SoftRenderer3D::ResolveTexture(c
         key |= (u64)texpal << 32;
 
     const size_t entryCost = sizeof(DecodedTexture) + (size_t)width * height * sizeof(u32);
-    if (entryCost > CacheBudgetBytes)
-        return nullptr;
-
+    std::shared_ptr<DecodedTexture> recycled;
     {
         std::lock_guard<std::mutex> lock(CacheMutex);
+        if (entryCost > CacheBudgetBytes)
+            return nullptr;
         auto it = TexCache.find(key);
         if (it != TexCache.end())
         {
-            it->second->LastFrame = CacheFrame;
-            it->second->LastUse = ++CacheUseTick;
-            TexLru.splice(TexLru.end(), TexLru, it->second->LruIt);
+            if (it->second->LastFrame != CacheFrame)
+            {
+                it->second->LastFrame = CacheFrame;
+                it->second->LastUse = ++CacheUseTick;
+                TexLru.splice(TexLru.end(), TexLru, it->second->LruIt);
+            }
             return it->second;
+        }
+        if (!TexRecyclePool.empty())
+        {
+            recycled = std::move(TexRecyclePool.back());
+            TexRecyclePool.pop_back();
         }
     }
 
-    // Decodificar fuera del mutex: la decodificacion solo escribe en la entrada
-    // nueva y no bloquea invalidaciones ni otros accesos al cache.
-    auto entry = std::make_shared<DecodedTexture>();
+    // Decodificar fuera del mutex reutilizando un buffer del pool cuando exista.
+    auto entry = recycled ? std::move(recycled) : std::make_shared<DecodedTexture>();
     DecodeTexture(*entry, texparam, texpal);
 
     std::lock_guard<std::mutex> lock(CacheMutex);
     auto existing = TexCache.find(key);
     if (existing != TexCache.end())
     {
-        existing->second->LastFrame = CacheFrame;
-        existing->second->LastUse = ++CacheUseTick;
-        TexLru.splice(TexLru.end(), TexLru, existing->second->LruIt);
+        if (existing->second->LastFrame != CacheFrame)
+        {
+            existing->second->LastFrame = CacheFrame;
+            existing->second->LastUse = ++CacheUseTick;
+            TexLru.splice(TexLru.end(), TexLru, existing->second->LruIt);
+        }
+        if (entry->Pixels.capacity() <= CacheRecycleMaxTexels &&
+            TexRecyclePool.size() < CacheRecycleMaxEntries)
+            TexRecyclePool.push_back(std::move(entry));
         return existing->second;
     }
 
@@ -703,6 +801,10 @@ std::shared_ptr<SoftRenderer3D::DecodedTexture> SoftRenderer3D::ResolveTexture(c
         if (vit->second->LastFrame == CacheFrame)
             return nullptr; // todas las entradas restantes son del frame actual
         TexCacheBytes -= sizeof(DecodedTexture) + vit->second->Pixels.size() * sizeof(u32);
+        if (vit->second.use_count() == 1 &&
+            vit->second->Pixels.capacity() <= CacheRecycleMaxTexels &&
+            TexRecyclePool.size() < CacheRecycleMaxEntries)
+            TexRecyclePool.push_back(std::move(vit->second));
         TexCache.erase(vit);
         TexLru.pop_front();
     }
@@ -1030,27 +1132,27 @@ u32 SoftRenderer3D::AlphaBlend(u32 srccolor, u32 dstcolor, u32 alpha) const noex
     if (dstalpha == 0)
         return srccolor;
 
-    u32 srcR = srccolor & 0x3F;
-    u32 srcG = (srccolor >> 8) & 0x3F;
-    u32 srcB = (srccolor >> 16) & 0x3F;
+    u32 rgb = srccolor & 0x003F3F3Fu;
 
     if (GPU3D.RenderDispCnt & (1<<3))
     {
-        u32 dstR = dstcolor & 0x3F;
-        u32 dstG = (dstcolor >> 8) & 0x3F;
-        u32 dstB = (dstcolor >> 16) & 0x3F;
+        // SWAR en R/B (bits 0..5 y 16..21): 63 * 32 = 2016 (< 2^11), no hay acarreo entre canales.
+        const u32 a = alpha + 1u;
+        const u32 invA = 32u - a;
+        const u32 srcRB = srccolor & 0x003F003Fu;
+        const u32 dstRB = dstcolor & 0x003F003Fu;
+        const u32 srcG = (srccolor >> 8) & 0x3Fu;
+        const u32 dstG = (dstcolor >> 8) & 0x3Fu;
 
-        alpha++;
-        srcR = ((srcR * alpha) + (dstR * (32-alpha))) >> 5;
-        srcG = ((srcG * alpha) + (dstG * (32-alpha))) >> 5;
-        srcB = ((srcB * alpha) + (dstB * (32-alpha))) >> 5;
-        alpha--;
+        const u32 outRB = ((srcRB * a + dstRB * invA) >> 5) & 0x003F003Fu;
+        const u32 outG = (srcG * a + dstG * invA) >> 5;
+        rgb = outRB | (outG << 8);
     }
 
     if (alpha > dstalpha)
         dstalpha = alpha;
 
-    return srcR | (srcG << 8) | (srcB << 16) | (dstalpha << 24);
+    return rgb | (dstalpha << 24);
 }
 
 u32 SoftRenderer3D::RenderPixel(const Polygon* polygon, const DecodedTexture* decoded, u8 vr, u8 vg, u8 vb, s16 s, s16 t) const
@@ -1274,6 +1376,7 @@ void SoftRenderer3D::SetupPolygon(SoftRenderer3D::RendererPolygon* rp, Polygon* 
 
     rp->PolyData = polygon;
     rp->DecodedTex.reset();
+    rp->DecodedTexPtr = nullptr;
     rp->TexResolved = false;
 
     rp->CurVL = vtop;
@@ -1320,10 +1423,12 @@ void SoftRenderer3D::SetupPolygon(SoftRenderer3D::RendererPolygon* rp, Polygon* 
     }
 }
 
-template<int DT, bool D16>
+template<int DT, bool D16, bool IsBandWorker>
 void SoftRenderer3D::RenderShadowMaskScanline(RendererPolygon* rp, s32 y)
 {
     Polygon* polygon = rp->PolyData;
+    u8* stencilBuf = IsBandWorker ? BandStencilBuffer : StencilBuffer;
+    bool& prevShadow = IsBandWorker ? BandPrevIsShadowMask : PrevIsShadowMask;
 
     u32 polyattr = (polygon->Attr & 0x3F008000);
     if (!polygon->FacingView) polyattr |= (1<<4);
@@ -1335,10 +1440,10 @@ void SoftRenderer3D::RenderShadowMaskScanline(RendererPolygon* rp, s32 y)
         return DepthTest_ByMode<DT>(dstz, z, dstattr);
     };
 
-    if (!PrevIsShadowMask)
-        memset(&StencilBuffer[256 * (y&0x1)], 0, 256);
+    if (!prevShadow)
+        memset(&stencilBuf[256 * (y&0x1)], 0, 256);
 
-    PrevIsShadowMask = true;
+    prevShadow = true;
 
     if (polygon->YTop != polygon->YBottom)
     {
@@ -1479,13 +1584,13 @@ void SoftRenderer3D::RenderShadowMaskScanline(RendererPolygon* rp, s32 y)
         u32 dstattr = AttrBuffer[pixeladdr];
 
         if (!fnDepthTest(ReadDepth<D16>(pixeladdr), QuantizeDepth<D16>(z), dstattr))
-            StencilBuffer[256*(y&0x1) + x] = 1;
+            stencilBuf[256*(y&0x1) + x] = 1;
 
         if (dstattr & 0xF)
         {
             pixeladdr += BufferSize;
             if (!fnDepthTest(ReadDepth<D16>(pixeladdr), QuantizeDepth<D16>(z), AttrBuffer[pixeladdr]))
-                StencilBuffer[256*(y&0x1) + x] |= 0x2;
+                stencilBuf[256*(y&0x1) + x] |= 0x2;
         }
     }
 
@@ -1505,13 +1610,13 @@ void SoftRenderer3D::RenderShadowMaskScanline(RendererPolygon* rp, s32 y)
         u32 dstattr = AttrBuffer[pixeladdr];
 
         if (!fnDepthTest(ReadDepth<D16>(pixeladdr), QuantizeDepth<D16>(z), dstattr))
-            StencilBuffer[256*(y&0x1) + x] = 1;
+            stencilBuf[256*(y&0x1) + x] = 1;
 
         if (dstattr & 0xF)
         {
             pixeladdr += BufferSize;
             if (!fnDepthTest(ReadDepth<D16>(pixeladdr), QuantizeDepth<D16>(z), AttrBuffer[pixeladdr]))
-                StencilBuffer[256*(y&0x1) + x] |= 0x2;
+                stencilBuf[256*(y&0x1) + x] |= 0x2;
         }
     }
 
@@ -1531,13 +1636,13 @@ void SoftRenderer3D::RenderShadowMaskScanline(RendererPolygon* rp, s32 y)
         u32 dstattr = AttrBuffer[pixeladdr];
 
         if (!fnDepthTest(ReadDepth<D16>(pixeladdr), QuantizeDepth<D16>(z), dstattr))
-            StencilBuffer[256*(y&0x1) + x] = 1;
+            stencilBuf[256*(y&0x1) + x] = 1;
 
         if (dstattr & 0xF)
         {
             pixeladdr += BufferSize;
             if (!fnDepthTest(ReadDepth<D16>(pixeladdr), QuantizeDepth<D16>(z), AttrBuffer[pixeladdr]))
-                StencilBuffer[256*(y&0x1) + x] |= 0x2;
+                stencilBuf[256*(y&0x1) + x] |= 0x2;
         }
     }
 
@@ -1545,17 +1650,26 @@ void SoftRenderer3D::RenderShadowMaskScanline(RendererPolygon* rp, s32 y)
     rp->XR = rp->SlopeR.Step();
 }
 
-template<int DT, bool D16>
+template<int DT, bool D16, bool IsBandWorker>
 void SoftRenderer3D::RenderPolygonScanline(RendererPolygon* rp, s32 y)
 {
     Polygon* polygon = rp->PolyData;
 
-    if (!rp->TexResolved)
+    const DecodedTexture* decodedTex;
+    if constexpr (IsBandWorker)
     {
-        rp->DecodedTex = ResolveTexture(polygon);
-        rp->TexResolved = true;
+        decodedTex = rp->DecodedTexPtr;
     }
-    const DecodedTexture* decodedTex = rp->DecodedTex.get();
+    else
+    {
+        if (!rp->TexResolved)
+        {
+            rp->DecodedTex = ResolveTexture(polygon);
+            rp->DecodedTexPtr = rp->DecodedTex.get();
+            rp->TexResolved = true;
+        }
+        decodedTex = rp->DecodedTexPtr;
+    }
 
     u32 polyattr = (polygon->Attr & 0x3F008000);
     if (!polygon->FacingView) polyattr |= (1<<4);
@@ -1567,7 +1681,15 @@ void SoftRenderer3D::RenderPolygonScanline(RendererPolygon* rp, s32 y)
         return DepthTest_ByMode<DT>(dstz, z, dstattr);
     };
 
-    PrevIsShadowMask = false;
+    if constexpr (IsBandWorker)
+    {
+        BandPrevIsShadowMask = false;
+    }
+    else
+    {
+        PrevIsShadowMask = false;
+    }
+    const u8* stencilBuf = IsBandWorker ? BandStencilBuffer : StencilBuffer;
 
     if (polygon->YTop != polygon->YBottom)
     {
@@ -1735,7 +1857,7 @@ void SoftRenderer3D::RenderPolygonScanline(RendererPolygon* rp, s32 y)
         // check stencil buffer for shadows
         if (polygon->IsShadow)
         {
-            u8 stencil = StencilBuffer[256*(y&0x1) + x];
+            u8 stencil = stencilBuf[256*(y&0x1) + x];
             if (!stencil)
                 continue;
             if (!(stencil & 0x1))
@@ -1831,7 +1953,7 @@ void SoftRenderer3D::RenderPolygonScanline(RendererPolygon* rp, s32 y)
         // check stencil buffer for shadows
         if (polygon->IsShadow)
         {
-            u8 stencil = StencilBuffer[256*(y&0x1) + x];
+            u8 stencil = stencilBuf[256*(y&0x1) + x];
             if (!stencil)
                 continue;
             if (!(stencil & 0x1))
@@ -1923,7 +2045,7 @@ void SoftRenderer3D::RenderPolygonScanline(RendererPolygon* rp, s32 y)
         // check stencil buffer for shadows
         if (polygon->IsShadow)
         {
-            u8 stencil = StencilBuffer[256*(y&0x1) + x];
+            u8 stencil = stencilBuf[256*(y&0x1) + x];
             if (!stencil)
                 continue;
             if (!(stencil & 0x1))
@@ -2179,7 +2301,25 @@ void SoftRenderer3D::ScanlineFinalPass(s32 y)
         u32 fogB = (GPU3D.RenderFogColor >> 9) & 0x3E; if (fogB) fogB++;
         u32 fogA = (GPU3D.RenderFogColor >> 16) & 0x1F;
 
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+        const uint32x4_t fogFlagVec = vdupq_n_u32(1u << 15);
+        const uint32x4_t edgeFlagVec = vdupq_n_u32(0xFu);
+        for (int bx = 0; bx < 256; bx += 4)
+        {
+            const u32 baseAddr = FirstPixelOffset + (y * ScanlineWidth) + bx;
+            const uint32x4_t attrs = vld1q_u32(&AttrBuffer[baseAddr]);
+            const uint32x4_t hit = vorrq_u32(
+                vandq_u32(attrs, fogFlagVec),
+                vandq_u32(attrs, edgeFlagVec));
+            uint32x2_t pair = vorr_u32(vget_low_u32(hit), vget_high_u32(hit));
+            pair = vpmax_u32(pair, pair);
+            if (vget_lane_u32(pair, 0) == 0)
+                continue;
+
+            for (int x = bx; x < bx + 4; x++)
+#else
         for (int x = 0; x < 256; x++)
+#endif
         {
             u32 pixeladdr = FirstPixelOffset + (y*ScanlineWidth) + x;
             u32 density, srccolor, srcR, srcG, srcB, srcA;
@@ -2235,6 +2375,9 @@ void SoftRenderer3D::ScanlineFinalPass(s32 y)
 
             ColorBuffer[pixeladdr] = srcR | (srcG << 8) | (srcB << 16) | (srcA << 24);
         }
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+        }
+#endif
     }
 
     if (GPU3D.RenderDispCnt & (1<<4))
@@ -2244,7 +2387,21 @@ void SoftRenderer3D::ScanlineFinalPass(s32 y)
         // edges were flagged and their coverages calculated during rendering
         // this is where such edge pixels are blended with the pixels underneath
 
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+        const uint32x4_t edgeMaskVec = vdupq_n_u32(0xFu);
+        for (int bx = 0; bx < 256; bx += 4)
+        {
+            const u32 baseAddr = FirstPixelOffset + (y * ScanlineWidth) + bx;
+            const uint32x4_t hit = vandq_u32(vld1q_u32(&AttrBuffer[baseAddr]), edgeMaskVec);
+            uint32x2_t pair = vorr_u32(vget_low_u32(hit), vget_high_u32(hit));
+            pair = vpmax_u32(pair, pair);
+            if (vget_lane_u32(pair, 0) == 0)
+                continue;
+
+            for (int x = bx; x < bx + 4; x++)
+#else
         for (int x = 0; x < 256; x++)
+#endif
         {
             u32 pixeladdr = FirstPixelOffset + (y*ScanlineWidth) + x;
 
@@ -2287,6 +2444,9 @@ void SoftRenderer3D::ScanlineFinalPass(s32 y)
 
             ColorBuffer[pixeladdr] = topR | (topG << 8) | (topB << 16) | (topA << 24);
         }
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+        }
+#endif
     }
 }
 
@@ -2366,8 +2526,36 @@ void SoftRenderer3D::ClearBuffers()
 
         polyid |= (GPU3D.RenderClearAttr1 & 0x8000);
 
-        // Rellenos independientes por fila: son valores constantes y el compilador
-        // los convierte en almacenes vectoriales (NEON) sin la presión del bucle triple.
+        // Rellenos vectoriales NEON (4 pixeles/iteracion en ARM64 y ARMv7 NEON).
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+        const uint32x4_t colorVec = vdupq_n_u32(color);
+        const uint32x4_t attrVec = vdupq_n_u32(polyid);
+        const uint16x8_t depth16Vec = vdupq_n_u16(static_cast<u16>(clearz >> 8));
+        const uint32x4_t depth32Vec = vdupq_n_u32(clearz);
+        for (int y = 0; y < 192; y++)
+        {
+            const int pixeladdr = FirstPixelOffset + y * ScanlineWidth;
+            u32* cDst = &ColorBuffer[pixeladdr];
+            u32* aDst = &AttrBuffer[pixeladdr];
+            for (int x = 0; x < 256; x += 4)
+            {
+                vst1q_u32(cDst + x, colorVec);
+                vst1q_u32(aDst + x, attrVec);
+            }
+            if (Depth16Active)
+            {
+                u16* dDst = DepthBuffer16.get() + pixeladdr;
+                for (int x = 0; x < 256; x += 8)
+                    vst1q_u16(dDst + x, depth16Vec);
+            }
+            else
+            {
+                u32* dDst = DepthBuffer.get() + pixeladdr;
+                for (int x = 0; x < 256; x += 4)
+                    vst1q_u32(dDst + x, depth32Vec);
+            }
+        }
+#else
         for (int y = 0; y < 192; y++)
         {
             const int pixeladdr = FirstPixelOffset + y * ScanlineWidth;
@@ -2378,6 +2566,7 @@ void SoftRenderer3D::ClearBuffers()
                 std::fill_n(DepthBuffer.get() + pixeladdr, 256, clearz);
             std::fill_n(&AttrBuffer[pixeladdr], 256, polyid);
         }
+#endif
     }
 }
 
@@ -2432,7 +2621,121 @@ void SoftRenderer3D::BuildScanlineBuckets(int npolys)
         for (int y = start; y < end; y++)
             ScanlineIndices[ScanlineWritePos[y]++] = static_cast<u16>(i);
     }
+
+    // Balancear el corte de banda por cantidad de poligonos activos en cada fila
+    // (evita que un hilo quede ocioso cuando las explosiones/objetos estan en una mitad).
+    if (total > 0)
+    {
+        const u32 half = total >> 1;
+        u32 accum = 0;
+        int split = 96;
+        for (int y = 0; y < 192; y++)
+        {
+            accum += ScanlineCounts[y];
+            if (accum >= half)
+            {
+                split = std::clamp(y + 1, 16, 176);
+                break;
+            }
+        }
+        BandSplitY = split;
+    }
+    else
+    {
+        BandSplitY = 96;
+    }
     ScanlineBucketsActive = true;
+}
+
+void SoftRenderer3D::RenderBand1Scanline(s32 y, int npolys)
+{
+    (void)npolys;
+    if (!ScanlineBucketsActive || y < BandSplitY || y >= 192)
+        return;
+
+    BandPrevIsShadowMask = false;
+    const u32 begin = ScanlineOffsets[y];
+    const u32 end = ScanlineOffsets[y + 1];
+    if (Depth16Active)
+    {
+        for (u32 k = begin; k < end; ++k)
+        {
+            RendererPolygon* rp = &BandPolygonList[ScanlineIndices[k]];
+            const int dt = GetDepthTestMode(rp->PolyData);
+            if (rp->PolyData->IsShadowMask)
+            {
+                switch (dt)
+                {
+                case 0: RenderShadowMaskScanline<0, true, true>(rp, y); break;
+                case 1: RenderShadowMaskScanline<1, true, true>(rp, y); break;
+                case 2: RenderShadowMaskScanline<2, true, true>(rp, y); break;
+                default: RenderShadowMaskScanline<3, true, true>(rp, y); break;
+                }
+            }
+            else
+            {
+                switch (dt)
+                {
+                case 0: RenderPolygonScanline<0, true, true>(rp, y); break;
+                case 1: RenderPolygonScanline<1, true, true>(rp, y); break;
+                case 2: RenderPolygonScanline<2, true, true>(rp, y); break;
+                default: RenderPolygonScanline<3, true, true>(rp, y); break;
+                }
+            }
+        }
+    }
+    else
+    {
+        for (u32 k = begin; k < end; ++k)
+        {
+            RendererPolygon* rp = &BandPolygonList[ScanlineIndices[k]];
+            const int dt = GetDepthTestMode(rp->PolyData);
+            if (rp->PolyData->IsShadowMask)
+            {
+                switch (dt)
+                {
+                case 0: RenderShadowMaskScanline<0, false, true>(rp, y); break;
+                case 1: RenderShadowMaskScanline<1, false, true>(rp, y); break;
+                case 2: RenderShadowMaskScanline<2, false, true>(rp, y); break;
+                default: RenderShadowMaskScanline<3, false, true>(rp, y); break;
+                }
+            }
+            else
+            {
+                switch (dt)
+                {
+                case 0: RenderPolygonScanline<0, false, true>(rp, y); break;
+                case 1: RenderPolygonScanline<1, false, true>(rp, y); break;
+                case 2: RenderPolygonScanline<2, false, true>(rp, y); break;
+                default: RenderPolygonScanline<3, false, true>(rp, y); break;
+                }
+            }
+        }
+    }
+}
+
+void SoftRenderer3D::BandThreadFunc()
+{
+    for (;;)
+    {
+        Platform::Semaphore_Wait(Sema_BandStart);
+        if (!BandThreadRunning.load(std::memory_order_acquire))
+            return;
+
+        const int npolys = BandNumPolys;
+        const int splitY = BandSplitY;
+        BandPrevIsShadowMask = false;
+        RenderBand1Scanline(splitY, npolys);
+        for (s32 y = splitY + 1; y < 192; ++y)
+        {
+            RenderBand1Scanline(y, npolys);
+            if (y >= splitY + 2)
+                ScanlineFinalPass(y - 1);
+        }
+        ScanlineFinalPass(191);
+
+        Platform::Semaphore_Post(Sema_BandDone);
+    }
 }
 
 void SoftRenderer3D::RenderPolygons(bool threaded, Polygon** polygons, int npolys)
@@ -2446,11 +2749,74 @@ void SoftRenderer3D::RenderPolygons(bool threaded, Polygon** polygons, int npoly
     for (int i = j; i < LastRendererPolygonCount; i++)
     {
         PolygonList[i].DecodedTex.reset();
+        PolygonList[i].DecodedTexPtr = nullptr;
         PolygonList[i].TexResolved = false;
     }
     LastRendererPolygonCount = j;
 
     BuildScanlineBuckets(j);
+
+    const bool useParallelBands = threaded && AllowParallelBands &&
+        ScanlineBucketsActive && j >= BandParallelThreshold;
+
+    if (useParallelBands)
+    {
+        EnsureBandWorker();
+
+        // Pre-resolver texturas en un solo hilo antes de despachar la banda inferior,
+        // asi DecodedTexPtr es estrictamente de solo lectura durante el raster paralelo.
+        for (int i = 0; i < j; ++i)
+        {
+            RendererPolygon* rp = &PolygonList[i];
+            Polygon* poly = rp->PolyData;
+            if (poly->YBottom < 0 || poly->YTop >= 192) continue;
+            if (!rp->TexResolved)
+            {
+                rp->DecodedTex = ResolveTexture(poly);
+                rp->DecodedTexPtr = rp->DecodedTex.get();
+                rp->TexResolved = true;
+            }
+            const bool activeInBand1 =
+                (poly->YBottom > BandSplitY) ||
+                (poly->YTop == poly->YBottom && poly->YTop >= BandSplitY);
+            if (activeInBand1 && poly->YTop < 192)
+            {
+                RendererPolygon* brp = &BandPolygonList[i];
+                SetupPolygon(brp, poly);
+                brp->DecodedTexPtr = rp->DecodedTexPtr;
+                brp->TexResolved = true;
+                if (poly->YTop < BandSplitY && poly->YBottom != poly->YTop)
+                {
+                    SetupPolygonLeftEdge(brp, BandSplitY);
+                    SetupPolygonRightEdge(brp, BandSplitY);
+                }
+            }
+        }
+
+        BandNumPolys = j;
+        Platform::Semaphore_Post(Sema_BandStart);
+
+        // Banda superior [0..BandSplitY-1] en este hilo mientras el auxiliar dibuja [BandSplitY..191].
+        RenderScanline(0, j);
+        for (s32 y = 1; y < BandSplitY; ++y)
+        {
+            RenderScanline(y, j);
+            ScanlineFinalPass(y - 1);
+            if ((y & (ScanlinePublishBatch - 1)) == 0)
+                PublishReadyScanlines(y);
+        }
+        PublishReadyScanlines(BandSplitY - 1);
+
+        Platform::Semaphore_Wait(Sema_BandDone);
+
+        // Costura entre bandas: rows 94..97 ya estan completamente rasterizadas.
+        ScanlineFinalPass(BandSplitY - 1);
+        ScanlineFinalPass(BandSplitY);
+        PrevIsShadowMask = false;
+        PublishReadyScanlines(192);
+        return;
+    }
+
     RenderScanline(0, j);
 
     for (s32 y = 1; y < 192; y++)
@@ -2458,16 +2824,14 @@ void SoftRenderer3D::RenderPolygons(bool threaded, Polygon** polygons, int npoly
         RenderScanline(y, j);
         ScanlineFinalPass(y-1);
 
-        if (threaded)
-            // Notify the main thread that we're done with a scanline.
-            Platform::Semaphore_Post(Sema_ScanlineCount);
+        if (threaded && (y & (ScanlinePublishBatch - 1)) == 0)
+            PublishReadyScanlines(y);
     }
 
     ScanlineFinalPass(191);
 
     if (threaded)
-        // If this renderer is threaded, notify the main thread that we're done with the frame.
-        Platform::Semaphore_Post(Sema_ScanlineCount);
+        PublishReadyScanlines(192);
 }
 
 void SoftRenderer3D::FinishRendering()
@@ -2492,6 +2856,7 @@ void SoftRenderer3D::RenderFrame()
 
     if (RenderThreadRunning.load(std::memory_order_relaxed))
     {
+        ReadyScanlines.store(0, std::memory_order_release);
         // "Render thread, you're up! Get moving."
         Platform::Semaphore_Post(Sema_RenderStart);
         BufferValid = true;
@@ -2544,7 +2909,7 @@ void SoftRenderer3D::RenderThreadFunc()
         RenderThreadRendering = true;
         if (FrameIdentical)
         { // If no rendering is needed, just say we're done.
-            Platform::Semaphore_Post(Sema_ScanlineCount, 192);
+            PublishReadyScanlines(192);
         }
         else
         {
@@ -2571,11 +2936,18 @@ u32* SoftRenderer3D::GetLine(int line)
 
     if (RenderThreadRunning.load(std::memory_order_relaxed))
     {
-        if (line < 192)
-            // We need a scanline, so let's wait for the render thread to finish it.
-            // (both threads process scanlines from top-to-bottom,
-            // so we don't need to wait for a specific row)
-            Platform::Semaphore_Wait(Sema_ScanlineCount);
+        if (line < 192 && ReadyScanlines.load(std::memory_order_acquire) <= line)
+        {
+            std::unique_lock<std::mutex> lk(ScanlineWaitMutex);
+            ScanlineWaiter.store(true, std::memory_order_seq_cst);
+            while (ReadyScanlines.load(std::memory_order_seq_cst) <= line &&
+                   RenderThreadRunning.load(std::memory_order_acquire) &&
+                   !GPU3D.AbortFrame)
+            {
+                ScanlineWaitCv.wait(lk);
+            }
+            ScanlineWaiter.store(false, std::memory_order_relaxed);
+        }
     }
 
     u32* rawline = &ColorBuffer[(line * ScanlineWidth) + FirstPixelOffset];

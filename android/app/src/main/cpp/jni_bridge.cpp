@@ -11,6 +11,8 @@
 #include <atomic>
 #include <cerrno>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -108,6 +110,10 @@ void BindMicCallbacks(penguinds::Emulator* emu) {
     );
 }
 
+void FreeRomBuffer(uint8_t* data, size_t) noexcept {
+    std::free(data);
+}
+
 void UnmapRomBuffer(uint8_t* data, size_t length) noexcept {
     if (munmap(data, length) != 0) {
         LOGE("UnmapRomBuffer: munmap failed errno=%d", errno);
@@ -158,31 +164,55 @@ penguinds::RomBuffer ReadWholeFd(int fd, uint32_t& outSize) {
             lseek(fd, 0, SEEK_SET);   // algo fallo: probamos leyendo hasta EOF
         }
     }
-    // Algunos proveedores de documentos no informan el tamano: leer hasta EOF
-    std::vector<uint8_t> v;
+    // Algunos proveedores de documentos no informan el tamano: leer hasta EOF en un solo buffer
+    // creciente para evitar el pico de 2x RAM al copiar desde vector a unique_ptr.
+    uint8_t* buf = nullptr;
+    size_t len = 0;
+    size_t cap = 0;
     uint8_t tmp[1 << 16];
     for (;;) {
         ssize_t r = read(fd, tmp, sizeof(tmp));
         if (r < 0 && errno == EINTR) continue;
         if (r < 0) {
             LOGE("ReadWholeFd: stream read error errno=%d", errno);
-            break;
-        }
-        if (r == 0) break;
-        if (v.size() + (size_t)r > kMaxRomBytes) {
-            LOGE("ReadWholeFd: stream ROM exceeds the 512 MiB core limit");
+            std::free(buf);
             return nullptr;
         }
-        v.insert(v.end(), tmp, tmp + r);
+        if (r == 0) break;
+        const size_t chunk = static_cast<size_t>(r);
+        if (chunk > kMaxRomBytes - len) {
+            LOGE("ReadWholeFd: stream ROM exceeds the 512 MiB core limit");
+            std::free(buf);
+            return nullptr;
+        }
+        if (len + chunk > cap) {
+            size_t newCap = cap == 0 ? std::max<size_t>(chunk, 1u << 20) : cap + (cap >> 1);
+            if (newCap < len + chunk) newCap = len + chunk;
+            if (newCap > kMaxRomBytes) newCap = kMaxRomBytes;
+            auto* resized = static_cast<uint8_t*>(std::realloc(buf, newCap));
+            if (!resized) {
+                LOGE("ReadWholeFd: realloc failed for %zu bytes", newCap);
+                std::free(buf);
+                return nullptr;
+            }
+            buf = resized;
+            cap = newCap;
+        }
+        std::memcpy(buf + len, tmp, chunk);
+        len += chunk;
     }
-    if (v.empty()) {
+    if (len == 0) {
         LOGE("ReadWholeFd: empty or unreadable fd=%d", fd);
+        std::free(buf);
         return nullptr;
     }
-    auto buf = std::make_unique<uint8_t[]>(v.size());
-    std::copy(v.begin(), v.end(), buf.get());
-    outSize = (uint32_t)v.size();
-    return penguinds::MakeRomBuffer(std::move(buf));
+    if (cap - len > (1u << 20)) {
+        if (auto* shrunk = static_cast<uint8_t*>(std::realloc(buf, len))) {
+            buf = shrunk;
+        }
+    }
+    outSize = static_cast<uint32_t>(len);
+    return penguinds::RomBuffer(buf, penguinds::RomBufferDeleter(&FreeRomBuffer, len));
 }
 
 std::string ToStd(JNIEnv* env, jstring s) {
@@ -230,12 +260,15 @@ Java_com_penguinds_emu_NativeBridge_configureEngine(
     jboolean useJit,
     jboolean threadedRender,
     jboolean disableEdgeMarking,
+    jboolean depth16Bit,
+    jboolean adaptivePerformance,
     jboolean keepMainScreenTop,
     jboolean includeSavestateSram,
     jint frameSkipMode,
     jint maxConsecutiveFrameSkips,
     jboolean safeFrameSkip,
     jint fastForwardMultiplier,
+    jboolean fastForwardFrameSkip,
     jboolean audioEnabled,
     jint audioInterpolation,
     jint audioBitDepth,
@@ -256,6 +289,8 @@ Java_com_penguinds_emu_NativeBridge_configureEngine(
     g_lastConfig.useJit = (useJit == JNI_TRUE);
     g_lastConfig.threadedRender = (threadedRender == JNI_TRUE);
     g_lastConfig.disableEdgeMarking = (disableEdgeMarking == JNI_TRUE);
+    g_lastConfig.depth16Bit = (depth16Bit == JNI_TRUE);
+    g_lastConfig.adaptivePerformance = (adaptivePerformance == JNI_TRUE);
     g_lastConfig.keepMainScreenTop = (keepMainScreenTop == JNI_TRUE);
     g_lastConfig.includeSavestateSram = (includeSavestateSram == JNI_TRUE);
     g_lastConfig.frameSkipMode = static_cast<penguinds::FrameSkipMode>(
@@ -263,6 +298,7 @@ Java_com_penguinds_emu_NativeBridge_configureEngine(
     g_lastConfig.maxConsecutiveFrameSkips = std::clamp<int>(maxConsecutiveFrameSkips, 0, 9);
     g_lastConfig.safeFrameSkip = (safeFrameSkip == JNI_TRUE);
     g_lastConfig.fastForwardMultiplier = fastForwardMultiplier;
+    g_lastConfig.fastForwardFrameSkip = (fastForwardFrameSkip == JNI_TRUE);
     g_lastConfig.audioInterpolation = std::clamp<int>(audioInterpolation, 0, 3);
     g_lastConfig.audioBitDepth = std::clamp<int>(audioBitDepth, 0, 2);
     g_audioEnabled = audioEnabled == JNI_TRUE;
@@ -307,6 +343,18 @@ Java_com_penguinds_emu_NativeBridge_setFirmwareUsername(JNIEnv* env, jobject, js
 JNIEXPORT void JNICALL
 Java_com_penguinds_emu_NativeBridge_setVideoFilterLinear(JNIEnv*, jobject, jboolean linear) {
     g_glRenderer.SetFilterLinear(linear == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_com_penguinds_emu_NativeBridge_setLowBandwidthRgb565(JNIEnv*, jobject, jboolean enabled) {
+    g_glRenderer.SetLowBandwidthRgb565(enabled == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_com_penguinds_emu_NativeBridge_setShaderCacheInfo(
+    JNIEnv* env, jobject, jstring cacheDir, jstring appVersion
+) {
+    g_glRenderer.SetShaderCacheInfo(ToStd(env, cacheDir), ToStd(env, appVersion));
 }
 
 JNIEXPORT void JNICALL
@@ -420,8 +468,58 @@ Java_com_penguinds_emu_NativeBridge_getFrameTimeAverageMs(JNIEnv*, jobject) {
 }
 
 JNIEXPORT jfloat JNICALL
+Java_com_penguinds_emu_NativeBridge_getFrameTimeP50Ms(JNIEnv*, jobject) {
+    return g_emu ? g_emu->GetCurrentFrameTimeP50Ms() : 0.0f;
+}
+
+JNIEXPORT jfloat JNICALL
 Java_com_penguinds_emu_NativeBridge_getFrameTimeP95Ms(JNIEnv*, jobject) {
     return g_emu ? g_emu->GetCurrentFrameTimeP95Ms() : 0.0f;
+}
+
+JNIEXPORT jfloat JNICALL
+Java_com_penguinds_emu_NativeBridge_getFrameTimeP99Ms(JNIEnv*, jobject) {
+    return g_emu ? g_emu->GetCurrentFrameTimeP99Ms() : 0.0f;
+}
+
+JNIEXPORT jfloat JNICALL
+Java_com_penguinds_emu_NativeBridge_getCpuBusyPercent(JNIEnv*, jobject) {
+    return g_emu ? g_emu->GetCurrentCpuBusyPercent() : 0.0f;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_penguinds_emu_NativeBridge_getLastSecondSkippedFrames(JNIEnv*, jobject) {
+    return g_emu ? static_cast<jint>(g_emu->GetLastSecondSkippedFrames()) : 0;
+}
+
+JNIEXPORT jfloat JNICALL
+Java_com_penguinds_emu_NativeBridge_getLastSecondSkippedPercent(JNIEnv*, jobject) {
+    return g_emu ? g_emu->GetLastSecondSkippedPercent() : 0.0f;
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_penguinds_emu_NativeBridge_getTotalAudioUnderrunFrames(JNIEnv*, jobject) {
+    return g_emu ? static_cast<jlong>(g_emu->GetTotalAudioUnderrunFrames()) : 0L;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_penguinds_emu_NativeBridge_getAudioQueuedFrames(JNIEnv*, jobject) {
+    return g_emu ? static_cast<jint>(g_emu->GetAudioQueuedFrames()) : 0;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_penguinds_emu_NativeBridge_getAudioXRunCount(JNIEnv*, jobject) {
+    return g_emu ? static_cast<jint>(g_emu->GetAudioXRunCount()) : -1;
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_penguinds_emu_NativeBridge_getCurrentRssKb(JNIEnv*, jobject) {
+    return g_emu ? static_cast<jlong>(g_emu->GetCurrentRssKb()) : 0L;
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_penguinds_emu_NativeBridge_getPeakRssKb(JNIEnv*, jobject) {
+    return g_emu ? static_cast<jlong>(g_emu->GetPeakRssKb()) : 0L;
 }
 
 JNIEXPORT jint JNICALL

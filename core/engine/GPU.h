@@ -852,6 +852,11 @@ struct RendererSettings
 
     // Keep the 3D-capable engine on the top display when games request a screen swap.
     bool KeepMainScreenTop = false;
+
+    // Adaptive decoded-texture cache limits for the software 3D renderer.
+    size_t TextureCacheBudgetBytes = 8 * 1024 * 1024;
+    size_t TextureCacheMaxEntries = 4096;
+    size_t TextureCacheRecycleMaxEntries = 32;
 };
 
 class Renderer

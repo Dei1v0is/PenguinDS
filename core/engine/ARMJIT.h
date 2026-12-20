@@ -97,78 +97,43 @@ public:
 
     std::unordered_map<u32, JitBlock*> RestoreCandidates {};
 
+    u32 RegionSizes[ARMJIT_Memory::memregions_Count] {};
+    bool LookupTablesAllocated = false;
+    bool LookupTablesAreMmap[ARMJIT_Memory::memregions_Count] {};
 
-    AddressRange CodeIndexITCM[ITCMPhysicalSize / 512] {};
-    AddressRange CodeIndexMainRAM[MainRAMMaxSize / 512] {};
-    AddressRange CodeIndexSWRAM[SharedWRAMSize / 512] {};
-    AddressRange CodeIndexVRAM[0x100000 / 512] {};
-    AddressRange CodeIndexARM9BIOS[ARM9BIOSSize / 512] {};
-    AddressRange CodeIndexARM7BIOS[ARM7BIOSSize / 512] {};
-    AddressRange CodeIndexARM7WRAM[ARM7WRAMSize / 512] {};
-    AddressRange CodeIndexARM7WVRAM[0x40000 / 512] {};
-    AddressRange CodeIndexBIOS9DSi[0x10000 / 512] {};
-    AddressRange CodeIndexBIOS7DSi[0x10000 / 512] {};
-    AddressRange CodeIndexNWRAM_A[NWRAMSize / 512] {};
-    AddressRange CodeIndexNWRAM_B[NWRAMSize / 512] {};
-    AddressRange CodeIndexNWRAM_C[NWRAMSize / 512] {};
+    AddressRange* CodeIndexITCM = nullptr;
+    AddressRange* CodeIndexMainRAM = nullptr;
+    AddressRange* CodeIndexSWRAM = nullptr;
+    AddressRange* CodeIndexVRAM = nullptr;
+    AddressRange* CodeIndexARM9BIOS = nullptr;
+    AddressRange* CodeIndexARM7BIOS = nullptr;
+    AddressRange* CodeIndexARM7WRAM = nullptr;
+    AddressRange* CodeIndexARM7WVRAM = nullptr;
+    AddressRange* CodeIndexBIOS9DSi = nullptr;
+    AddressRange* CodeIndexBIOS7DSi = nullptr;
+    AddressRange* CodeIndexNWRAM_A = nullptr;
+    AddressRange* CodeIndexNWRAM_B = nullptr;
+    AddressRange* CodeIndexNWRAM_C = nullptr;
 
-    u64 FastBlockLookupITCM[ITCMPhysicalSize / 2] {};
-    u64 FastBlockLookupMainRAM[MainRAMMaxSize / 2] {};
-    u64 FastBlockLookupSWRAM[SharedWRAMSize / 2] {};
-    u64 FastBlockLookupVRAM[0x100000 / 2] {};
-    u64 FastBlockLookupARM9BIOS[ARM9BIOSSize / 2] {};
-    u64 FastBlockLookupARM7BIOS[ARM7BIOSSize / 2] {};
-    u64 FastBlockLookupARM7WRAM[ARM7WRAMSize / 2] {};
-    u64 FastBlockLookupARM7WVRAM[0x40000 / 2] {};
-    u64 FastBlockLookupBIOS9DSi[0x10000 / 2] {};
-    u64 FastBlockLookupBIOS7DSi[0x10000 / 2] {};
-    u64 FastBlockLookupNWRAM_A[NWRAMSize / 2] {};
-    u64 FastBlockLookupNWRAM_B[NWRAMSize / 2] {};
-    u64 FastBlockLookupNWRAM_C[NWRAMSize / 2] {};
+    u64* FastBlockLookupITCM = nullptr;
+    u64* FastBlockLookupMainRAM = nullptr;
+    u64* FastBlockLookupSWRAM = nullptr;
+    u64* FastBlockLookupVRAM = nullptr;
+    u64* FastBlockLookupARM9BIOS = nullptr;
+    u64* FastBlockLookupARM7BIOS = nullptr;
+    u64* FastBlockLookupARM7WRAM = nullptr;
+    u64* FastBlockLookupARM7WVRAM = nullptr;
+    u64* FastBlockLookupBIOS9DSi = nullptr;
+    u64* FastBlockLookupBIOS7DSi = nullptr;
+    u64* FastBlockLookupNWRAM_A = nullptr;
+    u64* FastBlockLookupNWRAM_B = nullptr;
+    u64* FastBlockLookupNWRAM_C = nullptr;
 
-    AddressRange* const CodeMemRegions[ARMJIT_Memory::memregions_Count] =
-    {
-        NULL,
-        CodeIndexITCM,
-        NULL,
-        CodeIndexARM9BIOS,
-        CodeIndexMainRAM,
-        CodeIndexSWRAM,
-        NULL,
-        CodeIndexVRAM,
-        CodeIndexARM7BIOS,
-        CodeIndexARM7WRAM,
-        NULL,
-        NULL,
-        CodeIndexARM7WVRAM,
-        CodeIndexBIOS9DSi,
-        CodeIndexBIOS7DSi,
-        CodeIndexNWRAM_A,
-        CodeIndexNWRAM_B,
-        CodeIndexNWRAM_C
-    };
+    AddressRange* CodeMemRegions[ARMJIT_Memory::memregions_Count] {};
+    u64* FastBlockLookupRegions[ARMJIT_Memory::memregions_Count] {};
 
-    u64* const FastBlockLookupRegions[ARMJIT_Memory::memregions_Count] =
-    {
-        NULL,
-        FastBlockLookupITCM,
-        NULL,
-        FastBlockLookupARM9BIOS,
-        FastBlockLookupMainRAM,
-        FastBlockLookupSWRAM,
-        NULL,
-        FastBlockLookupVRAM,
-        FastBlockLookupARM7BIOS,
-        FastBlockLookupARM7WRAM,
-        NULL,
-        NULL,
-        FastBlockLookupARM7WVRAM,
-        FastBlockLookupBIOS9DSi,
-        FastBlockLookupBIOS7DSi,
-        FastBlockLookupNWRAM_A,
-        FastBlockLookupNWRAM_B,
-        FastBlockLookupNWRAM_C
-    };
+    void AllocateLookupTables() noexcept;
+    void FreeLookupTables() noexcept;
 };
 }
 

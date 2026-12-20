@@ -63,10 +63,75 @@ constexpr double kAutoSkipWorkSmoothing = 0.25;
 constexpr int kAutoSkipInitialConsecutive = 1;
 // Sincronizacion de audio: nivel objetivo del buffer de salida del SPU (muestras estereo) y
 // variacion maxima de velocidad de remuestreo (+-0,5 % no se aprecia en el tono).
-constexpr int kAudioTargetFrames = 1024;
-constexpr int kAudioTrimThresholdFrames = 1792;
-constexpr double kAudioMaxSkew = 0.005;
+constexpr int kAudioFadeInFrames = 64;
+constexpr double kAudioMaxSkew = 0.006;
 constexpr double kAudioSkewSmoothing = 0.1;
+
+void ComputeAudioTargets(int sampleRate, int oboeBufFrames, int spuCapacity,
+                         int& outTarget, int& outTrimThreshold) {
+    const int safeRate = sampleRate > 0 ? sampleRate : 48000;
+    const int safeCap = spuCapacity > 0 ? spuCapacity : 2048;
+    const int desired = std::max({1024, oboeBufFrames * 2, safeRate / 35});
+    const int maxTarget = std::max(768, std::min(safeCap / 2, safeRate / 18));
+    outTarget = std::clamp(desired, 768, maxTarget);
+    const int desiredTrim = std::max(outTarget * 2, outTarget + 1536);
+    outTrimThreshold = std::clamp(desiredTrim, outTarget + 256, std::max(outTarget + 256, safeCap - 512));
+}
+
+#ifdef __ANDROID__
+void ReadProcessRssKb(uint64_t& currentRssKb, uint64_t& peakRssKb) {
+    currentRssKb = 0;
+    peakRssKb = 0;
+    FILE* f = std::fopen("/proc/self/status", "r");
+    if (!f) return;
+    char line[256];
+    while (std::fgets(line, sizeof(line), f)) {
+        unsigned long long kb = 0;
+        if (std::sscanf(line, "VmRSS: %llu kB", &kb) == 1) {
+            currentRssKb = static_cast<uint64_t>(kb);
+        } else if (std::sscanf(line, "VmHWM: %llu kB", &kb) == 1) {
+            peakRssKb = static_cast<uint64_t>(kb);
+        }
+    }
+    std::fclose(f);
+}
+#endif
+
+void ComputeTextureCacheBudget(size_t& budgetBytes, size_t& maxEntries, size_t& recycleMaxEntries) noexcept {
+    budgetBytes = 8 * 1024 * 1024;
+    maxEntries = 4096;
+    recycleMaxEntries = 32;
+#ifdef __ANDROID__
+    const long pages = ::sysconf(_SC_PHYS_PAGES);
+    const long pageSize = ::sysconf(_SC_PAGE_SIZE);
+    if (pages > 0 && pageSize > 0) {
+        const uint64_t totalMiB = (static_cast<uint64_t>(pages) * static_cast<uint64_t>(pageSize)) / (1024ull * 1024ull);
+        if (totalMiB <= 1536) {
+            budgetBytes = 2 * 1024 * 1024;
+            maxEntries = 512;
+            recycleMaxEntries = 8;
+        } else if (totalMiB <= 2560) {
+            budgetBytes = 4 * 1024 * 1024;
+            maxEntries = 1024;
+            recycleMaxEntries = 16;
+        } else if (totalMiB <= 4608) {
+            budgetBytes = 8 * 1024 * 1024;
+            maxEntries = 4096;
+            recycleMaxEntries = 32;
+        } else {
+            budgetBytes = 16 * 1024 * 1024;
+            maxEntries = 8192;
+            recycleMaxEntries = 64;
+        }
+    }
+#endif
+}
+
+constexpr int64_t kAdaptiveSlowThresholdNs = 17500000;
+constexpr int64_t kAdaptiveFastThresholdNs = 12500000;
+constexpr int kAdaptiveLevel1SlowFrames = 6;
+constexpr int kAdaptiveLevel2SlowFrames = 12;
+constexpr int kAdaptiveRecoverFastFrames = 60;
 
 int64_t NowNs() {
     return duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
@@ -276,8 +341,12 @@ int NormalizeFastForwardPercent(int value) noexcept {
 Emulator::Emulator(const Config& cfg)
     : cfg_(cfg),
       fastForwardMultiplier_(NormalizeFastForwardPercent(cfg.fastForwardMultiplier)),
+      fastForwardFrameSkip_(cfg.fastForwardFrameSkip),
+      adaptivePerformance_(cfg.adaptivePerformance),
       micSource_(static_cast<int>(cfg.micSource)) {
+    ComputeTextureCacheBudget(texCacheBudgetBytes_, texCacheMaxEntries_, texCacheRecycleMaxEntries_);
     cfg_.fastForwardMultiplier = NormalizeFastForwardPercent(cfg.fastForwardMultiplier);
+    audioSampleRate_.store(cfg_.audioSampleRate > 0 ? cfg_.audioSampleRate : 48000, std::memory_order_relaxed);
     frameSkipMode_.store(std::clamp(static_cast<int>(cfg.frameSkipMode), 0, 2), std::memory_order_relaxed);
     frameSkipMax_.store(std::clamp(cfg.maxConsecutiveFrameSkips, 0, 9), std::memory_order_relaxed);
     frameSkipSafe_.store(cfg.safeFrameSkip, std::memory_order_relaxed);
@@ -311,6 +380,7 @@ void Emulator::ApplyConfig(const Config& cfg) {
         cfg_.threadedRender = cfg.threadedRender;
         cfg_.disableEdgeMarking = cfg.disableEdgeMarking;
         cfg_.depth16Bit = cfg.depth16Bit;
+        cfg_.adaptivePerformance = cfg.adaptivePerformance;
         cfg_.frameSkipMode = static_cast<FrameSkipMode>(
             std::clamp(static_cast<int>(cfg.frameSkipMode), 0, 2));
         cfg_.maxConsecutiveFrameSkips = std::clamp(cfg.maxConsecutiveFrameSkips, 0, 9);
@@ -318,9 +388,13 @@ void Emulator::ApplyConfig(const Config& cfg) {
         cfg_.audioInterpolation = std::clamp(cfg.audioInterpolation, 0, 3);
         cfg_.audioBitDepth = std::clamp(cfg.audioBitDepth, 0, 2);
         cfg_.fastForwardMultiplier = NormalizeFastForwardPercent(cfg.fastForwardMultiplier);
+    audioSampleRate_.store(cfg_.audioSampleRate > 0 ? cfg_.audioSampleRate : 48000, std::memory_order_relaxed);
+        cfg_.fastForwardFrameSkip = cfg.fastForwardFrameSkip;
         cfg_.micSource = cfg.micSource;
 
         fastForwardMultiplier_.store(cfg_.fastForwardMultiplier, std::memory_order_relaxed);
+        fastForwardFrameSkip_.store(cfg_.fastForwardFrameSkip, std::memory_order_relaxed);
+        adaptivePerformance_.store(cfg_.adaptivePerformance, std::memory_order_relaxed);
         micSource_.store(static_cast<int>(cfg_.micSource), std::memory_order_relaxed);
         frameSkipMode_.store(static_cast<int>(cfg_.frameSkipMode), std::memory_order_relaxed);
         frameSkipMax_.store(cfg_.maxConsecutiveFrameSkips, std::memory_order_relaxed);
@@ -490,7 +564,13 @@ bool Emulator::InitConsole(std::string& error) {
     rs.KeepMainScreenTop = localCfg.keepMainScreenTop;
     rs.HiresCoordinates = false;
     rs.BetterPolygons = false;
+    rs.TextureCacheBudgetBytes = texCacheBudgetBytes_;
+    rs.TextureCacheMaxEntries = texCacheMaxEntries_;
+    rs.TextureCacheRecycleMaxEntries = texCacheRecycleMaxEntries_;
     nds->GetRenderer().SetRenderSettings(rs);
+    adaptiveLevel_ = 0;
+    adaptiveSlowFrames_ = 0;
+    adaptiveFastFrames_ = 0;
 
 #ifdef __ANDROID__
     __android_log_print(ANDROID_LOG_INFO, "PenguinDS", "InitConsole: software renderer ready");
@@ -537,8 +617,13 @@ bool Emulator::LoadRom(RomBuffer data, uint32_t size,
     automaticFrameSkipActive_ = false;
     automaticSkipRamp_ = kAutoSkipInitialConsecutive;
     currentFrameSkipped_ = false;
+    runFastForward_ = false;
+    lastFastForwardPresentNs_ = 0;
     autoSkipWorkEstimateNs_[0] = 0.0;
     autoSkipWorkEstimateNs_[1] = 0.0;
+    adaptiveLevel_ = 0;
+    adaptiveSlowFrames_ = 0;
+    adaptiveFastFrames_ = 0;
 
     // Leer el .sav existente (si lo hay)
     std::unique_ptr<uint8_t[]> sram;
@@ -604,8 +689,13 @@ void Emulator::Reset() {
     automaticFrameSkipActive_ = false;
     automaticSkipRamp_ = kAutoSkipInitialConsecutive;
     currentFrameSkipped_ = false;
+    runFastForward_ = false;
+    lastFastForwardPresentNs_ = 0;
     autoSkipWorkEstimateNs_[0] = 0.0;
     autoSkipWorkEstimateNs_[1] = 0.0;
+    adaptiveLevel_ = 0;
+    adaptiveSlowFrames_ = 0;
+    adaptiveFastFrames_ = 0;
     bool syncRtc = false;
     {
         std::lock_guard<std::mutex> cfgLk(configMutex_);
@@ -664,11 +754,15 @@ bool Emulator::SaveStateToFile(const std::string& path) {
     // Pre/PostSavestate dejan un render 3D listo para el siguiente frame visible:
     // hay que dibujarlo para consumir su imagen y sus semaforos.
     currentFrameSkipped_ = false;
+    lastFastForwardPresentNs_ = 0;
     consecutiveFrameSkips_ = 0;
     automaticFrameSkipActive_ = false;
     automaticSkipRamp_ = kAutoSkipInitialConsecutive;
     autoSkipWorkEstimateNs_[0] = 0.0;
     autoSkipWorkEstimateNs_[1] = 0.0;
+    adaptiveLevel_ = 0;
+    adaptiveSlowFrames_ = 0;
+    adaptiveFastFrames_ = 0;
 
     FILE* f = std::fopen(path.c_str(), "wb");
     if (!f) return false;
@@ -711,11 +805,15 @@ bool Emulator::LoadStateFromFile(const std::string& path) {
     // PostSavestate deja un render 3D listo para el siguiente frame visible:
     // hay que dibujarlo para consumir su imagen y sus semaforos.
     currentFrameSkipped_ = false;
+    lastFastForwardPresentNs_ = 0;
     consecutiveFrameSkips_ = 0;
     automaticFrameSkipActive_ = false;
     automaticSkipRamp_ = kAutoSkipInitialConsecutive;
     autoSkipWorkEstimateNs_[0] = 0.0;
     autoSkipWorkEstimateNs_[1] = 0.0;
+    adaptiveLevel_ = 0;
+    adaptiveSlowFrames_ = 0;
+    adaptiveFastFrames_ = 0;
 
     void* top = nullptr;
     void* bottom = nullptr;
@@ -794,6 +892,75 @@ void Emulator::SetAudioSampleRate(int sampleRate) {
     }
 }
 
+void Emulator::ApplyRendererAndAudioSettings(const Config& localCfg, int adaptiveLevel) {
+    if (!nds_) return;
+    melonDS::RendererSettings rs{};
+    rs.ScaleFactor = 1;
+    rs.Threaded = localCfg.threadedRender;
+    rs.DisableEdgeMarking = localCfg.disableEdgeMarking || adaptiveLevel >= 1;
+    rs.Depth16Bit = localCfg.depth16Bit || adaptiveLevel >= 1;
+    rs.KeepMainScreenTop = localCfg.keepMainScreenTop;
+    rs.HiresCoordinates = false;
+    rs.BetterPolygons = false;
+    rs.TextureCacheBudgetBytes = texCacheBudgetBytes_;
+    rs.TextureCacheMaxEntries = texCacheMaxEntries_;
+    rs.TextureCacheRecycleMaxEntries = texCacheRecycleMaxEntries_;
+    nds_->GetRenderer().SetRenderSettings(rs);
+
+    const int effInterp = adaptiveLevel >= 2 ? 0 : localCfg.audioInterpolation;
+    nds_->SPU.SetInterpolation(ToAudioInterpolation(effInterp));
+    nds_->SPU.SetDegrade10Bit(static_cast<melonDS::AudioBitDepth>(localCfg.audioBitDepth));
+}
+
+void Emulator::UpdateAdaptiveGovernor(int64_t frameWorkNs, bool isFastForward) {
+    if (!adaptivePerformance_.load(std::memory_order_relaxed)) {
+        if (adaptiveLevel_ != 0) {
+            adaptiveLevel_ = 0;
+            adaptiveSlowFrames_ = 0;
+            adaptiveFastFrames_ = 0;
+            Config localCfg;
+            {
+                std::lock_guard<std::mutex> lk(configMutex_);
+                localCfg = cfg_;
+            }
+            ApplyRendererAndAudioSettings(localCfg, 0);
+        }
+        return;
+    }
+    if (isFastForward) return;
+
+    int newLevel = adaptiveLevel_;
+    if (frameWorkNs > kAdaptiveSlowThresholdNs) {
+        ++adaptiveSlowFrames_;
+        adaptiveFastFrames_ = 0;
+        if (adaptiveSlowFrames_ >= kAdaptiveLevel2SlowFrames) {
+            newLevel = 2;
+        } else if (adaptiveSlowFrames_ >= kAdaptiveLevel1SlowFrames && newLevel < 1) {
+            newLevel = 1;
+        }
+    } else if (frameWorkNs < kAdaptiveFastThresholdNs) {
+        ++adaptiveFastFrames_;
+        adaptiveSlowFrames_ = 0;
+        if (adaptiveFastFrames_ >= kAdaptiveRecoverFastFrames && newLevel > 0) {
+            --newLevel;
+            adaptiveFastFrames_ = 0;
+        }
+    } else {
+        adaptiveSlowFrames_ = 0;
+        adaptiveFastFrames_ = 0;
+    }
+
+    if (newLevel != adaptiveLevel_) {
+        adaptiveLevel_ = newLevel;
+        Config localCfg;
+        {
+            std::lock_guard<std::mutex> lk(configMutex_);
+            localCfg = cfg_;
+        }
+        ApplyRendererAndAudioSettings(localCfg, adaptiveLevel_);
+    }
+}
+
 void Emulator::ApplyPendingRuntimeSettings() {
     const bool runtimeSettingsDirty =
         runtimeSettingsDirty_.exchange(false, std::memory_order_acquire);
@@ -806,18 +973,12 @@ void Emulator::ApplyPendingRuntimeSettings() {
         localCfg = cfg_;
     }
 
-    melonDS::RendererSettings rs{};
-    rs.ScaleFactor = 1;
-    rs.Threaded = localCfg.threadedRender;
-    rs.DisableEdgeMarking = localCfg.disableEdgeMarking;
-    rs.Depth16Bit = localCfg.depth16Bit;
-    rs.KeepMainScreenTop = localCfg.keepMainScreenTop;
-    rs.HiresCoordinates = false;
-    rs.BetterPolygons = false;
-    nds_->GetRenderer().SetRenderSettings(rs);
-
-    nds_->SPU.SetInterpolation(ToAudioInterpolation(localCfg.audioInterpolation));
-    nds_->SPU.SetDegrade10Bit(static_cast<melonDS::AudioBitDepth>(localCfg.audioBitDepth));
+    if (!localCfg.adaptivePerformance) {
+        adaptiveLevel_ = 0;
+        adaptiveSlowFrames_ = 0;
+        adaptiveFastFrames_ = 0;
+    }
+    ApplyRendererAndAudioSettings(localCfg, adaptiveLevel_);
 
     if (localCfg.syncRtc) {
         SyncRtcToSystemTime();
@@ -844,8 +1005,18 @@ void Emulator::ApplyInput() {
 bool Emulator::ShouldSkipFrame() {
     const auto mode = static_cast<FrameSkipMode>(
         std::clamp(frameSkipMode_.load(std::memory_order_relaxed), 0, 2));
-    const int maxSkips = std::clamp(frameSkipMax_.load(std::memory_order_relaxed), 0, 9);
+    int maxSkips = std::clamp(frameSkipMax_.load(std::memory_order_relaxed), 0, 9);
+    if (mode == FrameSkipMode::kAutomatic && adaptiveLevel_ >= 2 && maxSkips < 3) {
+        maxSkips = 3;
+    }
     const bool safeSkip = frameSkipSafe_.load(std::memory_order_relaxed);
+    const bool fastForward = fastForward_.load(std::memory_order_acquire);
+    const int mult = fastForwardMultiplier_.load(std::memory_order_relaxed);
+    const bool isTrueFastForward = fastForward && (mult == 0 || mult > 100);
+    const int64_t targetFrameNs = (fastForward && mult > 0)
+        ? (kFrameNs * 100 / mult)
+        : kFrameNs;
+
     const bool configChanged = mode != lastFrameSkipMode_ ||
         maxSkips != lastMaxConsecutiveFrameSkips_;
     if (configChanged) {
@@ -855,6 +1026,28 @@ bool Emulator::ShouldSkipFrame() {
         consecutiveFrameSkips_ = 0;
         automaticFrameSkipActive_ = false;
         automaticSkipRamp_ = kAutoSkipInitialConsecutive;
+    }
+
+    const bool captureActive = nds_ &&
+        (nds_->GPU.CaptureEnable || (nds_->GPU.CaptureCnt & (1u << 31)));
+
+    // En avance rapido (>100% o ilimitado), el frameskip medido omite los frames intermedios
+    // y presenta ~1 frame cada 16,7 ms reales para que la pantalla siga fluida sin congelarse
+    // ni desperdiciar CPU/GPU en frames que el monitor no puede mostrar.
+    if (isTrueFastForward && fastForwardFrameSkip_.load(std::memory_order_relaxed)) {
+        const int64_t nowNs = NowNs();
+        const bool dueForPresent =
+            lastFastForwardPresentNs_ == 0 || (nowNs - lastFastForwardPresentNs_) >= kFrameNs;
+        const bool wantsFfSkip = !dueForPresent;
+        const bool skip = wantsFfSkip && !(safeSkip && captureActive);
+        if (skip) {
+            ++consecutiveFrameSkips_;
+        } else {
+            consecutiveFrameSkips_ = 0;
+            if (dueForPresent)
+                lastFastForwardPresentNs_ = nowNs;
+        }
+        return skip;
     }
 
     if (mode == FrameSkipMode::kNone || maxSkips == 0) {
@@ -878,9 +1071,9 @@ bool Emulator::ShouldSkipFrame() {
             const double estimate = autoSkipWorkEstimateNs_[currentFrameSkipped_ ? 1 : 0];
             const double estimatedWorkNs = estimate > 0.0
                 ? estimate
-                : static_cast<double>(kFrameNs);
+                : static_cast<double>(targetFrameNs);
             projectedLagNs = std::max<int64_t>(
-                0, pacingLagNs_ + static_cast<int64_t>(estimatedWorkNs) - kFrameNs);
+                0, pacingLagNs_ + static_cast<int64_t>(estimatedWorkNs) - targetFrameNs);
         }
 
         if (!automaticFrameSkipActive_) {
@@ -905,8 +1098,6 @@ bool Emulator::ShouldSkipFrame() {
         }
     }
 
-    const bool captureActive = nds_ &&
-        (nds_->GPU.CaptureEnable || (nds_->GPU.CaptureCnt & (1u << 31)));
     const bool skip = wantsSkip && !(safeSkip && captureActive);
     if (skip) {
         ++consecutiveFrameSkips_;
@@ -928,14 +1119,49 @@ void Emulator::RunOneFrame() {
     if (!nds_) return;
     const int64_t frameStartNs = NowNs();
     const int newRate = pendingSampleRate_.exchange(0, std::memory_order_acquire);
-    if (newRate > 0) {
-        bool rateChanged = false;
+    int audioSampleRate = audioSampleRate_.load(std::memory_order_relaxed);
+    if (newRate > 0 && newRate != audioSampleRate) {
         {
             std::lock_guard<std::mutex> lk(configMutex_);
-            rateChanged = newRate != cfg_.audioSampleRate;
-            if (rateChanged) cfg_.audioSampleRate = newRate;
+            cfg_.audioSampleRate = newRate;
         }
-        if (rateChanged) nds_->SPU.SetOutputSampleRate(static_cast<double>(newRate));
+        audioSampleRate = newRate;
+        audioSampleRate_.store(newRate, std::memory_order_relaxed);
+        nds_->SPU.SetOutputSampleRate(static_cast<double>(newRate));
+    }
+
+    int audioTargetFrames = 1280;
+    int audioTrimThresholdFrames = 2816;
+    ComputeAudioTargets(
+        audioSampleRate,
+        audioBufFrames_.load(std::memory_order_relaxed),
+        nds_->SPU.GetOutputCapacity(),
+        audioTargetFrames,
+        audioTrimThresholdFrames);
+
+    const bool fastForwardNow = fastForward_.load(std::memory_order_acquire);
+    const int multNow = fastForwardMultiplier_.load(std::memory_order_relaxed);
+    const bool isTrueFastForward = fastForwardNow && (multNow == 0 || multNow > 100);
+    if (fastForwardNow != runFastForward_) {
+        const bool exitingFastForward = runFastForward_ && !fastForwardNow;
+        runFastForward_ = fastForwardNow;
+        lastFastForwardPresentNs_ = 0;
+        consecutiveFrameSkips_ = 0;
+        automaticFrameSkipActive_ = false;
+        automaticSkipRamp_ = kAutoSkipInitialConsecutive;
+        if (exitingFastForward) {
+            // Al volver a velocidad normal, descartar exceso viejo del anillo de audio
+            // y hacer una rampa corta de entrada para evitar clics o desfase acumulado.
+            audioSkew_ = 1.0;
+            nds_->SPU.SetOutputSkew(1.0);
+            if (nds_->SPU.GetOutputSize() > audioTargetFrames) {
+                nds_->SPU.TrimOutput(audioTargetFrames);
+            }
+            hasLastAudio_.store(false, std::memory_order_release);
+            lastAudioLeft_.store(0, std::memory_order_relaxed);
+            lastAudioRight_.store(0, std::memory_order_relaxed);
+            audioFadeInRemaining_.store(kAudioFadeInFrames, std::memory_order_release);
+        }
     }
 
     const bool skipFrame = currentFrameSkipped_;
@@ -958,31 +1184,37 @@ void Emulator::RunOneFrame() {
     // va mas lenta que el tiempo real, el buffer seguira vaciandose.
     if (audioActive_.load(std::memory_order_relaxed)) {
         const int queued = nds_->SPU.GetOutputSize();
+        audioQueuedFrames_.store(queued, std::memory_order_relaxed);
         double desired = 1.0;
-        if (!fastForward_.load(std::memory_order_relaxed)) {
+        if (!fastForwardNow) {
             const double error = std::clamp(
-                (queued - kAudioTargetFrames) / static_cast<double>(kAudioTargetFrames), -1.0, 1.0);
+                (queued - audioTargetFrames) / static_cast<double>(audioTargetFrames), -1.0, 1.0);
             desired = 1.0 + error * kAudioMaxSkew;
         }
         audioSkew_ += (desired - audioSkew_) * kAudioSkewSmoothing;
         nds_->SPU.SetOutputSkew(audioSkew_);
 
         // Red de seguridad si aun asi se llena (p. ej. avance rapido o pausa del hilo de audio).
-        if (queued > kAudioTrimThresholdFrames) {
-            nds_->SPU.TrimOutput();
+        if (queued > audioTrimThresholdFrames) {
+            nds_->SPU.TrimOutput(audioTargetFrames);
         }
-    } else if (audioSkew_ != 1.0) {
-        audioSkew_ = 1.0;
-        nds_->SPU.SetOutputSkew(1.0);
+    } else {
+        audioQueuedFrames_.store(0, std::memory_order_relaxed);
+        if (audioSkew_ != 1.0) {
+            audioSkew_ = 1.0;
+            nds_->SPU.SetOutputSkew(1.0);
+        }
     }
 
     const auto finishFrame = [&]() {
-        const double workNs = static_cast<double>(NowNs() - frameStartNs);
+        const int64_t workNsInt = NowNs() - frameStartNs;
+        const double workNs = static_cast<double>(workNsInt);
         double& estimate = autoSkipWorkEstimateNs_[skipFrame ? 1 : 0];
         estimate = estimate <= 0.0
             ? workNs
             : estimate + (workNs - estimate) * kAutoSkipWorkSmoothing;
         currentFrameSkipped_ = nextFrameSkip;
+        UpdateAdaptiveGovernor(workNsInt, fastForwardNow);
     };
 
     if (skipFrame) {
@@ -990,12 +1222,16 @@ void Emulator::RunOneFrame() {
         return;
     }
 
-#ifdef __ANDROID__
-    if (fastForward_.load(std::memory_order_relaxed)) {
-        finishFrame();
-        return;
+    // Si fastForwardFrameSkip_ esta activo, ShouldSkipFrame() ya cadencio los frames a ~60 Hz.
+    // Si esta desactivado, todos los frames se renderizan pero solo se presentan a ~60 Hz.
+    if (isTrueFastForward && !fastForwardFrameSkip_.load(std::memory_order_relaxed)) {
+        const int64_t nowNs = NowNs();
+        if (lastFastForwardPresentNs_ != 0 && (nowNs - lastFastForwardPresentNs_) < kFrameNs) {
+            finishFrame();
+            return;
+        }
+        lastFastForwardPresentNs_ = nowNs;
     }
-#endif
 
     void* top = nullptr; void* bottom = nullptr;
     if (nds_->GPU.GetFramebuffers(&top, &bottom) && top && bottom) {
@@ -1094,6 +1330,8 @@ void Emulator::ThreadMain() {
             pauseCv_.wait(lk, [this] { return !paused_ || !running_; });
             nextFrameNs_ = NowNs();
             pacingFastForward_ = false;
+            runFastForward_ = false;
+            lastFastForwardPresentNs_ = 0;
             pacingLagNs_ = 0;
             automaticFrameSkipActive_ = false;
             automaticSkipRamp_ = kAutoSkipInitialConsecutive;
@@ -1192,6 +1430,12 @@ void Emulator::ThreadMain() {
                     ? underrunNow - lastUnderrunFrames : 0;
                 lastUnderrunFrames = underrunNow;
 #ifdef __ANDROID__
+                uint64_t rssKb = 0, hwmKb = 0;
+                ReadProcessRssKb(rssKb, hwmKb);
+                currentRssKb_.store(rssKb, std::memory_order_relaxed);
+                if (hwmKb > 0) peakRssKb_.store(hwmKb, std::memory_order_relaxed);
+                const int queuedAudio = audioQueuedFrames_.load(std::memory_order_relaxed);
+                const int32_t xruns = audioXRunCount_.load(std::memory_order_relaxed);
                 __android_log_print(ANDROID_LOG_INFO, "PenguinDS",
                     "Perf | Emu: %.1f fps (avg %.2f ms/frame, p50 %.2f, p95 %.2f, p99 %.2f, >16.715ms %.2f%%, skip %.1f%% = %u/s) | Present: %.1f fps (avg %.2f ms/frame)",
                     emuFps, emuAvgMs, emuP50Ms, emuP95Ms, emuP99Ms, overLimitPercent,
@@ -1199,12 +1443,16 @@ void Emulator::ThreadMain() {
                 if (perfLogFrames > 0 && perfLogElapsedNs > 0) {
                     const double perFrame = 1.0 / (static_cast<double>(perfLogFrames) * 1e6);
                     __android_log_print(ANDROID_LOG_INFO, "PenguinDS",
-                        "PerfPhases | RunFrame %.2f ms | callback %.2f ms | sleep %.2f ms | CPU ocupada %.0f%% (si ~100%% no hay margen) | audio underrun %llu frames",
+                        "PerfPhases | RunFrame %.2f ms | callback %.2f ms | sleep %.2f ms | CPU ocupada %.0f%% | audio underrun %llu frames, queued=%d, xruns=%d | RSS %.1f MiB (peak %.1f MiB)",
                         static_cast<double>(perfRunNs_) * perFrame,
                         static_cast<double>(perfCallbackNs_) * perFrame,
                         static_cast<double>(perfSleepNs_) * perFrame,
                         busyPct,
-                        static_cast<unsigned long long>(underrunDelta));
+                        static_cast<unsigned long long>(underrunDelta),
+                        queuedAudio,
+                        xruns,
+                        static_cast<double>(rssKb) / 1024.0,
+                        static_cast<double>(hwmKb) / 1024.0);
                 }
 #else
                 (void)emuAvgMs; (void)presAvgMs; (void)underrunDelta;
@@ -1234,6 +1482,19 @@ void Emulator::ReadAudio(int16_t* out, int frames) {
     }
 
     if (got >= frames) {
+        int fadeRem = audioFadeInRemaining_.load(std::memory_order_acquire);
+        if (fadeRem > 0) {
+            const int apply = std::min(fadeRem, frames);
+            const int start = kAudioFadeInFrames - fadeRem;
+            for (int i = 0; i < apply; ++i) {
+                const int gain = start + i + 1;
+                out[i * 2] = static_cast<int16_t>(
+                    (static_cast<int32_t>(out[i * 2]) * gain) / kAudioFadeInFrames);
+                out[i * 2 + 1] = static_cast<int16_t>(
+                    (static_cast<int32_t>(out[i * 2 + 1]) * gain) / kAudioFadeInFrames);
+            }
+            audioFadeInRemaining_.store(fadeRem - apply, std::memory_order_release);
+        }
         lastAudioLeft_.store(out[(frames - 1) * 2], std::memory_order_relaxed);
         lastAudioRight_.store(out[(frames - 1) * 2 + 1], std::memory_order_relaxed);
         hasLastAudio_.store(true, std::memory_order_release);
@@ -1267,6 +1528,7 @@ void Emulator::ReadAudio(int16_t* out, int frames) {
     hasLastAudio_.store(false, std::memory_order_release);
     lastAudioLeft_.store(0, std::memory_order_relaxed);
     lastAudioRight_.store(0, std::memory_order_relaxed);
+    audioFadeInRemaining_.store(kAudioFadeInFrames, std::memory_order_release);
 }
 
 void Emulator::OnNdsSaveWrite(const uint8_t* data, uint32_t len, uint32_t offset, uint32_t writeLen) {

@@ -25,12 +25,15 @@ object NativeBridge {
         useJit: Boolean,
         threadedRender: Boolean,
         disableEdgeMarking: Boolean,
+        depth16Bit: Boolean,
+        adaptivePerformance: Boolean,
         keepMainScreenTop: Boolean,
         includeSavestateSram: Boolean,
         frameSkipMode: Int,
         maxConsecutiveFrameSkips: Int,
         safeFrameSkip: Boolean,
         fastForwardMultiplier: Int,
+        fastForwardFrameSkip: Boolean,
         audioEnabled: Boolean,
         audioInterpolation: Int,
         audioBitDepth: Int,
@@ -50,6 +53,8 @@ object NativeBridge {
 
     external fun setFirmwareUsername(username: String)
     external fun setVideoFilterLinear(linear: Boolean)
+    external fun setLowBandwidthRgb565(enabled: Boolean)
+    external fun setShaderCacheInfo(cacheDir: String, appVersion: String)
     external fun setupScreenLayout(
         width: Int,
         height: Int,
@@ -81,8 +86,18 @@ object NativeBridge {
     external fun getEmuFps(): Float
     external fun getPresentFps(): Float
     external fun getFrameTimeAverageMs(): Float
+    external fun getFrameTimeP50Ms(): Float
     external fun getFrameTimeP95Ms(): Float
+    external fun getFrameTimeP99Ms(): Float
+    external fun getCpuBusyPercent(): Float
+    external fun getLastSecondSkippedFrames(): Int
+    external fun getLastSecondSkippedPercent(): Float
+    external fun getTotalAudioUnderrunFrames(): Long
     external fun getAudioBufferFrames(): Int
+    external fun getAudioQueuedFrames(): Int
+    external fun getAudioXRunCount(): Int
+    external fun getCurrentRssKb(): Long
+    external fun getPeakRssKb(): Long
     external fun isAudioActive(): Boolean
     external fun isEmulationActive(): Boolean
     /** @return null si se cargo bien, o un mensaje de error. Toma posesion del fd (lo cierra). */

@@ -15,7 +15,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "penguinds/Emulator.h"
 
@@ -58,6 +61,83 @@ void main() {
     fragColor = vec4(c.b, c.g, c.r, 1.0);
 }
 )";
+
+// Modo de bajo ancho de banda (RGB565): el empaquetado ya intercambia R/B en CPU.
+constexpr const char* kFragmentShader565Src = R"(#version 300 es
+precision mediump float;
+in vec2 vUv;
+uniform sampler2D uTex;
+out vec4 fragColor;
+void main() {
+    fragColor = vec4(texture(uTex, vUv).rgb, 1.0);
+}
+)";
+
+constexpr uint32_t kShaderCacheMagic = 0x50445331u; // "PDS1"
+constexpr uint32_t kShaderCacheVersion = 1u;
+constexpr size_t kMaxProgramBinaryBytes = 4u * 1024u * 1024u;
+
+uint16_t PackBgraToRgb565(uint32_t bgra) noexcept {
+    // Little endian BGRA: byte0=B, byte1=G, byte2=R. GL_RGB565 espera R en bits 11..15.
+    const uint32_t b = bgra & 0xFFu;
+    const uint32_t g = (bgra >> 8) & 0xFFu;
+    const uint32_t r = (bgra >> 16) & 0xFFu;
+    return static_cast<uint16_t>(((r & 0xF8u) << 8) | ((g & 0xFCu) << 3) | (b >> 3));
+}
+
+int32_t UnpackRgb565ToArgb(uint16_t p) noexcept {
+    const uint32_t r5 = (p >> 11) & 0x1Fu;
+    const uint32_t g6 = (p >> 5) & 0x3Fu;
+    const uint32_t b5 = p & 0x1Fu;
+    const uint32_t r = (r5 << 3) | (r5 >> 2);
+    const uint32_t g = (g6 << 2) | (g6 >> 4);
+    const uint32_t b = (b5 << 3) | (b5 >> 2);
+    return static_cast<int32_t>(0xFF000000u | (r << 16) | (g << 8) | b);
+}
+
+struct ShaderCacheHeader {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t binaryFormat;
+    uint32_t payloadSize;
+    uint64_t sourceHash;
+    uint64_t metaHash;
+    uint64_t payloadHash;
+};
+
+uint64_t Fnv1a64Update(uint64_t hash, const void* data, size_t size) noexcept {
+    const auto* bytes = static_cast<const uint8_t*>(data);
+    for (size_t i = 0; i < size; ++i) {
+        hash ^= bytes[i];
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+uint64_t Fnv1a64CString(uint64_t hash, const char* text) noexcept {
+    const char* safe = text ? text : "";
+    const size_t len = std::strlen(safe);
+    hash = Fnv1a64Update(hash, safe, len);
+    const uint8_t sep = 0;
+    return Fnv1a64Update(hash, &sep, 1);
+}
+
+uint64_t ComputeShaderSourceHash(const std::string& appVersion, const char* fragmentSrc) noexcept {
+    uint64_t h = 14695981039346656037ULL;
+    h = Fnv1a64CString(h, appVersion.c_str());
+    h = Fnv1a64CString(h, kVertexShaderSrc);
+    h = Fnv1a64CString(h, fragmentSrc);
+    return h;
+}
+
+uint64_t ComputeGlMetadataHash() noexcept {
+    uint64_t h = 14695981039346656037ULL;
+    h = Fnv1a64CString(h, reinterpret_cast<const char*>(glGetString(GL_VENDOR)));
+    h = Fnv1a64CString(h, reinterpret_cast<const char*>(glGetString(GL_RENDERER)));
+    h = Fnv1a64CString(h, reinterpret_cast<const char*>(glGetString(GL_VERSION)));
+    h = Fnv1a64CString(h, reinterpret_cast<const char*>(glGetString(GL_SHADING_LANGUAGE_VERSION)));
+    return h;
+}
 
 GLuint CompileShader(GLenum type, const char* src) {
     GLuint shader = glCreateShader(type);
@@ -109,18 +189,40 @@ void BuildVerticesFromNormRects(const std::array<float, 8>& r, float outVerts[72
 
 } // namespace
 
-GlRenderer::GlRenderer()
-    : pendingFrame_(kScreenPixels * 2, 0xFF000000u),
-      uploadFrame_(kScreenPixels * 2, 0xFF000000u) {}
+GlRenderer::GlRenderer() = default;
 
 void GlRenderer::SubmitFrame(const uint32_t* top, const uint32_t* bottom) {
     if (!top || !bottom) return;
+    const bool use565 = lowBandwidthRgb565_.load(std::memory_order_acquire);
     std::lock_guard<std::mutex> lk(frameMutex_);
-    std::memcpy(pendingFrame_.data(), top, kScreenBytes);
-    std::memcpy(pendingFrame_.data() + kScreenPixels, bottom, kScreenBytes);
+    if (use565) {
+        if (pendingFrame565_.size() != kScreenPixels * 2) {
+            pendingFrame565_.resize(kScreenPixels * 2);
+        }
+        uint16_t* dst = pendingFrame565_.data();
+        for (size_t i = 0; i < kScreenPixels; ++i) {
+            dst[i] = PackBgraToRgb565(top[i]);
+        }
+        dst += kScreenPixels;
+        for (size_t i = 0; i < kScreenPixels; ++i) {
+            dst[i] = PackBgraToRgb565(bottom[i]);
+        }
+        pendingIs565_ = true;
+    } else {
+        if (pendingFrame_.size() != kScreenPixels * 2) {
+            pendingFrame_.resize(kScreenPixels * 2);
+        }
+        std::memcpy(pendingFrame_.data(), top, kScreenBytes);
+        std::memcpy(pendingFrame_.data() + kScreenPixels, bottom, kScreenBytes);
+        pendingIs565_ = false;
+    }
     hasFrame_ = true;
     hasPending_ = true;
     needUpload_ = true;
+}
+
+void GlRenderer::SetLowBandwidthRgb565(bool enabled) {
+    lowBandwidthRgb565_.store(enabled, std::memory_order_release);
 }
 
 void GlRenderer::ResetFrames() {
@@ -144,6 +246,12 @@ void GlRenderer::ClearRenderRequest() {
 
 void GlRenderer::SetFilterLinear(bool linear) {
     filterLinear_.store(linear, std::memory_order_release);
+}
+
+void GlRenderer::SetShaderCacheInfo(const std::string& cacheDir, const std::string& appVersion) {
+    std::lock_guard<std::mutex> lk(shaderCacheMutex_);
+    shaderCacheDir_ = cacheDir;
+    shaderCacheVersion_ = appVersion;
 }
 
 void GlRenderer::SetScreenRects(
@@ -221,6 +329,16 @@ bool GlRenderer::CaptureStackedArgb(std::vector<int32_t>& outPixels) {
     if (!hasFrame_) return false;
     // Si hay un frame pendiente aun no presentado, ese es el mas reciente;
     // si no, el ultimo subido sigue siendo el ultimo frame completo.
+    const bool use565 = hasPending_ ? pendingIs565_ : uploadIs565_;
+    if (use565) {
+        const std::vector<uint16_t>& src = hasPending_ ? pendingFrame565_ : uploadFrame565_;
+        if (src.size() != kScreenPixels * 2) return false;
+        outPixels.resize(kScreenPixels * 2);
+        for (size_t i = 0; i < kScreenPixels * 2; ++i) {
+            outPixels[i] = UnpackRgb565ToArgb(src[i]);
+        }
+        return true;
+    }
     const std::vector<uint32_t>& src = hasPending_ ? pendingFrame_ : uploadFrame_;
     if (src.size() != kScreenPixels * 2) {
         return false;
@@ -254,30 +372,145 @@ void GlRenderer::ApplyTextureFilter(bool linear) {
     appliedFilterLinear_ = linear;
 }
 
-bool GlRenderer::CreateProgram() {
-    GLuint vs = CompileShader(GL_VERTEX_SHADER, kVertexShaderSrc);
-    GLuint fs = CompileShader(GL_FRAGMENT_SHADER, kFragmentShaderSrc);
-    if (!vs || !fs) {
-        if (vs) glDeleteShader(vs);
-        if (fs) glDeleteShader(fs);
+bool GlRenderer::TryLoadProgramBinary(
+    GLuint prog, uint64_t sourceHash, uint64_t metaHash, const std::string& cachePath
+) {
+    if (cachePath.empty()) return false;
+    FILE* f = std::fopen(cachePath.c_str(), "rb");
+    if (!f) return false;
+
+    ShaderCacheHeader header{};
+    if (std::fread(&header, sizeof(header), 1, f) != 1 ||
+        header.magic != kShaderCacheMagic ||
+        header.version != kShaderCacheVersion ||
+        header.sourceHash != sourceHash ||
+        header.metaHash != metaHash ||
+        header.payloadSize == 0 ||
+        header.payloadSize > kMaxProgramBinaryBytes) {
+        std::fclose(f);
         return false;
     }
 
-    GLuint prog = glCreateProgram();
-    glAttachShader(prog, vs);
-    glAttachShader(prog, fs);
-    glLinkProgram(prog);
-    glDeleteShader(vs);
-    glDeleteShader(fs);
+    std::vector<uint8_t> binary(header.payloadSize);
+    const size_t readBytes = std::fread(binary.data(), 1, binary.size(), f);
+    std::fclose(f);
+    if (readBytes != binary.size()) return false;
 
+    const uint64_t actualHash = Fnv1a64Update(14695981039346656037ULL, binary.data(), binary.size());
+    if (actualHash != header.payloadHash) return false;
+
+    glProgramBinary(prog, static_cast<GLenum>(header.binaryFormat),
+                    binary.data(), static_cast<GLsizei>(binary.size()));
     GLint linked = 0;
     glGetProgramiv(prog, GL_LINK_STATUS, &linked);
-    if (!linked) {
-        char logBuf[512];
-        glGetProgramInfoLog(prog, sizeof(logBuf), nullptr, logBuf);
-        LOGE("Program link failed: %s", logBuf);
-        glDeleteProgram(prog);
-        return false;
+    return linked == GL_TRUE;
+}
+
+void GlRenderer::SaveProgramBinary(
+    GLuint prog, uint64_t sourceHash, uint64_t metaHash, const std::string& cachePath
+) {
+    if (cachePath.empty()) return;
+    GLint binLength = 0;
+    glGetProgramiv(prog, GL_PROGRAM_BINARY_LENGTH, &binLength);
+    if (binLength <= 0 || static_cast<size_t>(binLength) > kMaxProgramBinaryBytes) return;
+
+    std::vector<uint8_t> binary(static_cast<size_t>(binLength));
+    GLsizei written = 0;
+    GLenum format = 0;
+    glGetProgramBinary(prog, binLength, &written, &format, binary.data());
+    if (written <= 0 || static_cast<size_t>(written) > binary.size()) return;
+    binary.resize(static_cast<size_t>(written));
+
+    ShaderCacheHeader header{};
+    header.magic = kShaderCacheMagic;
+    header.version = kShaderCacheVersion;
+    header.binaryFormat = static_cast<uint32_t>(format);
+    header.payloadSize = static_cast<uint32_t>(binary.size());
+    header.sourceHash = sourceHash;
+    header.metaHash = metaHash;
+    header.payloadHash = Fnv1a64Update(14695981039346656037ULL, binary.data(), binary.size());
+
+    const std::string tempPath = cachePath + ".tmp";
+    FILE* f = std::fopen(tempPath.c_str(), "wb");
+    if (!f) return;
+    const bool ok =
+        std::fwrite(&header, sizeof(header), 1, f) == 1 &&
+        std::fwrite(binary.data(), 1, binary.size(), f) == binary.size() &&
+        std::fflush(f) == 0;
+    std::fclose(f);
+    if (!ok || std::rename(tempPath.c_str(), cachePath.c_str()) != 0) {
+        ::unlink(tempPath.c_str());
+    }
+}
+
+bool GlRenderer::CreateProgram(bool rgb565) {
+    using namespace std::chrono;
+    const auto t0 = steady_clock::now();
+
+    std::string cacheDir;
+    std::string appVersion;
+    {
+        std::lock_guard<std::mutex> lk(shaderCacheMutex_);
+        cacheDir = shaderCacheDir_;
+        appVersion = shaderCacheVersion_;
+    }
+
+    GLint numFormats = 0;
+    glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &numFormats);
+    const bool binarySupported = numFormats > 0;
+    std::string cachePath;
+    if (binarySupported && !cacheDir.empty()) {
+        ::mkdir(cacheDir.c_str(), 0700);
+        cachePath = cacheDir + (rgb565 ? "/present_program_565_v1.bin" : "/present_program_v1.bin");
+    }
+    const char* fragmentSrc = rgb565 ? kFragmentShader565Src : kFragmentShaderSrc;
+    const uint64_t sourceHash = ComputeShaderSourceHash(appVersion, fragmentSrc);
+    const uint64_t metaHash = ComputeGlMetadataHash();
+
+    GLuint prog = glCreateProgram();
+    if (!prog) return false;
+
+    bool loadedFromCache = false;
+    if (binarySupported && !cachePath.empty()) {
+        loadedFromCache = TryLoadProgramBinary(prog, sourceHash, metaHash, cachePath);
+        if (!loadedFromCache) {
+            glDeleteProgram(prog);
+            prog = glCreateProgram();
+            if (!prog) return false;
+        }
+    }
+
+    if (!loadedFromCache) {
+        GLuint vs = CompileShader(GL_VERTEX_SHADER, kVertexShaderSrc);
+        GLuint fs = CompileShader(GL_FRAGMENT_SHADER, fragmentSrc);
+        if (!vs || !fs) {
+            if (vs) glDeleteShader(vs);
+            if (fs) glDeleteShader(fs);
+            glDeleteProgram(prog);
+            return false;
+        }
+
+        if (binarySupported) {
+            glProgramParameteri(prog, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
+        }
+        glAttachShader(prog, vs);
+        glAttachShader(prog, fs);
+        glLinkProgram(prog);
+        glDeleteShader(vs);
+        glDeleteShader(fs);
+
+        GLint linked = 0;
+        glGetProgramiv(prog, GL_LINK_STATUS, &linked);
+        if (!linked) {
+            char logBuf[512];
+            glGetProgramInfoLog(prog, sizeof(logBuf), nullptr, logBuf);
+            LOGE("Program link failed: %s", logBuf);
+            glDeleteProgram(prog);
+            return false;
+        }
+        if (binarySupported && !cachePath.empty()) {
+            SaveProgramBinary(prog, sourceHash, metaHash, cachePath);
+        }
     }
 
     program_ = prog;
@@ -287,6 +520,11 @@ bool GlRenderer::CreateProgram() {
         glUniform1i(texUniform_, 0);
         glUseProgram(0);
     }
+    const auto elapsedUs = duration_cast<microseconds>(steady_clock::now() - t0).count();
+    LOGI("Shader program ready (cache=%s, binaryFormats=%d, %.2f ms)",
+         loadedFromCache ? "HIT" : "MISS",
+         numFormats,
+         static_cast<double>(elapsedUs) / 1000.0);
     return true;
 }
 
@@ -325,7 +563,7 @@ void GlRenderer::UploadScreenGeometryIfDirty() {
     glBindBuffer(GL_ARRAY_BUFFER, 0);
 }
 
-void GlRenderer::CreateTexture() {
+void GlRenderer::CreateTexture(bool rgb565) {
     glGenTextures(1, &texture_);
     glBindTexture(GL_TEXTURE_2D, texture_);
     const bool linear = filterLinear_.load(std::memory_order_acquire);
@@ -335,9 +573,25 @@ void GlRenderer::CreateTexture() {
     appliedFilterLinear_ = linear;
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, kW, kH * 2);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, rgb565 ? 2 : 4);
+    glTexStorage2D(GL_TEXTURE_2D, 1, rgb565 ? GL_RGB565 : GL_RGBA8, kW, kH * 2);
     glBindTexture(GL_TEXTURE_2D, 0);
+    appliedRgb565_ = rgb565;
+}
+
+void GlRenderer::RecreatePipelineForFormat(bool rgb565) {
+    if (program_) {
+        glDeleteProgram(program_);
+        program_ = 0;
+        texUniform_ = -1;
+    }
+    if (texture_) {
+        glDeleteTextures(1, &texture_);
+        texture_ = 0;
+    }
+    if (CreateProgram(rgb565)) {
+        CreateTexture(rgb565);
+    }
 }
 
 void GlRenderer::OnSurfaceCreated() {
@@ -353,9 +607,10 @@ void GlRenderer::OnSurfaceCreated() {
     glDisable(GL_CULL_FACE);
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
 
-    if (!CreateProgram()) return;
+    const bool use565 = lowBandwidthRgb565_.load(std::memory_order_acquire);
+    if (!CreateProgram(use565)) return;
     CreateGeometry();
-    CreateTexture();
+    CreateTexture(use565);
 
     // Si ya habia un frame listo antes de recrear el contexto, forzamos re-subida.
     {
@@ -363,8 +618,8 @@ void GlRenderer::OnSurfaceCreated() {
         if (hasFrame_) needUpload_ = true;
     }
 
-    LOGI("GLES 3.0 initialized: renderer=%s | version=%s",
-         glGetString(GL_RENDERER), glGetString(GL_VERSION));
+    LOGI("GLES 3.0 initialized: renderer=%s | version=%s | format=%s",
+         glGetString(GL_RENDERER), glGetString(GL_VERSION), use565 ? "RGB565" : "RGBA8");
 }
 
 void GlRenderer::OnSurfaceChanged(int width, int height) {
@@ -384,6 +639,7 @@ int64_t GlRenderer::OnDrawFrame() {
     }
 
     bool doUpload = false;
+    bool uploadAs565 = appliedRgb565_;
     bool doCapture = false;
     {
         std::lock_guard<std::mutex> lk(frameMutex_);
@@ -392,11 +648,18 @@ int64_t GlRenderer::OnDrawFrame() {
             if (hasPending_) {
                 // Intercambio O(1): el hilo de emulacion puede seguir escribiendo
                 // en el buffer anterior mientras el hilo GL sube este sin mutex.
-                pendingFrame_.swap(uploadFrame_);
+                if (pendingIs565_) {
+                    pendingFrame565_.swap(uploadFrame565_);
+                    uploadIs565_ = true;
+                } else {
+                    pendingFrame_.swap(uploadFrame_);
+                    uploadIs565_ = false;
+                }
                 hasPending_ = false;
                 needUpload_ = true;
             }
-            if (needUpload_ && texture_) {
+            if (needUpload_) {
+                uploadAs565 = uploadIs565_;
                 doUpload = true;
                 needUpload_ = false;
             }
@@ -406,22 +669,40 @@ int64_t GlRenderer::OnDrawFrame() {
         }
     }
 
-    if (doUpload) {
+    if (doUpload && uploadAs565 != appliedRgb565_) {
+        RecreatePipelineForFormat(uploadAs565);
+    }
+
+    if (doUpload && texture_) {
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, texture_);
-        glTexSubImage2D(
-            GL_TEXTURE_2D, 0, 0, 0, kW, kH * 2,
-            GL_RGBA, GL_UNSIGNED_BYTE, uploadFrame_.data());
+        glPixelStorei(GL_UNPACK_ALIGNMENT, uploadAs565 ? 2 : 4);
+        if (uploadAs565 && uploadFrame565_.size() == kScreenPixels * 2) {
+            glTexSubImage2D(
+                GL_TEXTURE_2D, 0, 0, 0, kW, kH * 2,
+                GL_RGB, GL_UNSIGNED_SHORT_5_6_5, uploadFrame565_.data());
+        } else if (!uploadAs565 && uploadFrame_.size() == kScreenPixels * 2) {
+            glTexSubImage2D(
+                GL_TEXTURE_2D, 0, 0, 0, kW, kH * 2,
+                GL_RGBA, GL_UNSIGNED_BYTE, uploadFrame_.data());
+        }
     }
 
     if (doCapture) {
-        // Copia fuera del mutex; uploadFrame_ solo se sustituye en este mismo hilo GL.
+        // Copia fuera del mutex; uploadFrame_* solo se sustituye en este mismo hilo GL.
         std::vector<int32_t> capturePixels;
-        if (glHasFrame_ && uploadFrame_.size() == kScreenPixels * 2) {
-            capturePixels.resize(kScreenPixels * 2);
-            for (size_t i = 0; i < kScreenPixels * 2; ++i) {
-                capturePixels[i] = static_cast<int32_t>(
-                    (uploadFrame_[i] & 0x00FFFFFFu) | 0xFF000000u);
+        if (glHasFrame_) {
+            if (uploadIs565_ && uploadFrame565_.size() == kScreenPixels * 2) {
+                capturePixels.resize(kScreenPixels * 2);
+                for (size_t i = 0; i < kScreenPixels * 2; ++i) {
+                    capturePixels[i] = UnpackRgb565ToArgb(uploadFrame565_[i]);
+                }
+            } else if (!uploadIs565_ && uploadFrame_.size() == kScreenPixels * 2) {
+                capturePixels.resize(kScreenPixels * 2);
+                for (size_t i = 0; i < kScreenPixels * 2; ++i) {
+                    capturePixels[i] = static_cast<int32_t>(
+                        (uploadFrame_[i] & 0x00FFFFFFu) | 0xFF000000u);
+                }
             }
         }
         std::lock_guard<std::mutex> lk(frameMutex_);

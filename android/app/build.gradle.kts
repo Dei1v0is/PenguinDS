@@ -26,14 +26,14 @@ android {
         applicationId = "com.penguinds.app"
         minSdk = 26          // Android 8.0+: cubre casi toda la gama baja actual
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.1.1"
+        versionCode = 3
+        versionName = "0.1.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
-            // Limitar exclusivamente a arm64-v8a (soporte JIT ARM64).
+            // APK universal: arm64-v8a (con JIT ARM64) y armeabi-v7a (interprete 32 bits).
             abiFilters.clear()
-            abiFilters += listOf("arm64-v8a")
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
 
         externalNativeBuild {

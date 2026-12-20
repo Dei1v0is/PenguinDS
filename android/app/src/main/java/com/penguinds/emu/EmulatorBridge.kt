@@ -17,6 +17,17 @@ data class PerformanceSnapshot(
     val audioBufferFrames: Int,
     val audioActive: Boolean,
     val emulationActive: Boolean,
+    val p50FrameTimeMs: Float = 0f,
+    val p99FrameTimeMs: Float = 0f,
+    val presentFps: Float = 0f,
+    val cpuBusyPercent: Float = 0f,
+    val skippedFramesPerSecond: Int = 0,
+    val skippedPercent: Float = 0f,
+    val totalAudioUnderrunFrames: Long = 0L,
+    val audioQueuedFrames: Int = 0,
+    val audioXRunCount: Int = -1,
+    val currentRssKb: Long = 0L,
+    val peakRssKb: Long = 0L,
 )
 
 /**
@@ -28,6 +39,7 @@ interface EmulatorBridge {
     fun getPerformanceSnapshot(): PerformanceSnapshot? = null
 
     fun init(dataDir: String, useJit: Boolean = true, firmwareUsername: String = PenguinDSSettings.DEFAULT_USERNAME): Boolean
+    fun setShaderCacheInfo(cacheDir: String, appVersion: String) {}
     fun loadRom(fd: Int, romName: String, savePath: String): String?
     fun setRenderTarget(target: GameLayout?)
     fun start()
@@ -64,6 +76,10 @@ object NativeEmulatorBridge : EmulatorBridge {
     override fun init(dataDir: String, useJit: Boolean, firmwareUsername: String): Boolean =
         NativeBridge.init(dataDir, useJit, firmwareUsername)
 
+    override fun setShaderCacheInfo(cacheDir: String, appVersion: String) {
+        NativeBridge.setShaderCacheInfo(cacheDir, appVersion)
+    }
+
     override fun loadRom(fd: Int, romName: String, savePath: String): String? =
         NativeBridge.loadRom(fd, romName, savePath)
 
@@ -97,12 +113,15 @@ object NativeEmulatorBridge : EmulatorBridge {
             useJit = config.useJit,
             threadedRender = config.threadedRender,
             disableEdgeMarking = !config.edgeMarkingEnabled,
+            depth16Bit = config.depth16Bit,
+            adaptivePerformance = config.adaptivePerformance,
             keepMainScreenTop = config.keepMainScreenTop,
             includeSavestateSram = config.includeSavestateSram,
             frameSkipMode = config.frameSkipMode.nativeCode,
             maxConsecutiveFrameSkips = config.maxConsecutiveFrameSkips,
             safeFrameSkip = config.safeFrameSkip,
             fastForwardMultiplier = config.fastForwardMultiplier,
+            fastForwardFrameSkip = config.fastForwardFrameSkip,
             audioEnabled = config.audioEnabled,
             audioInterpolation = config.audioInterpolation.nativeCode,
             audioBitDepth = config.audioBitDepth.nativeCode,
@@ -120,6 +139,7 @@ object NativeEmulatorBridge : EmulatorBridge {
             firmwarePath = biosManager.getFirmwarePathOrNull(config.useCustomBios).orEmpty(),
         )
         NativeBridge.setVideoFilterLinear(config.videoFilter == VideoFilterMode.LINEAR)
+        NativeBridge.setLowBandwidthRgb565(config.lowBandwidthRgb565)
     }
 
     override fun getEmuFps(): Float = NativeBridge.getEmuFps()
@@ -137,6 +157,17 @@ object NativeEmulatorBridge : EmulatorBridge {
             audioBufferFrames = NativeBridge.getAudioBufferFrames(),
             audioActive = NativeBridge.isAudioActive(),
             emulationActive = NativeBridge.isEmulationActive(),
+            p50FrameTimeMs = NativeBridge.getFrameTimeP50Ms(),
+            p99FrameTimeMs = NativeBridge.getFrameTimeP99Ms(),
+            presentFps = NativeBridge.getPresentFps(),
+            cpuBusyPercent = NativeBridge.getCpuBusyPercent(),
+            skippedFramesPerSecond = NativeBridge.getLastSecondSkippedFrames(),
+            skippedPercent = NativeBridge.getLastSecondSkippedPercent(),
+            totalAudioUnderrunFrames = NativeBridge.getTotalAudioUnderrunFrames(),
+            audioQueuedFrames = NativeBridge.getAudioQueuedFrames(),
+            audioXRunCount = NativeBridge.getAudioXRunCount(),
+            currentRssKb = NativeBridge.getCurrentRssKb(),
+            peakRssKb = NativeBridge.getPeakRssKb(),
         )
     }
 

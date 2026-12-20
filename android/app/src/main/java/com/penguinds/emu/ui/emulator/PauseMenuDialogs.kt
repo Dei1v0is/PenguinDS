@@ -348,6 +348,10 @@ fun QuickVideoSettingsDialog(
     onFpsPositionChange: (FpsCounterPosition) -> Unit,
     onDismiss: () -> Unit,
     onRecenterControls: (() -> Unit)? = null,
+    onDepth16BitChange: ((Boolean) -> Unit)? = null,
+    onEdgeMarkingChange: ((Boolean) -> Unit)? = null,
+    hasGameProfile: Boolean = false,
+    onToggleGameProfile: ((Boolean) -> Unit)? = null,
 ) {
     PenguinDSModalDialog(onDismissRequest = onDismiss) {
         Column(
@@ -369,6 +373,45 @@ fun QuickVideoSettingsDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
             ) {
+                if (onToggleGameProfile != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = PenguinDSDimens.MinTouchTarget)
+                            .clip(PenguinDSButtonShape)
+                            .toggleable(
+                                value = hasGameProfile,
+                                role = Role.Switch,
+                                onValueChange = onToggleGameProfile,
+                            )
+                            .padding(vertical = PenguinDSSpacing.xs),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(id = R.string.quick_settings_game_profile_title),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = stringResource(id = R.string.quick_settings_game_profile_sub),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(PenguinDSSpacing.sm))
+                        PenguinDSSwitch(
+                            checked = hasGameProfile,
+                            onCheckedChange = null,
+                        )
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                }
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -399,6 +442,66 @@ fun QuickVideoSettingsDialog(
                         checked = config.threadedRender,
                         onCheckedChange = null,
                     )
+                }
+
+                if (onDepth16BitChange != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = PenguinDSDimens.MinTouchTarget)
+                            .clip(PenguinDSButtonShape)
+                            .toggleable(
+                                value = config.depth16Bit,
+                                role = Role.Switch,
+                                onValueChange = onDepth16BitChange,
+                            )
+                            .padding(vertical = PenguinDSSpacing.xs),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(id = R.string.settings_video_depth_16bit_title),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(modifier = Modifier.width(PenguinDSSpacing.sm))
+                        PenguinDSSwitch(
+                            checked = config.depth16Bit,
+                            onCheckedChange = null,
+                        )
+                    }
+                }
+
+                if (onEdgeMarkingChange != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = PenguinDSDimens.MinTouchTarget)
+                            .clip(PenguinDSButtonShape)
+                            .toggleable(
+                                value = config.edgeMarkingEnabled,
+                                role = Role.Switch,
+                                onValueChange = onEdgeMarkingChange,
+                            )
+                            .padding(vertical = PenguinDSSpacing.xs),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(id = R.string.settings_video_edge_marking_title),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(modifier = Modifier.width(PenguinDSSpacing.sm))
+                        PenguinDSSwitch(
+                            checked = config.edgeMarkingEnabled,
+                            onCheckedChange = null,
+                        )
+                    }
                 }
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

@@ -57,6 +57,7 @@ struct Config {
     bool threadedRender = true;              // renderer 3D por software en hilo aparte
     bool disableEdgeMarking = false;         // conservar el pase de contornos por defecto
     bool depth16Bit = false;                 // buffer de profundidad 3D de 16 bits (ahorro en gama baja)
+    bool adaptivePerformance = false;        // gobernador adaptativo opt-in para picos de carga
     bool keepMainScreenTop = false;           // mantener el motor 3D en la pantalla superior
     bool includeSavestateSram = true;          // mantener compatibilidad incluyendo SRAM por defecto
     FrameSkipMode frameSkipMode = FrameSkipMode::kNone;
@@ -66,6 +67,7 @@ struct Config {
     int audioInterpolation = 0;              // 0=None, 1=Linear, 2=Cosine, 3=Cubic
     int audioBitDepth = 0;                   // 0=Auto, 1=10-bit, 2=16-bit
     int fastForwardMultiplier = 200;         // speed percent; 0 = unlimited
+    bool fastForwardFrameSkip = true;        // salto medido en avance rapido (evita congelar video / acelerar pruebas)
     MicSource micSource = MicSource::kSilence;
 };
 
@@ -153,6 +155,11 @@ public:
     float GetLastSecondSkippedPercent() const { return currentSkippedPercent_.load(std::memory_order_relaxed); }
     uint64_t GetTotalAudioUnderrunFrames() const { return audioUnderrunFrames_.load(std::memory_order_relaxed); }
     int GetAudioBufferFrames() const { return audioBufFrames_.load(std::memory_order_relaxed); }
+    int GetAudioQueuedFrames() const { return audioQueuedFrames_.load(std::memory_order_relaxed); }
+    int32_t GetAudioXRunCount() const { return audioXRunCount_.load(std::memory_order_relaxed); }
+    void SetAudioXRunCount(int32_t xruns) { audioXRunCount_.store(xruns, std::memory_order_relaxed); }
+    uint64_t GetPeakRssKb() const { return peakRssKb_.load(std::memory_order_relaxed); }
+    uint64_t GetCurrentRssKb() const { return currentRssKb_.load(std::memory_order_relaxed); }
     bool IsAudioActive() const { return audioActive_.load(std::memory_order_relaxed); }
 
     // --- Llamadas desde Platform (no usar directamente) ---
@@ -162,6 +169,8 @@ private:
     void ThreadMain();
     void ApplyInput();
     void ApplyPendingRuntimeSettings();
+    void ApplyRendererAndAudioSettings(const Config& localCfg, int adaptiveLevel);
+    void UpdateAdaptiveGovernor(int64_t frameWorkNs, bool isFastForward);
     bool ShouldSkipFrame();
     void SyncRtcToSystemTime();
     void PaceFrame();
@@ -170,7 +179,15 @@ private:
     Config cfg_;
     std::mutex configMutex_;
     std::atomic<bool> runtimeSettingsDirty_{false};
-    std::atomic<int> fastForwardMultiplier_{2};
+    std::atomic<int> fastForwardMultiplier_{200};
+    std::atomic<bool> fastForwardFrameSkip_{true};
+    std::atomic<bool> adaptivePerformance_{false};
+    int adaptiveLevel_ = 0;
+    int adaptiveSlowFrames_ = 0;
+    int adaptiveFastFrames_ = 0;
+    size_t texCacheBudgetBytes_ = 8 * 1024 * 1024;
+    size_t texCacheMaxEntries_ = 4096;
+    size_t texCacheRecycleMaxEntries_ = 32;
     std::atomic<int> micSource_{static_cast<int>(MicSource::kSilence)};
     // Parametros de salto de fotogramas que lee el hilo de emulacion en cada frame
     // (evita copiar toda la Config, con sus std::string, bajo mutex 60 veces por segundo).
@@ -187,6 +204,8 @@ private:
     double autoSkipWorkEstimateNs_[2] = {0.0, 0.0}; // [0]=con dibujado, [1]=saltado
     bool pacingActive_ = false;      // solo hilo de emulacion; el runner headless no salta solo
     bool pacingFastForward_ = false; // ultimo estado de avance rapido visto por PaceFrame
+    bool runFastForward_ = false;    // ultimo estado de avance rapido visto por RunOneFrame
+    int64_t lastFastForwardPresentNs_ = 0; // cadencia de presentacion (~60 Hz) durante avance rapido
     int64_t pacingLagNs_ = 0;        // solo hilo de emulacion; 0 en el runner headless (sin salto automatico)
     double audioSkew_ = 1.0;    // velocidad de remuestreo actual del SPU (1.0 = nominal)
 
@@ -219,11 +238,17 @@ private:
     // Estado de audio (el hilo de emulacion nunca se bloquea esperando al hilo de audio)
     std::atomic<bool> audioActive_{false};
     std::atomic<int> audioBufFrames_{1024};
+    std::atomic<int> audioSampleRate_{48000};
+    std::atomic<int> audioQueuedFrames_{0};
+    std::atomic<int32_t> audioXRunCount_{-1};
     std::atomic<int> pendingSampleRate_{0};
     std::atomic<bool> hasLastAudio_{false};
     std::atomic<int16_t> lastAudioLeft_{0};
     std::atomic<int16_t> lastAudioRight_{0};
+    std::atomic<int> audioFadeInRemaining_{0};
     std::atomic<uint64_t> audioUnderrunFrames_{0};
+    std::atomic<uint64_t> peakRssKb_{0};
+    std::atomic<uint64_t> currentRssKb_{0};
     int64_t nextFrameNs_ = 0;
 
     // Desglose de tiempo por fase (solo hilo de emulacion); se vuelca en el log "PerfPhases" cada segundo.

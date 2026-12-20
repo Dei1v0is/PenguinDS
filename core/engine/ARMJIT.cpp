@@ -20,7 +20,11 @@
 #include "ARMJIT_Memory.h"
 #include <string.h>
 #include <assert.h>
+#include <stdlib.h>
 #include <unordered_map>
+#if !defined(_WIN32) && !defined(__SWITCH__)
+#include <sys/mman.h>
+#endif
 
 #define XXH_STATIC_LINKING_ONLY
 #include "xxhash/xxhash.h"
@@ -234,6 +238,158 @@ ARMJIT::~ARMJIT() noexcept
 {
     JitEnableWrite();
     ResetBlockCache();
+    FreeLookupTables();
+}
+
+void ARMJIT::AllocateLookupTables() noexcept
+{
+    if (LookupTablesAllocated)
+        return;
+
+    const bool isDSi = (NDS.ConsoleType == 1);
+    const u32 mainRamSize = isDSi ? MainRAMMaxSize : 0x400000u;
+
+    memset(RegionSizes, 0, sizeof(RegionSizes));
+    RegionSizes[ARMJIT_Memory::memregion_ITCM] = ITCMPhysicalSize;
+    RegionSizes[ARMJIT_Memory::memregion_BIOS9] = ARM9BIOSSize;
+    RegionSizes[ARMJIT_Memory::memregion_MainRAM] = mainRamSize;
+    RegionSizes[ARMJIT_Memory::memregion_SharedWRAM] = SharedWRAMSize;
+    RegionSizes[ARMJIT_Memory::memregion_VRAM] = 0x100000u;
+    RegionSizes[ARMJIT_Memory::memregion_BIOS7] = ARM7BIOSSize;
+    RegionSizes[ARMJIT_Memory::memregion_WRAM7] = ARM7WRAMSize;
+    RegionSizes[ARMJIT_Memory::memregion_VWRAM] = 0x40000u;
+    if (isDSi)
+    {
+        RegionSizes[ARMJIT_Memory::memregion_BIOS9DSi] = 0x10000u;
+        RegionSizes[ARMJIT_Memory::memregion_BIOS7DSi] = 0x10000u;
+        RegionSizes[ARMJIT_Memory::memregion_NewSharedWRAM_A] = NWRAMSize;
+        RegionSizes[ARMJIT_Memory::memregion_NewSharedWRAM_B] = NWRAMSize;
+        RegionSizes[ARMJIT_Memory::memregion_NewSharedWRAM_C] = NWRAMSize;
+    }
+
+    auto allocFastTable = [&](int region, bool needsFFInit) -> u64* {
+        const u32 size = RegionSizes[region];
+        if (!size) return nullptr;
+        const size_t bytes = (static_cast<size_t>(size) / 2) * sizeof(u64);
+        void* ptr = nullptr;
+        bool usedMmap = false;
+#if !defined(_WIN32) && !defined(__SWITCH__)
+        void* mapped = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (mapped != MAP_FAILED)
+        {
+            ptr = mapped;
+            usedMmap = true;
+        }
+#endif
+        if (!ptr)
+            ptr = calloc(1, bytes);
+        if (!ptr)
+            abort();
+        // ITCM and BIOS regions include address 0 where a zero entry would match (addr=0, num=0).
+        if (needsFFInit)
+            memset(ptr, 0xFF, bytes);
+        LookupTablesAreMmap[region] = usedMmap;
+        return static_cast<u64*>(ptr);
+    };
+
+    auto allocCodeIndex = [&](int region) -> AddressRange* {
+        const u32 size = RegionSizes[region];
+        if (!size) return nullptr;
+        return new AddressRange[size / 512]{};
+    };
+
+    CodeIndexITCM = allocCodeIndex(ARMJIT_Memory::memregion_ITCM);
+    CodeIndexARM9BIOS = allocCodeIndex(ARMJIT_Memory::memregion_BIOS9);
+    CodeIndexMainRAM = allocCodeIndex(ARMJIT_Memory::memregion_MainRAM);
+    CodeIndexSWRAM = allocCodeIndex(ARMJIT_Memory::memregion_SharedWRAM);
+    CodeIndexVRAM = allocCodeIndex(ARMJIT_Memory::memregion_VRAM);
+    CodeIndexARM7BIOS = allocCodeIndex(ARMJIT_Memory::memregion_BIOS7);
+    CodeIndexARM7WRAM = allocCodeIndex(ARMJIT_Memory::memregion_WRAM7);
+    CodeIndexARM7WVRAM = allocCodeIndex(ARMJIT_Memory::memregion_VWRAM);
+    CodeIndexBIOS9DSi = allocCodeIndex(ARMJIT_Memory::memregion_BIOS9DSi);
+    CodeIndexBIOS7DSi = allocCodeIndex(ARMJIT_Memory::memregion_BIOS7DSi);
+    CodeIndexNWRAM_A = allocCodeIndex(ARMJIT_Memory::memregion_NewSharedWRAM_A);
+    CodeIndexNWRAM_B = allocCodeIndex(ARMJIT_Memory::memregion_NewSharedWRAM_B);
+    CodeIndexNWRAM_C = allocCodeIndex(ARMJIT_Memory::memregion_NewSharedWRAM_C);
+
+    FastBlockLookupITCM = allocFastTable(ARMJIT_Memory::memregion_ITCM, true);
+    FastBlockLookupARM9BIOS = allocFastTable(ARMJIT_Memory::memregion_BIOS9, true);
+    FastBlockLookupMainRAM = allocFastTable(ARMJIT_Memory::memregion_MainRAM, false);
+    FastBlockLookupSWRAM = allocFastTable(ARMJIT_Memory::memregion_SharedWRAM, false);
+    FastBlockLookupVRAM = allocFastTable(ARMJIT_Memory::memregion_VRAM, false);
+    FastBlockLookupARM7BIOS = allocFastTable(ARMJIT_Memory::memregion_BIOS7, true);
+    FastBlockLookupARM7WRAM = allocFastTable(ARMJIT_Memory::memregion_WRAM7, false);
+    FastBlockLookupARM7WVRAM = allocFastTable(ARMJIT_Memory::memregion_VWRAM, false);
+    FastBlockLookupBIOS9DSi = allocFastTable(ARMJIT_Memory::memregion_BIOS9DSi, true);
+    FastBlockLookupBIOS7DSi = allocFastTable(ARMJIT_Memory::memregion_BIOS7DSi, true);
+    FastBlockLookupNWRAM_A = allocFastTable(ARMJIT_Memory::memregion_NewSharedWRAM_A, false);
+    FastBlockLookupNWRAM_B = allocFastTable(ARMJIT_Memory::memregion_NewSharedWRAM_B, false);
+    FastBlockLookupNWRAM_C = allocFastTable(ARMJIT_Memory::memregion_NewSharedWRAM_C, false);
+
+    CodeMemRegions[ARMJIT_Memory::memregion_ITCM] = CodeIndexITCM;
+    CodeMemRegions[ARMJIT_Memory::memregion_BIOS9] = CodeIndexARM9BIOS;
+    CodeMemRegions[ARMJIT_Memory::memregion_MainRAM] = CodeIndexMainRAM;
+    CodeMemRegions[ARMJIT_Memory::memregion_SharedWRAM] = CodeIndexSWRAM;
+    CodeMemRegions[ARMJIT_Memory::memregion_VRAM] = CodeIndexVRAM;
+    CodeMemRegions[ARMJIT_Memory::memregion_BIOS7] = CodeIndexARM7BIOS;
+    CodeMemRegions[ARMJIT_Memory::memregion_WRAM7] = CodeIndexARM7WRAM;
+    CodeMemRegions[ARMJIT_Memory::memregion_VWRAM] = CodeIndexARM7WVRAM;
+    CodeMemRegions[ARMJIT_Memory::memregion_BIOS9DSi] = CodeIndexBIOS9DSi;
+    CodeMemRegions[ARMJIT_Memory::memregion_BIOS7DSi] = CodeIndexBIOS7DSi;
+    CodeMemRegions[ARMJIT_Memory::memregion_NewSharedWRAM_A] = CodeIndexNWRAM_A;
+    CodeMemRegions[ARMJIT_Memory::memregion_NewSharedWRAM_B] = CodeIndexNWRAM_B;
+    CodeMemRegions[ARMJIT_Memory::memregion_NewSharedWRAM_C] = CodeIndexNWRAM_C;
+
+    FastBlockLookupRegions[ARMJIT_Memory::memregion_ITCM] = FastBlockLookupITCM;
+    FastBlockLookupRegions[ARMJIT_Memory::memregion_BIOS9] = FastBlockLookupARM9BIOS;
+    FastBlockLookupRegions[ARMJIT_Memory::memregion_MainRAM] = FastBlockLookupMainRAM;
+    FastBlockLookupRegions[ARMJIT_Memory::memregion_SharedWRAM] = FastBlockLookupSWRAM;
+    FastBlockLookupRegions[ARMJIT_Memory::memregion_VRAM] = FastBlockLookupVRAM;
+    FastBlockLookupRegions[ARMJIT_Memory::memregion_BIOS7] = FastBlockLookupARM7BIOS;
+    FastBlockLookupRegions[ARMJIT_Memory::memregion_WRAM7] = FastBlockLookupARM7WRAM;
+    FastBlockLookupRegions[ARMJIT_Memory::memregion_VWRAM] = FastBlockLookupARM7WVRAM;
+    FastBlockLookupRegions[ARMJIT_Memory::memregion_BIOS9DSi] = FastBlockLookupBIOS9DSi;
+    FastBlockLookupRegions[ARMJIT_Memory::memregion_BIOS7DSi] = FastBlockLookupBIOS7DSi;
+    FastBlockLookupRegions[ARMJIT_Memory::memregion_NewSharedWRAM_A] = FastBlockLookupNWRAM_A;
+    FastBlockLookupRegions[ARMJIT_Memory::memregion_NewSharedWRAM_B] = FastBlockLookupNWRAM_B;
+    FastBlockLookupRegions[ARMJIT_Memory::memregion_NewSharedWRAM_C] = FastBlockLookupNWRAM_C;
+
+    LookupTablesAllocated = true;
+}
+
+void ARMJIT::FreeLookupTables() noexcept
+{
+    for (int i = 0; i < ARMJIT_Memory::memregions_Count; i++)
+    {
+        if (FastBlockLookupRegions[i])
+        {
+            const size_t bytes = (static_cast<size_t>(RegionSizes[i]) / 2) * sizeof(u64);
+#if !defined(_WIN32) && !defined(__SWITCH__)
+            if (LookupTablesAreMmap[i])
+                munmap(FastBlockLookupRegions[i], bytes);
+            else
+                free(FastBlockLookupRegions[i]);
+#else
+            (void)bytes;
+            free(FastBlockLookupRegions[i]);
+#endif
+            FastBlockLookupRegions[i] = nullptr;
+            LookupTablesAreMmap[i] = false;
+        }
+        delete[] CodeMemRegions[i];
+        CodeMemRegions[i] = nullptr;
+        RegionSizes[i] = 0;
+    }
+
+    CodeIndexITCM = CodeIndexMainRAM = CodeIndexSWRAM = CodeIndexVRAM = nullptr;
+    CodeIndexARM9BIOS = CodeIndexARM7BIOS = CodeIndexARM7WRAM = CodeIndexARM7WVRAM = nullptr;
+    CodeIndexBIOS9DSi = CodeIndexBIOS7DSi = nullptr;
+    CodeIndexNWRAM_A = CodeIndexNWRAM_B = CodeIndexNWRAM_C = nullptr;
+    FastBlockLookupITCM = FastBlockLookupMainRAM = FastBlockLookupSWRAM = FastBlockLookupVRAM = nullptr;
+    FastBlockLookupARM9BIOS = FastBlockLookupARM7BIOS = FastBlockLookupARM7WRAM = FastBlockLookupARM7WVRAM = nullptr;
+    FastBlockLookupBIOS9DSi = FastBlockLookupBIOS7DSi = nullptr;
+    FastBlockLookupNWRAM_A = FastBlockLookupNWRAM_B = FastBlockLookupNWRAM_C = nullptr;
+    LookupTablesAllocated = false;
 }
 
 void ARMJIT::Reset() noexcept
@@ -476,7 +632,10 @@ ARMJIT::ARMJIT(melonDS::NDS& nds, std::optional<JITArgs> jit) noexcept :
         LiteralOptimizations(jit.has_value() ? jit->LiteralOptimizations : false),
         BranchOptimizations(jit.has_value() ? jit->BranchOptimizations : false),
         FastMemory((jit.has_value() ? jit->FastMemory : false) && ARMJIT_Memory::IsFastMemSupported())
-{}
+{
+    if (jit.has_value())
+        AllocateLookupTables();
+}
 
 void ARMJIT::RetireJitBlock(JitBlock* block) noexcept
 {
@@ -494,6 +653,8 @@ void ARMJIT::RetireJitBlock(JitBlock* block) noexcept
 
 void ARMJIT::SetJITArgs(JITArgs args) noexcept
 {
+    if (!LookupTablesAllocated)
+        AllocateLookupTables();
     args.FastMemory = args.FastMemory && ARMJIT_Memory::IsFastMemSupported();
     args.MaxBlockSize = std::clamp(args.MaxBlockSize, 1u, 32u);
 
@@ -1120,8 +1281,30 @@ void ARMJIT::ResetBlockCache() noexcept
     InvalidLiterals.Clear();
     for (int i = 0; i < ARMJIT_Memory::memregions_Count; i++)
     {
-        if (FastBlockLookupRegions[i])
-            memset(FastBlockLookupRegions[i], 0xFF, CodeRegionSizes[i] * sizeof(u64) / 2);
+        if (!FastBlockLookupRegions[i])
+            continue;
+        const size_t bytes = (static_cast<size_t>(RegionSizes[i]) / 2) * sizeof(u64);
+        const bool needsFFInit =
+            i == ARMJIT_Memory::memregion_ITCM ||
+            i == ARMJIT_Memory::memregion_BIOS9 ||
+            i == ARMJIT_Memory::memregion_BIOS7 ||
+            i == ARMJIT_Memory::memregion_BIOS9DSi ||
+            i == ARMJIT_Memory::memregion_BIOS7DSi;
+        if (needsFFInit)
+        {
+            memset(FastBlockLookupRegions[i], 0xFF, bytes);
+        }
+        else
+        {
+#if !defined(_WIN32) && !defined(__SWITCH__)
+            if (LookupTablesAreMmap[i])
+                madvise(FastBlockLookupRegions[i], bytes, MADV_DONTNEED);
+            else
+                memset(FastBlockLookupRegions[i], 0, bytes);
+#else
+            memset(FastBlockLookupRegions[i], 0, bytes);
+#endif
+        }
     }
     for (auto it = RestoreCandidates.begin(); it != RestoreCandidates.end(); it++)
         delete it->second;

@@ -80,6 +80,7 @@ import com.penguinds.emu.data.RomArchiveFailure
 import com.penguinds.emu.data.RomArchiveResolver
 import com.penguinds.emu.data.SaveCoordinator
 import com.penguinds.emu.data.SavestateRepository
+import com.penguinds.emu.data.GameProfile
 import com.penguinds.emu.data.SavestateSlotInfo
 import com.penguinds.emu.data.PenguinDSConfig
 import com.penguinds.emu.data.VideoFilterMode
@@ -157,6 +158,9 @@ fun EmulatorScreen(
     onFpsPositionChange: (FpsCounterPosition) -> Unit,
     onExit: () -> Unit,
     onRecenterControls: (() -> Unit)? = null,
+    onDepth16BitChange: ((Boolean) -> Unit)? = null,
+    onGameProfileChange: ((String, GameProfile?) -> Unit)? = null,
+    onActiveGameKeyChange: ((String?) -> Unit)? = null,
     bridge: EmulatorBridge = NativeEmulatorBridge,
 ) {
     val context = LocalContext.current
@@ -182,13 +186,24 @@ fun EmulatorScreen(
         }
     }
 
-    val currentConfig by rememberUpdatedState(config)
-    val currentBiosManager by rememberUpdatedState(biosManager)
-    val currentBridge by rememberUpdatedState(bridge)
     val saveCoordinator = remember(context) { SaveCoordinator(context) }
     val savestateRepo = remember(context) { SavestateRepository(context) }
     val gameKey = remember(romUriString, romFileName) {
         savestateRepo.gameKeyFor(romUriString, romFileName)
+    }
+    val gameProfile = config.gameProfiles[gameKey]
+    val effectiveConfig = remember(config, gameProfile) {
+        config.withGameProfile(gameProfile)
+    }
+    val currentConfig by rememberUpdatedState(effectiveConfig)
+    val currentBiosManager by rememberUpdatedState(biosManager)
+    val currentBridge by rememberUpdatedState(bridge)
+
+    DisposableEffect(gameKey, onActiveGameKeyChange) {
+        onActiveGameKeyChange?.invoke(gameKey)
+        onDispose {
+            onActiveGameKeyChange?.invoke(null)
+        }
     }
 
     val focusRequester = remember { FocusRequester() }
@@ -212,6 +227,15 @@ fun EmulatorScreen(
     val latestExiting by rememberUpdatedState(exiting)
     val latestBinding by rememberUpdatedState(activeSaveBinding)
     val gameLayout = remember {
+        if (bridge.isAvailable) {
+            val appVersion = runCatching {
+                context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
+            }.getOrDefault("")
+            bridge.setShaderCacheInfo(
+                cacheDir = "${context.cacheDir.absolutePath}/shader_cache",
+                appVersion = appVersion,
+            )
+        }
         GameLayout(context).apply {
             setGameActive(true)
         }
@@ -493,7 +517,7 @@ fun EmulatorScreen(
     }
 
     // Aplicar ajustes del core/audio únicamente cuando cambian valores relevantes del motor.
-    val engineSettingsKey = remember(config) { EngineSettingsSnapshot.from(config) }
+    val engineSettingsKey = remember(effectiveConfig) { EngineSettingsSnapshot.from(effectiveConfig) }
     LaunchedEffect(started, engineSettingsKey) {
         if (!started) return@LaunchedEffect
         if (currentConfig.micSource == MicSourceMode.DEVICE_MIC) {
@@ -576,19 +600,19 @@ fun EmulatorScreen(
         val launchConfig = currentConfig
         val result = withContext(Dispatchers.IO) {
             val uri = romUriString.toUri()
-            var extractedRom: java.io.File? = null
+            var extractedRom: com.penguinds.emu.data.ExtractedRom? = null
             try {
                 val launchFileName = if (romFileName.endsWith(".zip", ignoreCase = true)) {
-                    val input = context.contentResolver.openInputStream(uri)
-                        ?: return@withContext null to context.getString(R.string.error_open_file)
-                    val extracted = RomArchiveResolver.extractSingleNds(input, context.cacheDir)
-                    extractedRom = extracted.file
+                    val extracted = context.contentResolver.openInputStream(uri)?.use { input ->
+                        RomArchiveResolver.extractSingleNds(input, context.cacheDir)
+                    } ?: return@withContext null to context.getString(R.string.error_open_file)
+                    extractedRom = extracted
                     extracted.fileName
                 } else {
                     romFileName
                 }
                 val pfd = if (extractedRom != null) {
-                    ParcelFileDescriptor.open(extractedRom, ParcelFileDescriptor.MODE_READ_ONLY)
+                    ParcelFileDescriptor.open(extractedRom.file, ParcelFileDescriptor.MODE_READ_ONLY)
                 } else {
                     context.contentResolver.openFileDescriptor(uri, "r")
                 } ?: return@withContext null to context.getString(R.string.error_open_file)
@@ -626,7 +650,7 @@ fun EmulatorScreen(
             } catch (error: java.io.IOException) {
                 null to context.getString(R.string.error_open_file)
             } finally {
-                extractedRom?.let { RomArchiveResolver.releaseExtraction(it) }
+                extractedRom?.close()
             }
         }
 
@@ -1001,10 +1025,68 @@ fun EmulatorScreen(
         }
 
         PauseOverlayState.QUICK_SETTINGS -> {
+            val hasProfile = gameProfile != null && !gameProfile.isEmpty()
+            val updateProfile: ((GameProfile) -> GameProfile) -> Unit = { transform ->
+                val base = gameProfile ?: GameProfile(
+                    threadedRender = config.threadedRender,
+                    depth16Bit = config.depth16Bit,
+                    edgeMarkingEnabled = config.edgeMarkingEnabled,
+                    videoFilter = config.videoFilter,
+                )
+                onGameProfileChange?.invoke(gameKey, transform(base))
+            }
             QuickVideoSettingsDialog(
-                config = config,
-                onThreadedRenderChange = onThreadedRenderChange,
-                onFilterChange = onVideoFilterChange,
+                config = effectiveConfig,
+                onThreadedRenderChange = { enabled ->
+                    if (hasProfile && onGameProfileChange != null) {
+                        updateProfile { it.copy(threadedRender = enabled) }
+                    } else {
+                        onThreadedRenderChange(enabled)
+                    }
+                },
+                onDepth16BitChange = if (onDepth16BitChange != null || (hasProfile && onGameProfileChange != null)) {
+                    { enabled ->
+                        if (hasProfile && onGameProfileChange != null) {
+                            updateProfile { it.copy(depth16Bit = enabled) }
+                        } else {
+                            onDepth16BitChange?.invoke(enabled)
+                        }
+                    }
+                } else {
+                    null
+                },
+                onEdgeMarkingChange = if (hasProfile && onGameProfileChange != null) {
+                    { enabled -> updateProfile { it.copy(edgeMarkingEnabled = enabled) } }
+                } else {
+                    null
+                },
+                onFilterChange = { filter ->
+                    if (hasProfile && onGameProfileChange != null) {
+                        updateProfile { it.copy(videoFilter = filter) }
+                    } else {
+                        onVideoFilterChange(filter)
+                    }
+                },
+                hasGameProfile = hasProfile,
+                onToggleGameProfile = if (onGameProfileChange != null) {
+                    { enabled ->
+                        if (enabled) {
+                            onGameProfileChange(
+                                gameKey,
+                                GameProfile(
+                                    threadedRender = effectiveConfig.threadedRender,
+                                    depth16Bit = effectiveConfig.depth16Bit,
+                                    edgeMarkingEnabled = effectiveConfig.edgeMarkingEnabled,
+                                    videoFilter = effectiveConfig.videoFilter,
+                                ),
+                            )
+                        } else {
+                            onGameProfileChange(gameKey, null)
+                        }
+                    }
+                } else {
+                    null
+                },
                 onShowFpsChange = onShowFpsChange,
                 onFpsPositionChange = onFpsPositionChange,
                 onRecenterControls = if (onRecenterControls != null) {

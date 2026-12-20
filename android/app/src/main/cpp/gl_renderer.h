@@ -16,6 +16,7 @@
 #include <atomic>
 #include <cstdint>
 #include <mutex>
+#include <string>
 #include <vector>
 
 class GlRenderer {
@@ -30,6 +31,8 @@ public:
     void SubmitFrame(const uint32_t* top, const uint32_t* bottom);
     void ResetFrames();
     void SetFilterLinear(bool linear);
+    void SetLowBandwidthRgb565(bool enabled);
+    void SetShaderCacheInfo(const std::string& cacheDir, const std::string& appVersion);
     bool TryRequestRender();
     void ClearRenderRequest();
     // Coordenadas normalizadas [0..1] desde esquina superior izquierda de la vista GL.
@@ -49,9 +52,12 @@ public:
     int64_t OnDrawFrame();
 
 private:
-    bool CreateProgram();
+    bool CreateProgram(bool rgb565);
+    bool TryLoadProgramBinary(GLuint prog, uint64_t sourceHash, uint64_t metaHash, const std::string& cachePath);
+    void SaveProgramBinary(GLuint prog, uint64_t sourceHash, uint64_t metaHash, const std::string& cachePath);
     void CreateGeometry();
-    void CreateTexture();
+    void CreateTexture(bool rgb565);
+    void RecreatePipelineForFormat(bool rgb565);
     void ApplyTextureFilter(bool linear);
     void UploadScreenGeometryIfDirty();
     void BuildScreenVertices(float outVerts[72]) const;
@@ -67,6 +73,12 @@ private:
 
     std::atomic<bool> filterLinear_{true};
     bool appliedFilterLinear_ = true;
+    std::atomic<bool> lowBandwidthRgb565_{false};
+    bool appliedRgb565_ = false;
+
+    std::mutex shaderCacheMutex_;
+    std::string shaderCacheDir_;
+    std::string shaderCacheVersion_;
 
     std::mutex geomMutex_;
     std::array<float, 8> screenNormRects_{{
@@ -86,6 +98,10 @@ private:
     std::mutex frameMutex_;
     std::vector<uint32_t> pendingFrame_;
     std::vector<uint32_t> uploadFrame_;
+    std::vector<uint16_t> pendingFrame565_;
+    std::vector<uint16_t> uploadFrame565_;
+    bool pendingIs565_ = false;
+    bool uploadIs565_ = false;
     bool hasFrame_ = false;
     bool hasPending_ = false;
     bool needUpload_ = false;

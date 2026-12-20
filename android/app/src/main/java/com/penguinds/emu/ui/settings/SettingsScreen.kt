@@ -255,6 +255,10 @@ fun SettingsScreen(
         onSetSyncRtc = viewModel::setSyncRtc,
         onSetThreadedRender = viewModel::setThreadedRender,
         onSetEdgeMarkingEnabled = viewModel::setEdgeMarkingEnabled,
+        onSetDepth16Bit = viewModel::setDepth16Bit,
+        onSetLowBandwidthRgb565 = viewModel::setLowBandwidthRgb565,
+        onSetAdaptivePerformance = viewModel::setAdaptivePerformance,
+        onSetFastForwardFrameSkip = viewModel::setFastForwardFrameSkip,
         onSetFrameSkipMode = viewModel::setFrameSkipMode,
         onSetMaxConsecutiveFrameSkips = viewModel::setMaxConsecutiveFrameSkips,
         onSetSafeFrameSkip = viewModel::setSafeFrameSkip,
@@ -378,6 +382,10 @@ fun SettingsScreenContent(
     onSetEdgeMarkingEnabled: (Boolean) -> Unit = {},
     onSetSafeFrameSkip: (Boolean) -> Unit = {},
     onApplyLowEndPreset: () -> Unit = {},
+    onSetDepth16Bit: (Boolean) -> Unit = {},
+    onSetLowBandwidthRgb565: (Boolean) -> Unit = {},
+    onSetAdaptivePerformance: (Boolean) -> Unit = {},
+    onSetFastForwardFrameSkip: (Boolean) -> Unit = {},
 ) {
     var selectedPane by rememberSaveable { mutableStateOf(initialPane) }
 
@@ -512,6 +520,10 @@ fun SettingsScreenContent(
                                 onSetScreenArrangement = onSetScreenArrangement,
                                 onSetKeepMainScreenTop = onSetKeepMainScreenTop,
                                 onSetEdgeMarkingEnabled = onSetEdgeMarkingEnabled,
+                                onSetDepth16Bit = onSetDepth16Bit,
+                                onSetLowBandwidthRgb565 = onSetLowBandwidthRgb565,
+                                onSetAdaptivePerformance = onSetAdaptivePerformance,
+                                onSetFastForwardFrameSkip = onSetFastForwardFrameSkip,
                                 onSetSafeFrameSkip = onSetSafeFrameSkip,
                                 onApplyLowEndPreset = onApplyLowEndPreset,
                                 contentPadding = rightPadding,
@@ -1086,6 +1098,7 @@ fun VideoSettingsScreen(
         VideoSettingsPane(
             config = config,
             onSetFastForwardMultiplier = viewModel::setFastForwardMultiplier,
+            onSetFastForwardFrameSkip = viewModel::setFastForwardFrameSkip,
             onSetShowFastForwardIndicator = viewModel::setShowFastForwardIndicator,
             onSetThreadedRender = viewModel::setThreadedRender,
             onSetFrameSkipMode = viewModel::setFrameSkipMode,
@@ -1096,6 +1109,9 @@ fun VideoSettingsScreen(
             onSetScreenArrangement = viewModel::setScreenArrangement,
             onSetKeepMainScreenTop = viewModel::setKeepMainScreenTop,
             onSetEdgeMarkingEnabled = viewModel::setEdgeMarkingEnabled,
+            onSetDepth16Bit = viewModel::setDepth16Bit,
+            onSetLowBandwidthRgb565 = viewModel::setLowBandwidthRgb565,
+            onSetAdaptivePerformance = viewModel::setAdaptivePerformance,
             onSetSafeFrameSkip = viewModel::setSafeFrameSkip,
             onApplyLowEndPreset = viewModel::applyLowEndPreset,
             contentPadding = settingsContentPadding(innerPadding),
@@ -1123,6 +1139,10 @@ fun VideoSettingsPane(
     onSetEdgeMarkingEnabled: (Boolean) -> Unit = {},
     onSetSafeFrameSkip: (Boolean) -> Unit = {},
     onApplyLowEndPreset: () -> Unit = {},
+    onSetDepth16Bit: (Boolean) -> Unit = {},
+    onSetLowBandwidthRgb565: (Boolean) -> Unit = {},
+    onSetAdaptivePerformance: (Boolean) -> Unit = {},
+    onSetFastForwardFrameSkip: (Boolean) -> Unit = {},
 ) {
     var showFilterDialog by rememberSaveable { mutableStateOf(false) }
     var showFpsPosDialog by rememberSaveable { mutableStateOf(false) }
@@ -1224,6 +1244,13 @@ fun VideoSettingsPane(
                         onClick = { showFastForwardSpeedDialog = true },
                     )
                     SettingsSwitchItem(
+                        title = stringResource(id = R.string.settings_ff_frame_skip_title),
+                        subtitle = stringResource(id = R.string.settings_ff_frame_skip_sub),
+                        iconPainter = painterResource(id = R.drawable.ic_speed),
+                        checked = config.fastForwardFrameSkip,
+                        onCheckedChange = onSetFastForwardFrameSkip,
+                    )
+                    SettingsSwitchItem(
                         title = stringResource(id = R.string.settings_ff_indicator_title),
                         subtitle = stringResource(id = R.string.settings_ff_indicator_sub),
                         iconPainter = painterResource(id = R.drawable.ic_fast_forward),
@@ -1231,6 +1258,17 @@ fun VideoSettingsPane(
                         showDivider = false,
                         onCheckedChange = onSetShowFastForwardIndicator,
                     )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = PenguinDSSpacing.lg, vertical = PenguinDSSpacing.sm),
+                    ) {
+                        Text(
+                            text = stringResource(id = R.string.settings_ff_physics_warning),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         }
@@ -1290,6 +1328,27 @@ fun VideoSettingsPane(
                         iconPainter = painterResource(id = R.drawable.ic_display),
                         checked = config.edgeMarkingEnabled,
                         onCheckedChange = onSetEdgeMarkingEnabled,
+                    )
+                    SettingsSwitchItem(
+                        title = stringResource(id = R.string.settings_video_depth_16bit_title),
+                        subtitle = stringResource(id = R.string.settings_video_depth_16bit_sub),
+                        iconPainter = painterResource(id = R.drawable.ic_layers),
+                        checked = config.depth16Bit,
+                        onCheckedChange = onSetDepth16Bit,
+                    )
+                    SettingsSwitchItem(
+                        title = stringResource(id = R.string.settings_video_rgb565_title),
+                        subtitle = stringResource(id = R.string.settings_video_rgb565_sub),
+                        iconPainter = painterResource(id = R.drawable.ic_display),
+                        checked = config.lowBandwidthRgb565,
+                        onCheckedChange = onSetLowBandwidthRgb565,
+                    )
+                    SettingsSwitchItem(
+                        title = stringResource(id = R.string.settings_video_adaptive_perf_title),
+                        subtitle = stringResource(id = R.string.settings_video_adaptive_perf_sub),
+                        iconPainter = painterResource(id = R.drawable.ic_speed),
+                        checked = config.adaptivePerformance,
+                        onCheckedChange = onSetAdaptivePerformance,
                     )
                     val filterLabel = when (config.videoFilter) {
                         VideoFilterMode.NEAREST -> stringResource(id = R.string.settings_video_filter_nearest)

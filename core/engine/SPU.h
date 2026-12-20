@@ -72,6 +72,7 @@ public:
     u32 Cnt = 0;
     u32 SrcAddr = 0;
     u16 TimerReload = 0;
+    u32 TimerRecip = 0xFFFFFFFFu / 0x10000u;
     u32 LoopPos = 0;
     u32 Length = 0;
 
@@ -122,7 +123,12 @@ public:
     }
 
     void SetSrcAddr(u32 val) { SrcAddr = val & 0x07FFFFFC; }
-    void SetTimerReload(u32 val) { TimerReload = val & 0xFFFF; }
+    void SetTimerReload(u32 val)
+    {
+        TimerReload = val & 0xFFFF;
+        const u32 denom = 0x10000u - TimerReload;
+        TimerRecip = 0xFFFFFFFFu / denom;
+    }
     void SetLoopPos(u32 val) { LoopPos = (val & 0xFFFF) << 2; }
     void SetLength(u32 val) { Length = (val & 0x001FFFFF) << 2; }
 
@@ -247,10 +253,11 @@ public:
     void Mix(u32 spucycles);
     void BufferAudio();
 
-    void TrimOutput();
+    void TrimOutput(int keepFrames = -1);
     void DrainOutput();
     void InitOutput();
     int GetOutputSize() const;
+    int GetOutputCapacity() const { return static_cast<int>(OutputBufferSize); }
     void Sync(bool wait);
     int ReadOutput(s16* data, int samples);
     void SetOutputSampleRate(double rate);

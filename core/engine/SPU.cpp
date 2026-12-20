@@ -383,6 +383,7 @@ void SPUChannel::DoSavestate(Savestate* file)
     file->Var32(&Cnt);
     file->Var32(&SrcAddr);
     file->Var16(&TimerReload);
+    TimerRecip = 0xFFFFFFFFu / (0x10000u - TimerReload);
     file->Var32(&LoopPos);
     file->Var32(&Length);
 
@@ -682,7 +683,21 @@ s32 SPUChannel::Run(u32 cycles)
     // interpolation (emulation improvement, not a hardware feature)
     if ((type < 3) && (InterpType != AudioInterpolation::None))
     {
-        s32 samplepos = ((Timer - TimerReload) * 0x100) / (0x10000 - TimerReload);
+        s32 samplepos;
+        const s32 diff = static_cast<s32>(Timer) - static_cast<s32>(TimerReload);
+        if (diff >= 0)
+        {
+            const u32 num = static_cast<u32>(diff) << 8;
+            const u32 denom = 0x10000u - TimerReload;
+            u32 q = static_cast<u32>((static_cast<u64>(num) * TimerRecip) >> 32);
+            if (static_cast<u64>(q + 1) * denom <= num)
+                q++;
+            samplepos = static_cast<s32>(q);
+        }
+        else
+        {
+            samplepos = (diff * 0x100) / static_cast<s32>(0x10000u - TimerReload);
+        }
         if (samplepos > 0xFF) samplepos = 0xFF;
 
         switch (InterpType)
@@ -1084,15 +1099,21 @@ void SPU::BufferAudio()
     }
 }
 
-void SPU::TrimOutput()
+void SPU::TrimOutput(int keepFrames)
 {
     Platform::Mutex_Lock(AudioLock);
-    const int halflimit = (OutputBufferSize / 2);
+    const int maxKeep = static_cast<int>(OutputBufferSize) - 1;
+    const int limit = (keepFrames > 0)
+        ? (keepFrames < maxKeep ? keepFrames : maxKeep)
+        : static_cast<int>(OutputBufferSize / 2);
 
-    int readpos = OutputBufferWritePos - (halflimit*2);
-    if (readpos < 0) readpos += (OutputBufferSize*2);
-
-    OutputBufferReadPos = readpos;
+    const int ringSamples = static_cast<int>(OutputBufferSize * 2);
+    const int mask = ringSamples - 1;
+    const int available = (static_cast<int>(OutputBufferWritePos) - static_cast<int>(OutputBufferReadPos)) & mask;
+    if (available > limit * 2)
+    {
+        OutputBufferReadPos = (static_cast<int>(OutputBufferWritePos) - limit * 2) & mask;
+    }
     Platform::Mutex_Unlock(AudioLock);
 }
 
@@ -1111,7 +1132,10 @@ void SPU::InitOutput()
     blip_set_rates(BlipLeft, INTERNAL_SAMPLE_RATE * OutputSkew, OutputSampleRate);
     blip_set_rates(BlipRight, INTERNAL_SAMPLE_RATE * OutputSkew, OutputSampleRate);
 
-    u32 needSamples = (u32) ceil(INTERNAL_SAMPLE_RATE / 60 / INTERNAL_SAMPLE_RATE * OutputSampleRate);
+    // Dimensionar el anillo para ~170 ms (8192 frames a 48 kHz, 32 KiB) en lugar de ~42 ms
+    // (2048 frames), evitando underruns y cortes bruscos con latencia Media/Alta o picos 3D.
+    u32 needSamples = (u32) ceil(OutputSampleRate / 12.0);
+    if (needSamples < 1024) needSamples = 1024;
     u32 newBufferSize = 512;
     while (newBufferSize < needSamples)
         newBufferSize <<= 1;
@@ -1212,6 +1236,8 @@ int SPU::ReadOutput(s16* data, int samples)
 
 void SPU::SetOutputSampleRate(double rate)
 {
+    if (rate <= 0.0)
+        return;
     OutputSampleRate = rate;
     InitOutput();
 }

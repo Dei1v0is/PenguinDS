@@ -61,12 +61,16 @@ data class EngineSettingsSnapshot(
     val useJit: Boolean,
     val threadedRender: Boolean,
     val edgeMarkingEnabled: Boolean,
+    val depth16Bit: Boolean,
+    val lowBandwidthRgb565: Boolean,
+    val adaptivePerformance: Boolean,
     val keepMainScreenTop: Boolean,
     val includeSavestateSram: Boolean,
     val frameSkipMode: FrameSkipMode,
     val maxConsecutiveFrameSkips: Int,
     val safeFrameSkip: Boolean,
     val fastForwardMultiplier: Int,
+    val fastForwardFrameSkip: Boolean,
     val audioEnabled: Boolean,
     val audioInterpolation: AudioInterpolationMode,
     val audioBitDepth: AudioBitDepthMode,
@@ -87,12 +91,16 @@ data class EngineSettingsSnapshot(
             useJit = config.useJit,
             threadedRender = config.threadedRender,
             edgeMarkingEnabled = config.edgeMarkingEnabled,
+            depth16Bit = config.depth16Bit,
+            lowBandwidthRgb565 = config.lowBandwidthRgb565,
+            adaptivePerformance = config.adaptivePerformance,
             keepMainScreenTop = config.keepMainScreenTop,
             includeSavestateSram = config.includeSavestateSram,
             frameSkipMode = config.frameSkipMode,
             maxConsecutiveFrameSkips = config.maxConsecutiveFrameSkips,
             safeFrameSkip = config.safeFrameSkip,
             fastForwardMultiplier = config.fastForwardMultiplier,
+            fastForwardFrameSkip = config.fastForwardFrameSkip,
             audioEnabled = config.audioEnabled,
             audioInterpolation = config.audioInterpolation,
             audioBitDepth = config.audioBitDepth,
@@ -145,6 +153,8 @@ class SettingsViewModel(
     private val _biosStatus = MutableStateFlow(biosManager.getStatus())
     val biosStatus: StateFlow<CustomBiosStatus> = _biosStatus.asStateFlow()
 
+    private val _activeGameKey = MutableStateFlow<String?>(null)
+
     private val _messages = MutableSharedFlow<SettingsMessage>()
     val messages: SharedFlow<SettingsMessage> = _messages.asSharedFlow()
 
@@ -159,6 +169,13 @@ class SettingsViewModel(
     init {
         viewModelScope.launch(Dispatchers.IO) {
             if (NativeEmulatorBridge.isAvailable) {
+                val appVersion = runCatching {
+                    application.packageManager.getPackageInfo(application.packageName, 0).versionName.orEmpty()
+                }.getOrDefault("")
+                bridge.setShaderCacheInfo(
+                    cacheDir = "${application.cacheDir.absolutePath}/shader_cache",
+                    appVersion = appVersion,
+                )
                 RendererCapabilityProbe.logDeviceCapabilities()
             }
         }
@@ -166,17 +183,19 @@ class SettingsViewModel(
             preferences.migrateLegacySettings()
             preferences.applyLowEndDefaultsIfNeeded()
             combine(
-                preferences.config.map { it to EngineSettingsSnapshot.from(it) },
+                preferences.config,
+                _activeGameKey,
                 _biosStatus,
-            ) { (latestConfig, engineKey), bios ->
-                Triple(engineKey, bios, latestConfig)
+            ) { latestConfig, activeKey, bios ->
+                val effective = latestConfig.withGameProfile(activeKey?.let { latestConfig.gameProfiles[it] })
+                Triple(EngineSettingsSnapshot.from(effective), bios, effective)
             }
                 .distinctUntilChanged { old, new ->
                     old.first == new.first && old.second == new.second
                 }
-                .collect { (_, _, latest) ->
+                .collect { (_, _, effective) ->
                     if (bridge.isAvailable) {
-                        bridge.applySettings(latest, biosManager)
+                        bridge.applySettings(effective, biosManager)
                     }
                     _isConfigLoaded.value = true
                 }
@@ -196,6 +215,10 @@ class SettingsViewModel(
 
     fun setFastForwardMultiplier(multiplier: Int) = launchUpdate {
         preferences.setFastForwardMultiplier(multiplier)
+    }
+
+    fun setFastForwardFrameSkip(enabled: Boolean) = launchUpdate {
+        preferences.setFastForwardFrameSkip(enabled)
     }
 
     fun setShowFastForwardIndicator(enabled: Boolean) = launchUpdate {
@@ -319,6 +342,18 @@ class SettingsViewModel(
         preferences.setEdgeMarkingEnabled(enabled)
     }
 
+    fun setDepth16Bit(enabled: Boolean) = launchUpdate {
+        preferences.setDepth16Bit(enabled)
+    }
+
+    fun setLowBandwidthRgb565(enabled: Boolean) = launchUpdate {
+        preferences.setLowBandwidthRgb565(enabled)
+    }
+
+    fun setAdaptivePerformance(enabled: Boolean) = launchUpdate {
+        preferences.setAdaptivePerformance(enabled)
+    }
+
     fun setFrameSkipMode(mode: FrameSkipMode) = launchUpdate {
         preferences.setFrameSkipMode(mode)
     }
@@ -334,6 +369,14 @@ class SettingsViewModel(
     fun applyLowEndPreset() = launchUpdate {
         preferences.applyLowEndPreset()
         _messages.emit(SettingsMessage.LowEndPresetApplied)
+    }
+
+    fun setActiveGameKey(gameKey: String?) {
+        _activeGameKey.value = gameKey?.takeIf { it.isNotBlank() }
+    }
+
+    fun setGameProfile(gameKey: String, profile: com.penguinds.emu.data.GameProfile?) = launchUpdate {
+        preferences.setGameProfile(gameKey, profile)
     }
 
     fun setVideoFilter(filter: VideoFilterMode) = launchUpdate {

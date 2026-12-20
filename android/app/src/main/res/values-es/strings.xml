@@ -122,6 +122,9 @@
     <string name="settings_ff_multiplier_title">Velocidad de avance rápido</string>
     <string name="settings_ff_indicator_title">Indicador de avance rápido</string>
     <string name="settings_ff_indicator_sub">Mostrar una etiqueta mientras esté activo el avance rápido.</string>
+    <string name="settings_ff_frame_skip_title">Frameskip medido en avance rápido</string>
+    <string name="settings_ff_frame_skip_sub">Omite fotogramas intermedios durante el avance rápido presentando a ~60 Hz. Evita cortes de audio y tirones en pruebas rápidas.</string>
+    <string name="settings_ff_physics_warning">Aviso: ciertos trucos o parches de FPS pueden alterar la física o la velocidad real del juego.</string>
     <string name="settings_ff_action_name">Botón de avance rápido</string>
     <string name="settings_ff_key_unassigned">Sin asignar</string>
     <string name="settings_ff_50">50%</string>
@@ -238,6 +241,14 @@
     <string name="settings_fps_bottom_right">Abajo derecha</string>
     <string name="settings_video_edge_marking_title">Marcado de bordes (3D)</string>
     <string name="settings_video_edge_marking_sub">Dibuja los contornos de los objetos 3D. Desactívalo para ahorrar trabajo en dispositivos de gama baja.</string>
+    <string name="settings_video_depth_16bit_title">Profundidad de 16 bits (3D)</string>
+    <string name="settings_video_depth_16bit_sub">Reduce el uso de RAM y ancho de banda en escenas 3D para equipos modestos. Puede causar leves fallos de profundidad en algún juego.</string>
+    <string name="settings_video_rgb565_title">Salida de pantalla RGB565</string>
+    <string name="settings_video_rgb565_sub">Reduce a la mitad el ancho de banda CPU→GPU en gama baja. Puede notarse un leve degradado de color.</string>
+    <string name="settings_video_adaptive_perf_title">Control adaptativo de picos</string>
+    <string name="settings_video_adaptive_perf_sub">Reduce temporalmente contornos, precisión de profundidad 3D e interpolación de audio durante picos pesados (explosiones o muchos objetos), y los restaura al estabilizarse.</string>
+    <string name="quick_settings_game_profile_title">Perfil de vídeo para este juego</string>
+    <string name="quick_settings_game_profile_sub">Guarda render con hilos, profundidad, contornos y filtro solo para esta ROM.</string>
     <string name="settings_video_safe_frame_skip_title">Omisión segura de fotogramas</string>
     <string name="settings_video_safe_frame_skip_sub">Evita omitir fotogramas mientras la captura de pantalla está activa.</string>
     <string name="settings_video_low_end_preset_title">Modo gama baja</string>

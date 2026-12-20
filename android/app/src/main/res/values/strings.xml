@@ -122,6 +122,9 @@
     <string name="settings_ff_multiplier_title">Fast-forward speed</string>
     <string name="settings_ff_indicator_title">Fast-forward indicator</string>
     <string name="settings_ff_indicator_sub">Show an on-screen label while fast-forward is active.</string>
+    <string name="settings_ff_frame_skip_title">Measured frame skipping in fast-forward</string>
+    <string name="settings_ff_frame_skip_sub">Skips intermediate frames during fast-forward while presenting at ~60 Hz. Keeps audio clean and avoids stalling on rapid tests.</string>
+    <string name="settings_ff_physics_warning">Note: some FPS cheats or patches can alter game physics or real speed.</string>
     <string name="settings_ff_action_name">Fast-forward button</string>
     <string name="settings_ff_key_unassigned">Not assigned</string>
     <string name="settings_ff_50">50%</string>
@@ -238,6 +241,14 @@
     <string name="settings_fps_bottom_right">Bottom right</string>
     <string name="settings_video_edge_marking_title">Edge marking (3D)</string>
     <string name="settings_video_edge_marking_sub">Draws outlines on 3D objects. Disable it to save processing time on low-end devices.</string>
+    <string name="settings_video_depth_16bit_title">16-bit depth buffer (3D)</string>
+    <string name="settings_video_depth_16bit_sub">Reduces RAM and memory bandwidth in 3D scenes for modest devices. May show slight z-fighting in rare cases.</string>
+    <string name="settings_video_rgb565_title">RGB565 display output</string>
+    <string name="settings_video_rgb565_sub">Cuts CPU-to-GPU upload bandwidth in half on low-end devices. Slight color banding may be visible.</string>
+    <string name="settings_video_adaptive_perf_title">Adaptive spike governor</string>
+    <string name="settings_video_adaptive_perf_sub">Temporarily lowers outlines, 3D depth precision and audio interpolation during heavy spikes (explosions or many objects), restoring them when smooth.</string>
+    <string name="quick_settings_game_profile_title">Per-game video profile</string>
+    <string name="quick_settings_game_profile_sub">Save threaded render, depth, outlines and filter only for this ROM.</string>
     <string name="settings_video_safe_frame_skip_title">Safe frame skipping</string>
     <string name="settings_video_safe_frame_skip_sub">Avoids skipping frames while screen capture is active.</string>
     <string name="settings_video_low_end_preset_title">Low-end mode</string>

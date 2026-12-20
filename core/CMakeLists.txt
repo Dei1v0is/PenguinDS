@@ -71,8 +71,23 @@ else()
 endif()
 
 # JIT: activo por defecto en builds compatibles (arm64-v8a en Android, x86_64/ARM64 en PC).
-option(PENGUINDS_ENABLE_JIT "Compilar el JIT de melonDS (arm64)" ON)
-set(ENABLE_JIT ${PENGUINDS_ENABLE_JIT} CACHE BOOL "" FORCE)
+# En armeabi-v7a (32 bits) no hay backend JIT, asi que se desactiva para compilar el interprete.
+option(PENGUINDS_ENABLE_JIT "Compilar el JIT de melonDS (arm64/x86_64)" ON)
+if(ANDROID)
+    if(PENGUINDS_ENABLE_JIT AND (ANDROID_ABI STREQUAL "arm64-v8a" OR ANDROID_ABI STREQUAL "x86_64"))
+        set(ENABLE_JIT ON CACHE BOOL "" FORCE)
+    else()
+        set(ENABLE_JIT OFF CACHE BOOL "" FORCE)
+        message(NOTICE "Disabling JIT for ANDROID_ABI=${ANDROID_ABI}; using portable interpreter.")
+    endif()
+else()
+    if(PENGUINDS_ENABLE_JIT AND (ARCHITECTURE STREQUAL "ARM64" OR ARCHITECTURE STREQUAL "x86_64"))
+        set(ENABLE_JIT ON CACHE BOOL "" FORCE)
+    else()
+        set(ENABLE_JIT OFF CACHE BOOL "" FORCE)
+        message(NOTICE "Disabling JIT for ARCHITECTURE=${ARCHITECTURE}; using portable interpreter.")
+    endif()
+endif()
 
 add_subdirectory("${MELONDS_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/engine" EXCLUDE_FROM_ALL)
 

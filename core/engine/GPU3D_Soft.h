@@ -27,6 +27,7 @@
 #include "Platform.h"
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -49,6 +50,7 @@ public:
     [[nodiscard]] bool IsThreaded() const noexcept { return Threaded; }
     void SetEdgeMarkingEnabled(bool enabled) noexcept;
     void SetDepth16Bit(bool enabled) noexcept;
+    void SetTextureCacheBudget(size_t budgetBytes, size_t maxEntries, size_t recycleMaxEntries) noexcept;
 
     void RenderFrame() override;
     void SkipRenderFrame() override;
@@ -84,6 +86,40 @@ private:
     // interpolation, avoiding precision loss from the aforementioned approximation.
     // Which is desirable when using the GPU to draw 2D graphics.
 
+    static constexpr std::array<s32, 257> RecipZTable = []() constexpr
+    {
+        std::array<s32, 257> tbl {};
+        for (int i = 1; i <= 256; i++)
+            tbl[i] = (1 << 22) / i;
+        return tbl;
+    }();
+
+    static constexpr std::array<s32, 257> SlopeYRecipTable = []() constexpr
+    {
+        std::array<s32, 257> tbl {};
+        for (int i = 1; i <= 256; i++)
+            tbl[i] = (1 << 18) / i;
+        return tbl;
+    }();
+
+#if defined(__SIZEOF_INT128__)
+    static constexpr std::array<u64, 257> RecipInterpTable = []() constexpr
+    {
+        std::array<u64, 257> tbl {};
+        for (int i = 1; i <= 256; i++)
+            tbl[i] = static_cast<u64>(-1) / static_cast<u64>(i);
+        return tbl;
+    }();
+#else
+    static constexpr std::array<u32, 257> RecipInterp32Table = []() constexpr
+    {
+        std::array<u32, 257> tbl {};
+        for (int i = 1; i <= 256; i++)
+            tbl[i] = 0xFFFFFFFFu / static_cast<u32>(i);
+        return tbl;
+    }();
+#endif
+
     template<int dir>
     class Interpolator
     {
@@ -101,17 +137,28 @@ private:
             this->xdiff = x1 - x0;
             this->wbuffer = wbuffer;
 
-            // calculate reciprocal for Z interpolation
-            // TODO eventually: use a faster reciprocal function?
-            if (this->xdiff != 0)
+            // LUT exacta para xdiff en [1..256] (cubre casi todos los spans X e Y de la DS).
+            if (this->xdiff > 0 && this->xdiff <= 256)
+                this->xrecip_z = RecipZTable[this->xdiff];
+            else if (this->xdiff != 0)
                 this->xrecip_z = (1<<22) / this->xdiff;
             else
                 this->xrecip_z = 0;
 
 #if defined(__SIZEOF_INT128__)
-            this->xrecip_interp = this->xdiff > 0
-                ? static_cast<u64>(-1) / static_cast<u64>(this->xdiff)
-                : 0;
+            if (this->xdiff > 0 && this->xdiff <= 256)
+                this->xrecip_interp = RecipInterpTable[this->xdiff];
+            else
+                this->xrecip_interp = this->xdiff > 0
+                    ? static_cast<u64>(-1) / static_cast<u64>(this->xdiff)
+                    : 0;
+#else
+            if (this->xdiff > 0 && this->xdiff <= 256)
+                this->xrecip_interp32 = RecipInterp32Table[this->xdiff];
+            else
+                this->xrecip_interp32 = this->xdiff > 0
+                    ? 0xFFFFFFFFu / static_cast<u32>(this->xdiff)
+                    : 0;
 #endif
 
             // linear mode is used if both W values are equal and have
@@ -150,6 +197,16 @@ private:
             this->x = x;
             if ((xdiff != 0) && ((!linear) || wbuffer))
             {
+                if (x == 0)
+                {
+                    yfactor = 0;
+                    return;
+                }
+                if (x == xdiff)
+                {
+                    yfactor = 1u << shift;
+                    return;
+                }
                 u32 num = (x * w0n) << shift;
                 u32 den = (x * w0d) + ((xdiff-x) * w1d);
 
@@ -234,17 +291,27 @@ private:
 
         constexpr s64 DivideLinear(s64 numerator) const noexcept
         {
-#if defined(__SIZEOF_INT128__)
             if (numerator >= 0 && xdiff > 0)
             {
+#if defined(__SIZEOF_INT128__)
                 const u64 value = static_cast<u64>(numerator);
                 u64 quotient = static_cast<u64>(
                     (static_cast<unsigned __int128>(value) * xrecip_interp) >> 64);
                 if ((quotient + 1) * static_cast<u64>(xdiff) <= value)
                     quotient++;
                 return static_cast<s64>(quotient);
-            }
+#else
+                if (numerator <= 0xFFFFFFFFll && xrecip_interp32 != 0)
+                {
+                    const u32 value = static_cast<u32>(numerator);
+                    u32 quotient = static_cast<u32>(
+                        (static_cast<u64>(value) * xrecip_interp32) >> 32);
+                    if (static_cast<u64>(quotient + 1) * static_cast<u32>(xdiff) <= value)
+                        quotient++;
+                    return static_cast<s64>(quotient);
+                }
 #endif
+            }
             return numerator / xdiff;
         }
 
@@ -258,6 +325,8 @@ private:
         s32 xrecip_z;
 #if defined(__SIZEOF_INT128__)
         u64 xrecip_interp;
+#else
+        u32 xrecip_interp32;
 #endif
         s32 w0n, w0d, w1d;
 
@@ -325,6 +394,12 @@ private:
                 Increment = 0;
             else if (ylen == xlen && xlen != 1)
                 Increment = 0x40000;
+            else if (ylen > 0 && ylen <= 256)
+            {
+                s32 yrecip = SlopeYRecipTable[ylen];
+                Increment = (x1-x0) * yrecip;
+                if (Increment < 0) Increment = -Increment;
+            }
             else
             {
                 s32 yrecip = (1<<18) / ylen;
@@ -478,6 +553,7 @@ private:
         bool FlipS = false;
         bool RepeatT = false;
         bool FlipT = false;
+        u8 WrapMode = 0; // (RepeatS<<3)|(FlipS<<2)|(RepeatT<<1)|FlipT
 
         // RGB6 en bits 0-7/8-15/16-23, alpha (0-31) en bits 24-28.
         std::vector<u32> Pixels;
@@ -503,6 +579,7 @@ private:
         u32 NextVL, NextVR;
 
         std::shared_ptr<const DecodedTexture> DecodedTex;
+        const DecodedTexture* DecodedTexPtr = nullptr;
         bool TexResolved = false;
     };
 
@@ -522,15 +599,20 @@ private:
     void SetupPolygonLeftEdge(RendererPolygon* rp, s32 y) const;
     void SetupPolygonRightEdge(RendererPolygon* rp, s32 y) const;
     void SetupPolygon(RendererPolygon* rp, Polygon* polygon) const;
-    template<int DT, bool D16> void RenderShadowMaskScanline(RendererPolygon* rp, s32 y);
-    template<int DT, bool D16> void RenderPolygonScanline(RendererPolygon* rp, s32 y);
+    template<int DT, bool D16, bool IsBandWorker = false> void RenderShadowMaskScanline(RendererPolygon* rp, s32 y);
+    template<int DT, bool D16, bool IsBandWorker = false> void RenderPolygonScanline(RendererPolygon* rp, s32 y);
     void RenderScanline(s32 y, int npolys);
+    void RenderBand1Scanline(s32 y, int npolys);
     u32 CalculateFogDensity(u32 pixeladdr) const;
     void ScanlineFinalPass(s32 y);
     void ClearBuffers();
     void RenderPolygons(bool threaded, Polygon** polygons, int npolys);
     void ApplyDepthMode();
     void BuildScanlineBuckets(int npolys);
+    void PublishReadyScanlines(int count) noexcept;
+    void EnsureBandWorker();
+    void StopBandWorker();
+    void BandThreadFunc();
 
     void RenderThreadFunc();
 
@@ -612,6 +694,8 @@ private:
 
     u8 StencilBuffer[256*2];
     bool PrevIsShadowMask;
+    u8 BandStencilBuffer[256*2] {};
+    bool BandPrevIsShadowMask = false;
 
     bool Enabled;
 
@@ -633,11 +717,17 @@ private:
     // protegido porque una invalidacion por cambio de VRAM puede coincidir con
     // un frame que el hilo de render aun este terminando.
     static constexpr u32 CacheMaxTexels = 512 * 512;
-    static constexpr size_t CacheBudgetBytes = 8 * 1024 * 1024;
-    static constexpr size_t CacheMaxEntries = 4096;
+    static constexpr size_t DefaultCacheBudgetBytes = 8 * 1024 * 1024;
+    static constexpr size_t DefaultCacheMaxEntries = 4096;
+    static constexpr size_t DefaultCacheRecycleMaxEntries = 32;
+    static constexpr size_t CacheRecycleMaxTexels = 16384; // <= 64 KiB por entrada (max 2 MiB en pool)
     mutable std::mutex CacheMutex;
+    size_t CacheBudgetBytes = DefaultCacheBudgetBytes;
+    size_t CacheMaxEntries = DefaultCacheMaxEntries;
+    size_t CacheRecycleMaxEntries = DefaultCacheRecycleMaxEntries;
     std::unordered_map<u64, std::shared_ptr<DecodedTexture>> TexCache;
     std::list<u64> TexLru;
+    std::vector<std::shared_ptr<DecodedTexture>> TexRecyclePool;
     size_t TexCacheBytes = 0;
     u32 CacheFrame = 0;
     u64 CacheUseTick = 0;
@@ -645,6 +735,9 @@ private:
     // Listas compactas de poligonos activos por scanline (se reconstruyen una
     // vez por frame para no recorrer todos los poligonos en cada linea).
     static constexpr int BucketThreshold = 12;
+    static constexpr int BandParallelThreshold = 48;
+    static constexpr int ScanlinePublishBatch = 4;
+    int BandSplitY = 96;
     std::array<u32, 192> ScanlineCounts {};
     std::vector<u32> ScanlineOffsets;
     std::vector<u16> ScanlineIndices;
@@ -652,9 +745,17 @@ private:
     bool ScanlineBucketsActive = false;
 
     bool Threaded = false;
+    bool AllowParallelBands = false;
     Platform::Thread* RenderThread;
     std::atomic_bool RenderThreadRunning;
     std::atomic_bool RenderThreadRendering;
+
+    Platform::Thread* BandThread = nullptr;
+    std::atomic_bool BandThreadRunning{false};
+    Platform::Semaphore* Sema_BandStart = nullptr;
+    Platform::Semaphore* Sema_BandDone = nullptr;
+    std::vector<RendererPolygon> BandPolygonList;
+    int BandNumPolys = 0;
 
     // Used by the main thread to tell the render thread to start rendering a frame
     Platform::Semaphore* Sema_RenderStart;
@@ -662,8 +763,10 @@ private:
     // Used by the render thread to tell the main thread that it's done rendering a frame
     Platform::Semaphore* Sema_RenderDone;
 
-    // Used to allow the main thread to read some scanlines
-    // before (the 3D portion of) the entire frame is rasterized.
-    Platform::Semaphore* Sema_ScanlineCount;
+    // Watermark atomico de scanlines listas (0..192) para evitar 192 post/wait por frame.
+    std::atomic<int> ReadyScanlines{0};
+    std::atomic<bool> ScanlineWaiter{false};
+    std::mutex ScanlineWaitMutex;
+    std::condition_variable ScanlineWaitCv;
 };
 }

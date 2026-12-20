@@ -73,6 +73,7 @@ class AppPreferences(private val context: Context) {
         val RECEIVE_UPDATES = booleanPreferencesKey("receive_updates")
         val LAST_UPDATE_CHECK = longPreferencesKey("last_update_check")
         val FAST_FORWARD_MULTIPLIER = intPreferencesKey("fast_forward_multiplier")
+        val FAST_FORWARD_FRAME_SKIP = booleanPreferencesKey("fast_forward_frame_skip")
         val SHOW_FAST_FORWARD_INDICATOR = booleanPreferencesKey("show_fast_forward_indicator")
         val SUSTAINED_PERFORMANCE = booleanPreferencesKey("sustained_performance")
 
@@ -102,6 +103,9 @@ class AppPreferences(private val context: Context) {
         val INTERNAL_RESOLUTION = internalResolutionPreferenceKey
         val THREADED_RENDER = booleanPreferencesKey("threaded_render")
         val EDGE_MARKING_ENABLED = booleanPreferencesKey("edge_marking_enabled")
+        val DEPTH_16_BIT = booleanPreferencesKey("depth_16_bit")
+        val LOW_BANDWIDTH_RGB565 = booleanPreferencesKey("low_bandwidth_rgb565")
+        val ADAPTIVE_PERFORMANCE = booleanPreferencesKey("adaptive_performance")
         val FRAME_SKIP_MODE = stringPreferencesKey("frame_skip_mode")
         val MAX_CONSECUTIVE_FRAME_SKIPS = intPreferencesKey("max_consecutive_frame_skips")
         val SAFE_FRAME_SKIP = booleanPreferencesKey("safe_frame_skip")
@@ -140,6 +144,7 @@ class AppPreferences(private val context: Context) {
         val TOUCH_LAYOUT_PROFILES = stringPreferencesKey("touch_layout_profiles")
         val ACTIVE_TOUCH_LAYOUT_ID = stringPreferencesKey("active_touch_layout_id")
         val KEY_MAPPINGS = stringPreferencesKey("key_mappings")
+        val GAME_PROFILES = stringPreferencesKey("game_profiles")
         val ROM_LAST_PLAYED = stringPreferencesKey("rom_last_played")
         val LAST_PLAYED_ROM_URI = stringPreferencesKey("last_played_rom_uri")
         val LAST_PLAYED_ROM_NAME = stringPreferencesKey("last_played_rom_name")
@@ -149,6 +154,7 @@ class AppPreferences(private val context: Context) {
             RECEIVE_UPDATES.name to Boolean::class.javaObjectType,
             LAST_UPDATE_CHECK.name to Long::class.javaObjectType,
             FAST_FORWARD_MULTIPLIER.name to Int::class.javaObjectType,
+            FAST_FORWARD_FRAME_SKIP.name to Boolean::class.javaObjectType,
             SHOW_FAST_FORWARD_INDICATOR.name to Boolean::class.javaObjectType,
             SUSTAINED_PERFORMANCE.name to Boolean::class.javaObjectType,
             ROM_DIRECTORY_URI.name to String::class.java,
@@ -170,6 +176,9 @@ class AppPreferences(private val context: Context) {
             INTERNAL_RESOLUTION.name to Int::class.javaObjectType,
             THREADED_RENDER.name to Boolean::class.javaObjectType,
             EDGE_MARKING_ENABLED.name to Boolean::class.javaObjectType,
+            DEPTH_16_BIT.name to Boolean::class.javaObjectType,
+            LOW_BANDWIDTH_RGB565.name to Boolean::class.javaObjectType,
+            ADAPTIVE_PERFORMANCE.name to Boolean::class.javaObjectType,
             FRAME_SKIP_MODE.name to String::class.java,
             MAX_CONSECUTIVE_FRAME_SKIPS.name to Int::class.javaObjectType,
             SAFE_FRAME_SKIP.name to Boolean::class.javaObjectType,
@@ -204,6 +213,7 @@ class AppPreferences(private val context: Context) {
             TOUCH_LAYOUT_PROFILES.name to String::class.java,
             ACTIVE_TOUCH_LAYOUT_ID.name to String::class.java,
             KEY_MAPPINGS.name to String::class.java,
+            GAME_PROFILES.name to String::class.java,
             ROM_LAST_PLAYED.name to String::class.java,
             LAST_PLAYED_ROM_URI.name to String::class.java,
             LAST_PLAYED_ROM_NAME.name to String::class.java,
@@ -272,6 +282,7 @@ class AppPreferences(private val context: Context) {
             fastForwardMultiplier = FastForwardSpeed.normalize(
                 prefs[Keys.FAST_FORWARD_MULTIPLIER] ?: 200,
             ),
+            fastForwardFrameSkip = prefs[Keys.FAST_FORWARD_FRAME_SKIP] ?: true,
             showFastForwardIndicator = prefs[Keys.SHOW_FAST_FORWARD_INDICATOR] ?: false,
             sustainedPerformanceMode = prefs[Keys.SUSTAINED_PERFORMANCE] ?: false,
             romDirectoryUri = prefs[Keys.ROM_DIRECTORY_URI] ?: storageDirectories.defaultRomsUri(),
@@ -292,6 +303,9 @@ class AppPreferences(private val context: Context) {
             syncRtc = prefs[Keys.SYNC_RTC] ?: true,
             threadedRender = prefs[Keys.THREADED_RENDER] ?: true,
             edgeMarkingEnabled = prefs[Keys.EDGE_MARKING_ENABLED] ?: true,
+            depth16Bit = prefs[Keys.DEPTH_16_BIT] ?: false,
+            lowBandwidthRgb565 = prefs[Keys.LOW_BANDWIDTH_RGB565] ?: false,
+            adaptivePerformance = prefs[Keys.ADAPTIVE_PERFORMANCE] ?: false,
             frameSkipMode = enumPreference(prefs[Keys.FRAME_SKIP_MODE], FrameSkipMode.NONE),
             maxConsecutiveFrameSkips = (prefs[Keys.MAX_CONSECUTIVE_FRAME_SKIPS] ?: 0).coerceIn(0, 9),
             safeFrameSkip = prefs[Keys.SAFE_FRAME_SKIP] ?: true,
@@ -351,6 +365,7 @@ class AppPreferences(private val context: Context) {
             touchLayoutProfiles = touchLayoutProfiles,
             activeTouchLayoutId = activeTouchLayoutId,
             keyMappings = deserializeKeyMappings(prefs[Keys.KEY_MAPPINGS]),
+            gameProfiles = deserializeGameProfiles(prefs[Keys.GAME_PROFILES]),
         )
         } catch (error: Exception) {
             Log.e("PenguinDS", "No se pudieron leer las preferencias; se usarán los valores predeterminados.", error)
@@ -520,6 +535,22 @@ class AppPreferences(private val context: Context) {
         context.penguindsDataStore.edit { it[Keys.EDGE_MARKING_ENABLED] = enabled }
     }
 
+    suspend fun setDepth16Bit(enabled: Boolean) {
+        context.penguindsDataStore.edit { it[Keys.DEPTH_16_BIT] = enabled }
+    }
+
+    suspend fun setLowBandwidthRgb565(enabled: Boolean) {
+        context.penguindsDataStore.edit { it[Keys.LOW_BANDWIDTH_RGB565] = enabled }
+    }
+
+    suspend fun setAdaptivePerformance(enabled: Boolean) {
+        context.penguindsDataStore.edit { it[Keys.ADAPTIVE_PERFORMANCE] = enabled }
+    }
+
+    suspend fun setFastForwardFrameSkip(enabled: Boolean) {
+        context.penguindsDataStore.edit { it[Keys.FAST_FORWARD_FRAME_SKIP] = enabled }
+    }
+
     suspend fun setFrameSkipMode(mode: FrameSkipMode) {
         context.penguindsDataStore.edit { it[Keys.FRAME_SKIP_MODE] = mode.name }
     }
@@ -545,6 +576,9 @@ class AppPreferences(private val context: Context) {
             val hasStoredPerformancePreferences =
                 prefs[Keys.THREADED_RENDER] != null ||
                     prefs[Keys.EDGE_MARKING_ENABLED] != null ||
+                    prefs[Keys.DEPTH_16_BIT] != null ||
+                    prefs[Keys.LOW_BANDWIDTH_RGB565] != null ||
+                    prefs[Keys.ADAPTIVE_PERFORMANCE] != null ||
                     prefs[Keys.FRAME_SKIP_MODE] != null ||
                     prefs[Keys.MAX_CONSECUTIVE_FRAME_SKIPS] != null ||
                     prefs[Keys.SAFE_FRAME_SKIP] != null ||
@@ -561,9 +595,13 @@ class AppPreferences(private val context: Context) {
     private fun applyLowEndPresetTo(prefs: MutablePreferences) {
         prefs[Keys.THREADED_RENDER] = true
         prefs[Keys.EDGE_MARKING_ENABLED] = false
+        prefs[Keys.DEPTH_16_BIT] = true
+        prefs[Keys.LOW_BANDWIDTH_RGB565] = true
+        prefs[Keys.ADAPTIVE_PERFORMANCE] = true
         prefs[Keys.FRAME_SKIP_MODE] = FrameSkipMode.AUTOMATIC.name
         prefs[Keys.MAX_CONSECUTIVE_FRAME_SKIPS] = 3
         prefs[Keys.SAFE_FRAME_SKIP] = true
+        prefs[Keys.FAST_FORWARD_FRAME_SKIP] = true
         prefs[Keys.VIDEO_FILTER] = VideoFilterMode.NEAREST.name
         prefs[Keys.AUDIO_INTERPOLATION] = AudioInterpolationMode.NONE.nativeCode
         prefs[Keys.AUDIO_LATENCY] = AudioLatencyMode.HIGH.name
@@ -582,6 +620,23 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setVideoFilter(filter: VideoFilterMode) {
         context.penguindsDataStore.edit { it[Keys.VIDEO_FILTER] = filter.name }
+    }
+
+    suspend fun setGameProfile(gameKey: String, profile: GameProfile?) {
+        if (gameKey.isBlank()) return
+        context.penguindsDataStore.edit { prefs ->
+            val current = deserializeGameProfiles(prefs[Keys.GAME_PROFILES]).toMutableMap()
+            if (profile == null || profile.isEmpty()) {
+                current.remove(gameKey)
+            } else {
+                current[gameKey] = profile
+            }
+            if (current.isEmpty()) {
+                prefs.remove(Keys.GAME_PROFILES)
+            } else {
+                prefs[Keys.GAME_PROFILES] = serializeGameProfiles(current)
+            }
+        }
     }
 
     suspend fun setShowFpsCounter(show: Boolean) {
@@ -1175,6 +1230,57 @@ class AppPreferences(private val context: Context) {
             portraitPlacements = defaults.portraitPlacements + profile.portraitPlacements,
             landscapePlacements = defaults.landscapePlacements + profile.landscapePlacements,
         )
+
+        fun serializeGameProfiles(profiles: Map<String, GameProfile>): String {
+            val root = JSONObject()
+            for ((key, profile) in profiles) {
+                if (key.isBlank() || profile.isEmpty()) continue
+                val obj = JSONObject()
+                profile.threadedRender?.let { obj.put("threadedRender", it) }
+                profile.depth16Bit?.let { obj.put("depth16Bit", it) }
+                profile.edgeMarkingEnabled?.let { obj.put("edgeMarkingEnabled", it) }
+                profile.frameSkipMode?.let { obj.put("frameSkipMode", it.name) }
+                profile.maxConsecutiveFrameSkips?.let { obj.put("maxConsecutiveFrameSkips", it.coerceIn(0, 9)) }
+                profile.safeFrameSkip?.let { obj.put("safeFrameSkip", it) }
+                profile.videoFilter?.let { obj.put("videoFilter", it.name) }
+                if (obj.length() > 0) root.put(key, obj)
+            }
+            return root.toString()
+        }
+
+        fun deserializeGameProfiles(raw: String?): Map<String, GameProfile> {
+            if (raw.isNullOrBlank()) return emptyMap()
+            return try {
+                val root = JSONObject(raw)
+                buildMap {
+                    val keys = root.keys()
+                    while (keys.hasNext()) {
+                        val key = keys.next()
+                        if (key.isBlank()) continue
+                        val obj = root.optJSONObject(key) ?: continue
+                        val profile = GameProfile(
+                            threadedRender = if (obj.has("threadedRender")) obj.optBoolean("threadedRender") else null,
+                            depth16Bit = if (obj.has("depth16Bit")) obj.optBoolean("depth16Bit") else null,
+                            edgeMarkingEnabled = if (obj.has("edgeMarkingEnabled")) obj.optBoolean("edgeMarkingEnabled") else null,
+                            frameSkipMode = if (obj.has("frameSkipMode")) {
+                                runCatching { FrameSkipMode.valueOf(obj.getString("frameSkipMode")) }.getOrNull()
+                            } else null,
+                            maxConsecutiveFrameSkips = if (obj.has("maxConsecutiveFrameSkips")) {
+                                obj.optInt("maxConsecutiveFrameSkips").coerceIn(0, 9)
+                            } else null,
+                            safeFrameSkip = if (obj.has("safeFrameSkip")) obj.optBoolean("safeFrameSkip") else null,
+                            videoFilter = if (obj.has("videoFilter")) {
+                                runCatching { VideoFilterMode.valueOf(obj.getString("videoFilter")) }.getOrNull()
+                            } else null,
+                        )
+                        if (!profile.isEmpty()) put(key, profile)
+                    }
+                }
+            } catch (error: org.json.JSONException) {
+                Log.w("PenguinDS", "Se ignoró la configuración corrupta de perfiles por juego.", error)
+                emptyMap()
+            }
+        }
 
         fun maxDaysInMonth(month: Int): Int = when (month) {
             2 -> 29

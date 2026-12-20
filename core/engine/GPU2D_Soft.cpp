@@ -18,6 +18,9 @@
 
 #include "GPU_Soft.h"
 #include "GPU_ColorOp.h"
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include <arm_neon.h>
+#endif
 
 namespace melonDS
 {
@@ -316,13 +319,23 @@ void SoftRenderer2D::DrawScanline_BGOBJ(u32 line, u32* dst)
         u8 g = ((backdrop & 0x03E0) >> 4) | ((backdrop & 0x8000) >> 15);
         u8 b = (backdrop & 0x7C00) >> 9;
 
-        backdrop = r | (g << 8) | (b << 16) | 0x20000000;
+        const u32 backdrop32 = r | (g << 8) | (b << 16) | 0x20000000;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+        const uint32x4_t bdVec = vdupq_n_u32(backdrop32);
+        const uint32x4_t zeroVec = vdupq_n_u32(0u);
+        for (int i = 0; i < 256; i += 4)
+            vst1q_u32(&BGOBJLine[i], bdVec);
+        for (int i = 256; i < 512; i += 4)
+            vst1q_u32(&BGOBJLine[i], zeroVec);
+#else
+        backdrop = backdrop32;
         backdrop |= (backdrop << 32);
 
         for (int i = 0; i < 256; i+=2)
             *(u64*)&BGOBJLine[i] = backdrop;
         for (int i = 256; i < 512; i+=2)
             *(u64*)&BGOBJLine[i] = 0;
+#endif
     }
 
     WindowChecksActive = (GPU2D.DispCnt & 0xE000) != 0;
@@ -377,12 +390,46 @@ void SoftRenderer2D::DrawPixel(u32* dst, u16 color, u32 flag)
 
 void SoftRenderer2D::DrawBG_3D()
 {
+    const u32* src3d = Parent.Output3D;
+    if (!WindowChecksActive)
+    {
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+        const uint32x4_t alphaMask = vdupq_n_u32(0xFF000000u);
+        const uint32x4_t flag3D = vdupq_n_u32(0x40000000u);
+        for (int i = 0; i < 256; i += 4)
+        {
+            uint32x4_t c = vld1q_u32(&src3d[i]);
+            uint32x4_t alpha = vandq_u32(c, alphaMask);
+            uint32x2_t pair = vorr_u32(vget_low_u32(alpha), vget_high_u32(alpha));
+            pair = vpmax_u32(pair, pair);
+            if (vget_lane_u32(pair, 0) == 0)
+                continue;
+
+            uint32x4_t nz = vtstq_u32(c, alphaMask);
+            uint32x4_t bg = vld1q_u32(&BGOBJLine[i]);
+            uint32x4_t oldBot = vld1q_u32(&BGOBJLine[i + 256]);
+            vst1q_u32(&BGOBJLine[i + 256], vbslq_u32(nz, bg, oldBot));
+            vst1q_u32(&BGOBJLine[i], vbslq_u32(nz, vorrq_u32(c, flag3D), bg));
+        }
+        return;
+#endif
+        for (int i = 0; i < 256; i++)
+        {
+            u32 c = src3d[i];
+            if ((c >> 24) == 0) continue;
+
+            BGOBJLine[i+256] = BGOBJLine[i];
+            BGOBJLine[i] = c | 0x40000000;
+        }
+        return;
+    }
+
     for (int i = 0; i < 256; i++)
     {
-        u32 c = Parent.Output3D[i];
+        u32 c = src3d[i];
 
         if ((c >> 24) == 0) continue;
-        if (WindowChecksActive && !(WindowMask[i] & 0x01)) continue;
+        if (!(WindowMask[i] & 0x01)) continue;
 
         BGOBJLine[i+256] = BGOBJLine[i];
         BGOBJLine[i] = c | 0x40000000;
@@ -949,12 +996,44 @@ void SoftRenderer2D::DrawBG_Large(u32 line) // BG is always BG2
 
     u8 color;
 
-    for (int i = 0; i < 256; i++)
+    if (WindowChecksActive)
     {
-        if (WindowMask[i] & (1<<2))
+        for (int i = 0; i < 256; i++)
+        {
+            if (WindowMask[i] & (1<<2))
+            {
+                s32 finalX, finalY;
+                if constexpr (mosaic)
+                {
+                    int im = CurBGXMosaicTable[i];
+                    finalX = rotX - (im * rotA);
+                    finalY = rotY - (im * rotC);
+                }
+                else
+                {
+                    finalX = rotX;
+                    finalY = rotY;
+                }
+
+                if (!(finalX & ofxmask) && !(finalY & ofymask))
+                {
+                    color = bgvram[((((finalY & ymask) >> 8) << yshift) + ((finalX & xmask) >> 8)) & bgvrammask];
+
+                    if (color)
+                        DrawPixel(&BGOBJLine[i], pal[color], 0x01000000<<2);
+                }
+            }
+
+            rotX += rotA;
+            rotY += rotC;
+        }
+    }
+    else
+    {
+        for (int i = 0; i < 256; i++)
         {
             s32 finalX, finalY;
-            if (mosaic)
+            if constexpr (mosaic)
             {
                 int im = CurBGXMosaicTable[i];
                 finalX = rotX - (im * rotA);
@@ -973,10 +1052,10 @@ void SoftRenderer2D::DrawBG_Large(u32 line) // BG is always BG2
                 if (color)
                     DrawPixel(&BGOBJLine[i], pal[color], 0x01000000<<2);
             }
-        }
 
-        rotX += rotA;
-        rotY += rotC;
+            rotX += rotA;
+            rotY += rotC;
+        }
     }
 }
 
@@ -1027,18 +1106,24 @@ void SoftRenderer2D::ApplySpriteMosaicX()
     }
 }
 
-void SoftRenderer2D::InterleaveSprites(u32 prio)
+template<bool windows>
+void SoftRenderer2D::InterleaveSpritesImpl(u32 prio)
 {
     u32 attrmask = (prio << 16) | OBJ_IsOpaque;
     u16* pal = (u16*)&GPU.Palette[GPU2D.Num ? 0x600 : 0x200];
     u16* extpal = GPU2D.GetOBJExtPal();
+    const u32 start = SpriteMinX[prio];
+    const u32 end = SpriteMaxX[prio];
 
-    for (u32 i = 0; i < 256; i++)
+    for (u32 i = start; i <= end; i++)
     {
         if ((OBJLine[i] & OBJ_OpaPrioMask) != attrmask)
             continue;
-        if (!(WindowMask[i] & 0x10))
-            continue;
+        if constexpr (windows)
+        {
+            if (!(WindowMask[i] & 0x10))
+                continue;
+        }
 
         u16 color;
         u32 pixel = OBJLine[i];
@@ -1052,6 +1137,17 @@ void SoftRenderer2D::InterleaveSprites(u32 prio)
 
         DrawPixel(&BGOBJLine[i], color, pixel & 0xFF000000);
     }
+}
+
+void SoftRenderer2D::InterleaveSprites(u32 prio)
+{
+    if (!(SpritePrioMask & (1u << prio)))
+        return;
+
+    if (WindowChecksActive)
+        InterleaveSpritesImpl<true>(prio);
+    else
+        InterleaveSpritesImpl<false>(prio);
 }
 
 #define DoDrawSprite(type, ...) \
@@ -1085,6 +1181,12 @@ void SoftRenderer2D::DrawSprites(u32 line)
     }
 
     NumSprites = 0;
+    SpritePrioMask = 0;
+    for (int p = 0; p < 4; p++)
+    {
+        SpriteMinX[p] = 256;
+        SpriteMaxX[p] = 0;
+    }
     memset(OBJLine, 0, sizeof(OBJLine));
     memset(OBJWindow, 0, sizeof(OBJWindow));
 
@@ -1158,12 +1260,26 @@ void SoftRenderer2D::DrawSprites(u32 line)
 
         NumSprites++;
     }
+
+    // El mosaico horizontal puede propagar pixeles opacos hacia la derecha hasta OBJMosaicSize[0].
+    const u8 mosw = GPU2D.OBJMosaicSize[0];
+    if (mosw > 0 && SpritePrioMask)
+    {
+        for (int p = 0; p < 4; p++)
+        {
+            if (SpritePrioMask & (1u << p))
+            {
+                const u32 expanded = static_cast<u32>(SpriteMaxX[p]) + mosw;
+                SpriteMaxX[p] = expanded > 255u ? 255u : static_cast<u16>(expanded);
+            }
+        }
+    }
 }
 
 template<bool window>
 void SoftRenderer2D::DrawSpritePixel(int color, u32 pixelattr, s32 xpos)
 {
-    if (window)
+    if constexpr (window)
     {
         if (color != -1)
             OBJWindow[xpos] = 1;
@@ -1178,6 +1294,19 @@ void SoftRenderer2D::DrawSpritePixel(int color, u32 pixelattr, s32 xpos)
         if (newisopaque && (!oldisopaque || priocheck))
         {
             OBJLine[xpos] = color | pixelattr;
+            const u32 prio = (pixelattr >> 16) & 0x3;
+            const u8 bit = static_cast<u8>(1u << prio);
+            if (!(SpritePrioMask & bit))
+            {
+                SpritePrioMask |= bit;
+                SpriteMinX[prio] = static_cast<u16>(xpos);
+                SpriteMaxX[prio] = static_cast<u16>(xpos);
+            }
+            else
+            {
+                if (static_cast<u16>(xpos) < SpriteMinX[prio]) SpriteMinX[prio] = static_cast<u16>(xpos);
+                if (static_cast<u16>(xpos) > SpriteMaxX[prio]) SpriteMaxX[prio] = static_cast<u16>(xpos);
+            }
         }
         else if (!newisopaque && !oldisopaque)
         {
@@ -1237,6 +1366,53 @@ void SoftRenderer2D::DrawSprite_Rotscale(u32 num, u32 boundwidth, u32 boundheigh
     width <<= 8;
     height <<= 8;
 
+    // Recortar [xoff, boundwidth) antes del bucle para evitar comprobar limites en cada pixel
+    // (especialmente util en explosiones/particulas rotadas o escaladas).
+    auto clipRotAxis = [](s64 pos, s64 step, s64 limit, s64& lo, s64& hi) -> bool {
+        if (step == 0)
+            return pos >= 0 && pos < limit;
+        if (step > 0)
+        {
+            if (pos >= limit) return false;
+            if (pos < 0)
+            {
+                const s64 need = (-pos + step - 1) / step;
+                if (need > lo) lo = need;
+            }
+            const s64 maxExcl = (limit - pos + step - 1) / step;
+            if (maxExcl < hi) hi = maxExcl;
+        }
+        else
+        {
+            const s64 neg = -step;
+            if (pos < 0) return false;
+            if (pos >= limit)
+            {
+                const s64 need = (pos - (limit - 1) + neg - 1) / neg;
+                if (need > lo) lo = need;
+            }
+            const s64 maxExcl = (pos / neg) + 1;
+            if (maxExcl < hi) hi = maxExcl;
+        }
+        return lo < hi;
+    };
+
+    const s64 count = static_cast<s64>(boundwidth) - static_cast<s64>(xoff);
+    if (count <= 0)
+        return;
+    s64 tLo = 0;
+    s64 tHi = count;
+    if (!clipRotAxis(rotX, rotA, width, tLo, tHi) || !clipRotAxis(rotY, rotC, height, tLo, tHi))
+        return;
+    if (tLo > 0)
+    {
+        rotX += static_cast<s32>(tLo * rotA);
+        rotY += static_cast<s32>(tLo * rotC);
+        xoff += static_cast<u32>(tLo);
+        xpos += static_cast<s32>(tLo);
+    }
+    boundwidth = xoff + static_cast<u32>(tHi - tLo);
+
     u16 color = 0; // transparent in all cases
 
     if (spritemode == 3)
@@ -1279,12 +1455,8 @@ void SoftRenderer2D::DrawSprite_Rotscale(u32 num, u32 boundwidth, u32 boundheigh
 
         for (; xoff < boundwidth;)
         {
-            if ((u32)rotX < width && (u32)rotY < height)
-            {
-                color = *(u16*)&objvram[(pixelsaddr + ((rotY >> 8) * ytilefactor) + ((rotX >> 8) << 1)) & objvrammask];
-
-                DrawSpritePixel<window>((color&0x8000) ? color : -1, pixelattr, xpos);
-            }
+            color = *(u16*)&objvram[(pixelsaddr + ((rotY >> 8) * ytilefactor) + ((rotX >> 8) << 1)) & objvrammask];
+            DrawSpritePixel<window>((color&0x8000) ? color : -1, pixelattr, xpos);
 
             rotX += rotA;
             rotY += rotC;
@@ -1325,12 +1497,8 @@ void SoftRenderer2D::DrawSprite_Rotscale(u32 num, u32 boundwidth, u32 boundheigh
 
             for (; xoff < boundwidth;)
             {
-                if ((u32)rotX < width && (u32)rotY < height)
-                {
-                    color = objvram[(pixelsaddr + ((rotY>>11)*ytilefactor) + ((rotY&0x700)>>5) + ((rotX>>11)*64) + ((rotX&0x700)>>8)) & objvrammask];
-
-                    DrawSpritePixel<window>(color ? color : -1, pixelattr, xpos);
-                }
+                color = objvram[(pixelsaddr + ((rotY>>11)*ytilefactor) + ((rotY&0x700)>>5) + ((rotX>>11)*64) + ((rotX&0x700)>>8)) & objvrammask];
+                DrawSpritePixel<window>(color ? color : -1, pixelattr, xpos);
 
                 rotX += rotA;
                 rotY += rotC;
@@ -1349,16 +1517,13 @@ void SoftRenderer2D::DrawSprite_Rotscale(u32 num, u32 boundwidth, u32 boundheigh
 
             for (; xoff < boundwidth;)
             {
-                if ((u32)rotX < width && (u32)rotY < height)
-                {
-                    color = objvram[(pixelsaddr + ((rotY>>11)*ytilefactor) + ((rotY&0x700)>>6) + ((rotX>>11)*32) + ((rotX&0x700)>>9)) & objvrammask];
-                    if (rotX & 0x100)
-                        color >>= 4;
-                    else
-                        color &= 0x0F;
+                color = objvram[(pixelsaddr + ((rotY>>11)*ytilefactor) + ((rotY&0x700)>>6) + ((rotX>>11)*32) + ((rotX&0x700)>>9)) & objvrammask];
+                if (rotX & 0x100)
+                    color >>= 4;
+                else
+                    color &= 0x0F;
 
-                    DrawSpritePixel<window>(color ? color : -1, pixelattr, xpos);
-                }
+                DrawSpritePixel<window>(color ? color : -1, pixelattr, xpos);
 
                 rotX += rotA;
                 rotY += rotC;
@@ -1541,7 +1706,6 @@ void SoftRenderer2D::DrawSprite_Normal(u32 num, u32 width, u32 height, s32 xpos,
             // 16-color
             pixelsaddr <<= 5;
             pixelsaddr += ((ypos & 0x7) << 2);
-            s32 pixelstride;
 
             if (!window)
             {
@@ -1558,33 +1722,35 @@ void SoftRenderer2D::DrawSprite_Normal(u32 num, u32 width, u32 height, s32 xpos,
                 pixelsaddr += (((width-1) & 0x7) >> 1);
                 pixelsaddr -= ((xoff & wmask) << 2);
                 pixelsaddr -= ((xoff & 0x7) >> 1);
-                pixelstride = -1;
+
+                for (; xoff < xend;)
+                {
+                    if (xoff & 0x1) { color = objvram[pixelsaddr & objvrammask] & 0x0F; pixelsaddr--; }
+                    else              color = objvram[pixelsaddr & objvrammask] >> 4;
+
+                    DrawSpritePixel<window>(color ? color : -1, pixelattr, xpos);
+
+                    xoff++;
+                    xpos++;
+                    if (!(xoff & 0x7)) pixelsaddr -= 28;
+                }
             }
             else
             {
                 pixelsaddr += ((xoff & wmask) << 2);
                 pixelsaddr += ((xoff & 0x7) >> 1);
-                pixelstride = 1;
-            }
 
-            for (; xoff < xend;)
-            {
-                if (attrib[1] & (1<<12))
-                {
-                    if (xoff & 0x1) { color = objvram[pixelsaddr & objvrammask] & 0x0F; pixelsaddr--; }
-                    else              color = objvram[pixelsaddr & objvrammask] >> 4;
-                }
-                else
+                for (; xoff < xend;)
                 {
                     if (xoff & 0x1) { color = objvram[pixelsaddr & objvrammask] >> 4; pixelsaddr++; }
                     else              color = objvram[pixelsaddr & objvrammask] & 0x0F;
+
+                    DrawSpritePixel<window>(color ? color : -1, pixelattr, xpos);
+
+                    xoff++;
+                    xpos++;
+                    if (!(xoff & 0x7)) pixelsaddr += 28;
                 }
-
-                DrawSpritePixel<window>(color ? color : -1, pixelattr, xpos);
-
-                xoff++;
-                xpos++;
-                if (!(xoff & 0x7)) pixelsaddr += ((attrib[1] & 0x1000) ? -28 : 28);
             }
         }
     }

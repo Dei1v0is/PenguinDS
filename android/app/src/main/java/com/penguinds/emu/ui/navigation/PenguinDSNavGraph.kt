@@ -276,6 +276,9 @@ fun PenguinDSNavGraph(
                 onShowFpsChange = settingsViewModel::setShowFpsCounter,
                 onFpsPositionChange = settingsViewModel::setFpsPosition,
                 onRecenterControls = settingsViewModel::recenterActiveTouchLayout,
+                onDepth16BitChange = settingsViewModel::setDepth16Bit,
+                onGameProfileChange = settingsViewModel::setGameProfile,
+                onActiveGameKeyChange = settingsViewModel::setActiveGameKey,
                 onExit = { navController.popBackStack() },
             )
         }

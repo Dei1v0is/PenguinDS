@@ -657,68 +657,143 @@ void ARMv5::Execute()
         else
 #endif
         {
-            if (CPSR & 0x20) // THUMB
+            if constexpr (mode == CPUExecuteMode::Interpreter)
             {
-                if constexpr (mode == CPUExecuteMode::InterpreterGDB)
-                    GdbCheckC();
+                auto fetchArm9Code32 = [this](u32 addr) -> u32 {
+                    if (addr < ITCMSize)
+                    {
+                        CodeCycles = 1;
+                        return *(u32*)&ITCM[addr & (ITCMPhysicalSize - 1)];
+                    }
+                    if (CodeMem.Mem)
+                    {
+                        if (RegionCodeCycles == 0xFF)
+                            CodeCycles = !(addr & 0x1F) ? 3 : 1;
+                        else
+                            CodeCycles = RegionCodeCycles;
+                        return *(u32*)&CodeMem.Mem[addr & CodeMem.Mask];
+                    }
+                    return CodeRead32(addr, false);
+                };
 
-                // prefetch
-                R[15] += 2;
-                CurInstr = NextInstr[0];
-                NextInstr[0] = NextInstr[1];
-                if (R[15] & 0x2) { NextInstr[1] >>= 16; CodeCycles = 0; }
-                else             NextInstr[1] = CodeRead32(R[15], false);
+                if (CPSR & 0x20) // THUMB tight inner loop
+                {
+                    do
+                    {
+                        R[15] += 2;
+                        CurInstr = NextInstr[0];
+                        NextInstr[0] = NextInstr[1];
+                        if (R[15] & 0x2) { NextInstr[1] >>= 16; CodeCycles = 0; }
+                        else             NextInstr[1] = fetchArm9Code32(R[15]);
 
-                // actually execute
-                u32 icode = (CurInstr >> 6) & 0x3FF;
-                ARMInterpreter::THUMBInstrTable[icode](this);
+                        u32 icode = (CurInstr >> 6) & 0x3FF;
+                        ARMInterpreter::THUMBInstrTable[icode](this);
+
+                        NDS.ARM9Timestamp += Cycles;
+                        Cycles = 0;
+
+                        if (Halted)
+                        {
+                            if (Halted == 1 && NDS.ARM9Timestamp < NDS.ARM9Target)
+                                NDS.ARM9Timestamp = NDS.ARM9Target;
+                            goto arm9_done;
+                        }
+                        if (IRQ) TriggerIRQ();
+                    } while (NDS.ARM9Timestamp < NDS.ARM9Target && (CPSR & 0x20));
+                    continue;
+                }
+                else // ARM tight inner loop
+                {
+                    do
+                    {
+                        R[15] += 4;
+                        CurInstr = NextInstr[0];
+                        NextInstr[0] = NextInstr[1];
+                        NextInstr[1] = fetchArm9Code32(R[15]);
+
+                        if (CheckCondition(CurInstr >> 28))
+                        {
+                            u32 icode = ((CurInstr >> 4) & 0xF) | ((CurInstr >> 16) & 0xFF0);
+                            ARMInterpreter::ARMInstrTable[icode](this);
+                        }
+                        else if ((CurInstr & 0xFE000000) == 0xFA000000)
+                        {
+                            ARMInterpreter::A_BLX_IMM(this);
+                        }
+                        else
+                            AddCycles_C();
+
+                        NDS.ARM9Timestamp += Cycles;
+                        Cycles = 0;
+
+                        if (Halted)
+                        {
+                            if (Halted == 1 && NDS.ARM9Timestamp < NDS.ARM9Target)
+                                NDS.ARM9Timestamp = NDS.ARM9Target;
+                            goto arm9_done;
+                        }
+                        if (IRQ) TriggerIRQ();
+                    } while (NDS.ARM9Timestamp < NDS.ARM9Target && !(CPSR & 0x20));
+                    continue;
+                }
             }
             else
             {
-                if constexpr (mode == CPUExecuteMode::InterpreterGDB)
+                if (CPSR & 0x20) // THUMB
+                {
                     GdbCheckC();
 
-                // prefetch
-                R[15] += 4;
-                CurInstr = NextInstr[0];
-                NextInstr[0] = NextInstr[1];
-                NextInstr[1] = CodeRead32(R[15], false);
+                    // prefetch
+                    R[15] += 2;
+                    CurInstr = NextInstr[0];
+                    NextInstr[0] = NextInstr[1];
+                    if (R[15] & 0x2) { NextInstr[1] >>= 16; CodeCycles = 0; }
+                    else             NextInstr[1] = CodeRead32(R[15], false);
 
-                // actually execute
-                if (CheckCondition(CurInstr >> 28))
-                {
-                    u32 icode = ((CurInstr >> 4) & 0xF) | ((CurInstr >> 16) & 0xFF0);
-                    ARMInterpreter::ARMInstrTable[icode](this);
-                }
-                else if ((CurInstr & 0xFE000000) == 0xFA000000)
-                {
-                    ARMInterpreter::A_BLX_IMM(this);
+                    // actually execute
+                    u32 icode = (CurInstr >> 6) & 0x3FF;
+                    ARMInterpreter::THUMBInstrTable[icode](this);
                 }
                 else
-                    AddCycles_C();
-            }
-
-            // TODO optimize this shit!!!
-            if (Halted)
-            {
-                if (Halted == 1 && NDS.ARM9Timestamp < NDS.ARM9Target)
                 {
-                    NDS.ARM9Timestamp = NDS.ARM9Target;
-                }
-                break;
-            }
-            /*if (NDS::IF[0] & NDS::IE[0])
-            {
-                if (NDS::IME[0] & 0x1)
-                    TriggerIRQ();
-            }*/
-            if (IRQ) TriggerIRQ();
+                    GdbCheckC();
 
+                    // prefetch
+                    R[15] += 4;
+                    CurInstr = NextInstr[0];
+                    NextInstr[0] = NextInstr[1];
+                    NextInstr[1] = CodeRead32(R[15], false);
+
+                    // actually execute
+                    if (CheckCondition(CurInstr >> 28))
+                    {
+                        u32 icode = ((CurInstr >> 4) & 0xF) | ((CurInstr >> 16) & 0xFF0);
+                        ARMInterpreter::ARMInstrTable[icode](this);
+                    }
+                    else if ((CurInstr & 0xFE000000) == 0xFA000000)
+                    {
+                        ARMInterpreter::A_BLX_IMM(this);
+                    }
+                    else
+                        AddCycles_C();
+                }
+
+                if (Halted)
+                {
+                    if (Halted == 1 && NDS.ARM9Timestamp < NDS.ARM9Target)
+                    {
+                        NDS.ARM9Timestamp = NDS.ARM9Target;
+                    }
+                    break;
+                }
+                if (IRQ) TriggerIRQ();
+            }
         }
 
         NDS.ARM9Timestamp += Cycles;
         Cycles = 0;
     }
+arm9_done:
 
     if (Halted == 2)
         Halted = 0;
@@ -796,62 +871,133 @@ void ARMv4::Execute()
         else
 #endif
         {
-            if (CPSR & 0x20) // THUMB
+            if constexpr (mode == CPUExecuteMode::Interpreter)
             {
-                if constexpr (mode == CPUExecuteMode::InterpreterGDB)
-                    GdbCheckC();
+                auto fetchArm7Code16 = [this](u32 addr) -> u16 {
+                    const u32 masked = addr & 0xFF800000u;
+                    if (masked == 0x03800000u)
+                        return *(u16*)&NDS.ARM7WRAM[addr & (NDS.ARM7WRAMSize - 2u)];
+                    if ((addr & 0xFF000000u) == 0x02000000u)
+                        return *(u16*)&NDS.MainRAM[addr & (NDS.MainRAMMask & ~1u)];
+                    return CodeRead16(addr);
+                };
+                auto fetchArm7Code32 = [this](u32 addr) -> u32 {
+                    const u32 masked = addr & 0xFF800000u;
+                    if (masked == 0x03800000u)
+                        return *(u32*)&NDS.ARM7WRAM[addr & (NDS.ARM7WRAMSize - 4u)];
+                    if ((addr & 0xFF000000u) == 0x02000000u)
+                        return *(u32*)&NDS.MainRAM[addr & (NDS.MainRAMMask & ~3u)];
+                    return CodeRead32(addr);
+                };
 
-                // prefetch
-                R[15] += 2;
-                CurInstr = NextInstr[0];
-                NextInstr[0] = NextInstr[1];
-                NextInstr[1] = CodeRead16(R[15]);
+                if (CPSR & 0x20) // THUMB tight inner loop
+                {
+                    do
+                    {
+                        R[15] += 2;
+                        CurInstr = NextInstr[0];
+                        NextInstr[0] = NextInstr[1];
+                        NextInstr[1] = fetchArm7Code16(R[15]);
 
-                // actually execute
-                u32 icode = (CurInstr >> 6);
-                ARMInterpreter::THUMBInstrTable[icode](this);
+                        u32 icode = (CurInstr >> 6);
+                        ARMInterpreter::THUMBInstrTable[icode](this);
+
+                        NDS.ARM7Timestamp += Cycles;
+                        Cycles = 0;
+
+                        if (Halted)
+                        {
+                            if (Halted == 1 && NDS.ARM7Timestamp < NDS.ARM7Target)
+                                NDS.ARM7Timestamp = NDS.ARM7Target;
+                            goto arm7_done;
+                        }
+                        if (IRQ) TriggerIRQ();
+                    } while (NDS.ARM7Timestamp < NDS.ARM7Target && (CPSR & 0x20));
+                    continue;
+                }
+                else // ARM tight inner loop
+                {
+                    do
+                    {
+                        R[15] += 4;
+                        CurInstr = NextInstr[0];
+                        NextInstr[0] = NextInstr[1];
+                        NextInstr[1] = fetchArm7Code32(R[15]);
+
+                        if (CheckCondition(CurInstr >> 28))
+                        {
+                            u32 icode = ((CurInstr >> 4) & 0xF) | ((CurInstr >> 16) & 0xFF0);
+                            ARMInterpreter::ARMInstrTable[icode](this);
+                        }
+                        else
+                            AddCycles_C();
+
+                        NDS.ARM7Timestamp += Cycles;
+                        Cycles = 0;
+
+                        if (Halted)
+                        {
+                            if (Halted == 1 && NDS.ARM7Timestamp < NDS.ARM7Target)
+                                NDS.ARM7Timestamp = NDS.ARM7Target;
+                            goto arm7_done;
+                        }
+                        if (IRQ) TriggerIRQ();
+                    } while (NDS.ARM7Timestamp < NDS.ARM7Target && !(CPSR & 0x20));
+                    continue;
+                }
             }
             else
             {
-                if constexpr (mode == CPUExecuteMode::InterpreterGDB)
+                if (CPSR & 0x20) // THUMB
+                {
                     GdbCheckC();
 
-                // prefetch
-                R[15] += 4;
-                CurInstr = NextInstr[0];
-                NextInstr[0] = NextInstr[1];
-                NextInstr[1] = CodeRead32(R[15]);
+                    // prefetch
+                    R[15] += 2;
+                    CurInstr = NextInstr[0];
+                    NextInstr[0] = NextInstr[1];
+                    NextInstr[1] = CodeRead16(R[15]);
 
-                // actually execute
-                if (CheckCondition(CurInstr >> 28))
-                {
-                    u32 icode = ((CurInstr >> 4) & 0xF) | ((CurInstr >> 16) & 0xFF0);
-                    ARMInterpreter::ARMInstrTable[icode](this);
+                    // actually execute
+                    u32 icode = (CurInstr >> 6);
+                    ARMInterpreter::THUMBInstrTable[icode](this);
                 }
                 else
-                    AddCycles_C();
-            }
-
-            // TODO optimize this shit!!!
-            if (Halted)
-            {
-                if (Halted == 1 && NDS.ARM7Timestamp < NDS.ARM7Target)
                 {
-                    NDS.ARM7Timestamp = NDS.ARM7Target;
+                    GdbCheckC();
+
+                    // prefetch
+                    R[15] += 4;
+                    CurInstr = NextInstr[0];
+                    NextInstr[0] = NextInstr[1];
+                    NextInstr[1] = CodeRead32(R[15]);
+
+                    // actually execute
+                    if (CheckCondition(CurInstr >> 28))
+                    {
+                        u32 icode = ((CurInstr >> 4) & 0xF) | ((CurInstr >> 16) & 0xFF0);
+                        ARMInterpreter::ARMInstrTable[icode](this);
+                    }
+                    else
+                        AddCycles_C();
                 }
-                break;
+
+                if (Halted)
+                {
+                    if (Halted == 1 && NDS.ARM7Timestamp < NDS.ARM7Target)
+                    {
+                        NDS.ARM7Timestamp = NDS.ARM7Target;
+                    }
+                    break;
+                }
+                if (IRQ) TriggerIRQ();
             }
-            /*if (NDS::IF[1] & NDS::IE[1])
-            {
-                if (NDS::IME[1] & 0x1)
-                    TriggerIRQ();
-            }*/
-            if (IRQ) TriggerIRQ();
         }
 
         NDS.ARM7Timestamp += Cycles;
         Cycles = 0;
     }
+arm7_done:
 
     if (Halted == 2)
         Halted = 0;

@@ -87,11 +87,31 @@ public:
 
     void NocashPrint(u32 addr) noexcept;
 
-    bool CheckCondition(u32 code) const
+    bool CheckCondition(u32 code) const noexcept
     {
         if (code == 0xE) return true;
-        if (ConditionTable[code] & (1 << (CPSR>>28))) return true;
-        return false;
+        const u32 n = (CPSR >> 31) & 1u;
+        const u32 z = (CPSR >> 30) & 1u;
+        const u32 c = (CPSR >> 29) & 1u;
+        const u32 v = (CPSR >> 28) & 1u;
+        switch (code)
+        {
+        case 0x0: return z != 0;
+        case 0x1: return z == 0;
+        case 0x2: return c != 0;
+        case 0x3: return c == 0;
+        case 0x4: return n != 0;
+        case 0x5: return n == 0;
+        case 0x6: return v != 0;
+        case 0x7: return v == 0;
+        case 0x8: return (c != 0) && (z == 0);
+        case 0x9: return (c == 0) || (z != 0);
+        case 0xA: return n == v;
+        case 0xB: return n != v;
+        case 0xC: return (z == 0) && (n == v);
+        case 0xD: return (z != 0) || (n != v);
+        default:  return false;
+        }
     }
 
     void SetC(bool c)

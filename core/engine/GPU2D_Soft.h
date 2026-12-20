@@ -59,6 +59,9 @@ private:
     alignas(8) u8 OBJWindow[256];
 
     u32 NumSprites;
+    u8 SpritePrioMask = 0;
+    u16 SpriteMinX[4] {};
+    u16 SpriteMaxX[4] {};
     bool WindowChecksActive = false;
 
     u8* CurBGXMosaicTable;
@@ -96,6 +99,7 @@ private:
 
     void ApplySpriteMosaicX();
     void InterleaveSprites(u32 prio);
+    template<bool windows> void InterleaveSpritesImpl(u32 prio);
     template<bool window> void DrawSpritePixel(int color, u32 pixelattr, s32 xpos);
     template<bool window> void DrawSprite_Rotscale(u32 num, u32 boundwidth, u32 boundheight, u32 width, u32 height, s32 xpos, s32 ypos);
     template<bool window> void DrawSprite_Normal(u32 num, u32 width, u32 height, s32 xpos, s32 ypos);

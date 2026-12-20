@@ -21,6 +21,9 @@
 #include "NDS.h"
 #include "GPU_Soft.h"
 #include "GPU_ColorOp.h"
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include <arm_neon.h>
+#endif
 
 namespace melonDS
 {
@@ -95,6 +98,10 @@ void SoftRenderer::SetRenderSettings(RendererSettings& settings)
     rend3d->SetThreaded(settings.Threaded);
     rend3d->SetEdgeMarkingEnabled(!settings.DisableEdgeMarking);
     rend3d->SetDepth16Bit(settings.Depth16Bit);
+    rend3d->SetTextureCacheBudget(
+        settings.TextureCacheBudgetBytes,
+        settings.TextureCacheMaxEntries,
+        settings.TextureCacheRecycleMaxEntries);
     KeepMainScreenTop = settings.KeepMainScreenTop;
 }
 
@@ -465,8 +472,23 @@ void SoftRenderer::ApplyMasterBrightness(u16 regval, u32* dst)
         u32 factor = regval & 0x1F;
         if (factor > 16) factor = 16;
 
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+        const uint32x4_t maskRB = vdupq_n_u32(0x003F003Fu);
+        const uint32x4_t maskG = vdupq_n_u32(0x00003F00u);
+        const uint32x4_t alphaFF = vdupq_n_u32(0xFF000000u);
+        for (int i = 0; i < 256; i += 4)
+        {
+            uint32x4_t val = vld1q_u32(&dst[i]);
+            uint32x4_t rb = vandq_u32(val, maskRB);
+            uint32x4_t g = vandq_u32(val, maskG);
+            uint32x4_t drb = vandq_u32(vshrq_n_u32(vmulq_n_u32(vsubq_u32(maskRB, rb), factor), 4), maskRB);
+            uint32x4_t dg = vandq_u32(vshrq_n_u32(vmulq_n_u32(vsubq_u32(maskG, g), factor), 4), maskG);
+            vst1q_u32(&dst[i], vorrq_u32(vorrq_u32(vaddq_u32(rb, drb), vaddq_u32(g, dg)), alphaFF));
+        }
+#else
         for (int i = 0; i < 256; i++)
             dst[i] = ColorBrightnessUp(dst[i], factor, 0x0);
+#endif
     }
     else if (mode == 2)
     {
@@ -474,8 +496,25 @@ void SoftRenderer::ApplyMasterBrightness(u16 regval, u32* dst)
         u32 factor = regval & 0x1F;
         if (factor > 16) factor = 16;
 
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+        const uint32x4_t maskRB = vdupq_n_u32(0x003F003Fu);
+        const uint32x4_t maskG = vdupq_n_u32(0x00003F00u);
+        const uint32x4_t biasRB = vdupq_n_u32(0x000F000Fu);
+        const uint32x4_t biasG = vdupq_n_u32(0x00000F00u);
+        const uint32x4_t alphaFF = vdupq_n_u32(0xFF000000u);
+        for (int i = 0; i < 256; i += 4)
+        {
+            uint32x4_t val = vld1q_u32(&dst[i]);
+            uint32x4_t rb = vandq_u32(val, maskRB);
+            uint32x4_t g = vandq_u32(val, maskG);
+            uint32x4_t drb = vandq_u32(vshrq_n_u32(vaddq_u32(vmulq_n_u32(rb, factor), biasRB), 4), maskRB);
+            uint32x4_t dg = vandq_u32(vshrq_n_u32(vaddq_u32(vmulq_n_u32(g, factor), biasG), 4), maskG);
+            vst1q_u32(&dst[i], vorrq_u32(vorrq_u32(vsubq_u32(rb, drb), vsubq_u32(g, dg)), alphaFF));
+        }
+#else
         for (int i = 0; i < 256; i++)
             dst[i] = ColorBrightnessDown(dst[i], factor, 0xF);
+#endif
     }
 }
 
@@ -484,6 +523,23 @@ void SoftRenderer::ExpandColor(u32* dst)
     // convert to 32-bit BGRA
     // note: 32-bit RGBA would be more straightforward, but
     // BGRA seems to be more compatible (Direct2D soft, cairo...)
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+    const uint32x4_t maskR = vdupq_n_u32(0x00FC0000u);
+    const uint32x4_t maskG = vdupq_n_u32(0x0000FC00u);
+    const uint32x4_t maskB = vdupq_n_u32(0x000000FCu);
+    const uint32x4_t maskLo = vdupq_n_u32(0x00C0C0C0u);
+    const uint32x4_t alphaFF = vdupq_n_u32(0xFF000000u);
+    for (int i = 0; i < 256; i += 4)
+    {
+        uint32x4_t c = vld1q_u32(&dst[i]);
+        uint32x4_t r = vandq_u32(vshlq_n_u32(c, 18), maskR);
+        uint32x4_t g = vandq_u32(vshlq_n_u32(c, 2), maskG);
+        uint32x4_t b = vandq_u32(vshrq_n_u32(c, 14), maskB);
+        uint32x4_t rgb = vorrq_u32(vorrq_u32(r, g), b);
+        uint32x4_t out = vorrq_u32(vorrq_u32(rgb, vshrq_n_u32(vandq_u32(rgb, maskLo), 6)), alphaFF);
+        vst1q_u32(&dst[i], out);
+    }
+#else
     for (int i = 0; i < 256; i+=2)
     {
         u64 c = *(u64*)&dst[i];
@@ -495,6 +551,7 @@ void SoftRenderer::ExpandColor(u32* dst)
 
         *(u64*)&dst[i] = c | ((c & 0x00C0C0C000C0C0C0) >> 6) | 0xFF000000FF000000;
     }
+#endif
 }
 
 

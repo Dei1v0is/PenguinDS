@@ -40,6 +40,10 @@
 #  endif
 #else
 # include <array>
+# include <cstdlib>
+# if !defined(_WIN32) && !defined(__SWITCH__)
+#  include <sys/mman.h>
+# endif
 #endif
 
 namespace melonDS
@@ -198,7 +202,12 @@ private:
     TinyVector<Mapping> Mappings[memregions_Count] {};
 #else
 public:
-    explicit ARMJIT_Memory(melonDS::NDS&) {};
+    explicit ARMJIT_Memory(melonDS::NDS&) :
+        MainRAM(MainRAMMaxSize),
+        NWRAM_A(NWRAMSize),
+        NWRAM_B(NWRAMSize),
+        NWRAM_C(NWRAMSize)
+    {};
     ~ARMJIT_Memory() = default;
     ARMJIT_Memory(const ARMJIT_Memory&) = delete;
     ARMJIT_Memory(ARMJIT_Memory&&) = delete;
@@ -211,8 +220,8 @@ public:
     void RemapNWRAM(int num) noexcept {}
     void SetCodeProtection(int region, u32 offset, bool protect) noexcept {}
 
-    [[nodiscard]] u8* GetMainRAM() noexcept { return MainRAM.data(); }
-    [[nodiscard]] const u8* GetMainRAM() const noexcept { return MainRAM.data(); }
+    [[nodiscard]] u8* GetMainRAM() noexcept { return MainRAM.Ptr; }
+    [[nodiscard]] const u8* GetMainRAM() const noexcept { return MainRAM.Ptr; }
 
     [[nodiscard]] u8* GetSharedWRAM() noexcept { return SharedWRAM.data(); }
     [[nodiscard]] const u8* GetSharedWRAM() const noexcept { return SharedWRAM.data(); }
@@ -223,22 +232,60 @@ public:
     [[nodiscard]] u8* GetARM9DTCM() noexcept { return DTCM.data(); }
     [[nodiscard]] const u8* GetARM9DTCM() const noexcept { return DTCM.data(); }
 
-    [[nodiscard]] u8* GetNWRAM_A() noexcept { return NWRAM_A.data(); }
-    [[nodiscard]] const u8* GetNWRAM_A() const noexcept { return NWRAM_A.data(); }
+    [[nodiscard]] u8* GetNWRAM_A() noexcept { return NWRAM_A.Ptr; }
+    [[nodiscard]] const u8* GetNWRAM_A() const noexcept { return NWRAM_A.Ptr; }
 
-    [[nodiscard]] u8* GetNWRAM_B() noexcept { return NWRAM_B.data(); }
-    [[nodiscard]] const u8* GetNWRAM_B() const noexcept { return NWRAM_B.data(); }
+    [[nodiscard]] u8* GetNWRAM_B() noexcept { return NWRAM_B.Ptr; }
+    [[nodiscard]] const u8* GetNWRAM_B() const noexcept { return NWRAM_B.Ptr; }
 
-    [[nodiscard]] u8* GetNWRAM_C() noexcept { return NWRAM_C.data(); }
-    [[nodiscard]] const u8* GetNWRAM_C() const noexcept { return NWRAM_C.data(); }
+    [[nodiscard]] u8* GetNWRAM_C() noexcept { return NWRAM_C.Ptr; }
+    [[nodiscard]] const u8* GetNWRAM_C() const noexcept { return NWRAM_C.Ptr; }
 private:
-    std::array<u8, MainRAMMaxSize> MainRAM {};
+    struct LazyZeroBuffer
+    {
+        u8* Ptr = nullptr;
+        size_t Size = 0;
+        bool UsedMmap = false;
+
+        explicit LazyZeroBuffer(size_t size) noexcept : Size(size)
+        {
+#if !defined(_WIN32) && !defined(__SWITCH__)
+            void* mapped = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (mapped != MAP_FAILED)
+            {
+                Ptr = static_cast<u8*>(mapped);
+                UsedMmap = true;
+                return;
+            }
+#endif
+            Ptr = static_cast<u8*>(std::calloc(1, size));
+            if (!Ptr) std::abort();
+        }
+
+        ~LazyZeroBuffer() noexcept
+        {
+            if (!Ptr) return;
+#if !defined(_WIN32) && !defined(__SWITCH__)
+            if (UsedMmap)
+                munmap(Ptr, Size);
+            else
+                std::free(Ptr);
+#else
+            std::free(Ptr);
+#endif
+        }
+
+        LazyZeroBuffer(const LazyZeroBuffer&) = delete;
+        LazyZeroBuffer& operator=(const LazyZeroBuffer&) = delete;
+    };
+
+    LazyZeroBuffer MainRAM;
     std::array<u8, ARM7WRAMSize> ARM7WRAM {};
     std::array<u8, SharedWRAMSize> SharedWRAM {};
     std::array<u8, DTCMPhysicalSize> DTCM {};
-    std::array<u8, NWRAMSize> NWRAM_A {};
-    std::array<u8, NWRAMSize> NWRAM_B {};
-    std::array<u8, NWRAMSize> NWRAM_C {};
+    LazyZeroBuffer NWRAM_A;
+    LazyZeroBuffer NWRAM_B;
+    LazyZeroBuffer NWRAM_C;
 #endif
 };
 }
