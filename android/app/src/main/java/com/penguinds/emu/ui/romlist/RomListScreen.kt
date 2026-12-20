@@ -162,7 +162,7 @@ fun RomListScreenContent(
     initialSortDialogVisible: Boolean = false,
 ) {
     var overflowMenuExpanded by remember { mutableStateOf(initialOverflowMenuExpanded) }
-    var sortDialogVisible by remember { mutableStateOf(initialSortDialogVisible) }
+    var sortDialogVisible by rememberSaveable { mutableStateOf(initialSortDialogVisible) }
     var selectedRomProperties by remember { mutableStateOf<RomEntry?>(null) }
 
     val currentContent = when (val current = state) {
@@ -657,7 +657,7 @@ private fun RomListItem(
     val sizeText = remember(rom.sizeBytes, context) {
         if (rom.sizeBytes > 0L) Formatter.formatShortFileSize(context, rom.sizeBytes) else ""
     }
-    val cleanFileName = NdsBannerParser.cleanFileName(rom.fileName)
+    val cleanFileName = remember(rom.fileName) { NdsBannerParser.cleanFileName(rom.fileName) }
     val title = rom.title.takeIf { it.isNotBlank() && it != rom.fileName.substringBeforeLast('.') }
         ?: cleanFileName
     val secondaryLine = buildString {
@@ -695,7 +695,7 @@ private fun RomListItem(
                 Box {
                     IconButton(
                         onClick = { menuExpanded = true },
-                        modifier = Modifier.size(40.dp),
+                        modifier = Modifier.size(PenguinDSDimens.MinTouchTarget),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.MoreVert,

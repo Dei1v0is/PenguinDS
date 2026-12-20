@@ -4,19 +4,18 @@
  */
 package com.penguinds.emu
 
-import android.app.Activity
 import android.content.Context
-import android.content.ContextWrapper
 import android.graphics.Color
 import android.hardware.input.InputManager
 import android.opengl.GLSurfaceView
+import android.os.Handler
+import android.os.Looper
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.widget.FrameLayout
 import androidx.annotation.Keep
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.window.layout.WindowMetricsCalculator
 import com.penguinds.emu.data.TouchControlsLayout
 import com.penguinds.emu.data.ControlsScreenMode
 import com.penguinds.emu.data.ScreenArrangement
@@ -52,6 +51,8 @@ class GameLayout(context: Context) : FrameLayout(context) {
 
     private val glView = GLSurfaceView(context).apply {
         setEGLContextClientVersion(3)
+        setZOrderOnTop(false)
+        setZOrderMediaOverlay(false)
         preserveEGLContextOnPause = true
         setRenderer(object : GLSurfaceView.Renderer {
             override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
@@ -103,6 +104,32 @@ class GameLayout(context: Context) : FrameLayout(context) {
     private var gestInsetsPx = EdgeInsetsPx()
     private var lastLayoutW = 0
     private var lastLayoutH = 0
+    private var lastGeometrySignature: GeometrySignature? = null
+
+    private data class GeometrySignature(
+        val viewW: Int,
+        val viewH: Int,
+        val density: Float,
+        val sysInsetsPx: EdgeInsetsPx,
+        val gestInsetsPx: EdgeInsetsPx,
+        val layoutPreset: LayoutPreset,
+        val leftHanded: Boolean,
+        val swapScreens: Boolean,
+        val screenArrangement: ScreenArrangement,
+        val screenRotation: ScreenRotation,
+        val screenSizing: ScreenSizing,
+        val buttonScale: Float,
+        val componentScalesPortrait: Map<ControlId, Float>,
+        val componentScalesLandscape: Map<ControlId, Float>,
+        val hiddenControls: Set<ControlId>,
+        val screenGapPx: Int,
+        val integerScreenScale: Boolean,
+        val topScreenAspect: ScreenAspect,
+        val bottomScreenAspect: ScreenAspect,
+        val controlsScreenMode: ControlsScreenMode,
+        val customPlacementsPortrait: Map<ControlId, CustomControlPlacement>,
+        val customPlacementsLandscape: Map<ControlId, CustomControlPlacement>,
+    )
 
     private val inputManager = context.getSystemService(Context.INPUT_SERVICE) as? InputManager
     private var hasPhysicalGamepad = false
@@ -116,7 +143,10 @@ class GameLayout(context: Context) : FrameLayout(context) {
     init {
         setBackgroundColor(Color.BLACK)
         addView(glView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        controls.outlineProvider = null
+        controls.elevation = 1f
         addView(controls, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        controls.bringToFront()
 
         controls.listener = object : ControlsView.Listener {
             override fun onButtonsChanged(mask: Int) {
@@ -155,7 +185,10 @@ class GameLayout(context: Context) : FrameLayout(context) {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        inputManager?.registerInputDeviceListener(inputDeviceListener, handler)
+        inputManager?.registerInputDeviceListener(
+            inputDeviceListener,
+            handler ?: Handler(Looper.getMainLooper()),
+        )
         refreshGamepadPresence()
         ViewCompat.requestApplyInsets(this)
     }
@@ -220,6 +253,7 @@ class GameLayout(context: Context) : FrameLayout(context) {
     fun onResume() {
         glView.onResume()
         refreshGamepadPresence()
+        ViewCompat.requestApplyInsets(this)
     }
 
     fun setGameActive(active: Boolean) {
@@ -258,13 +292,15 @@ class GameLayout(context: Context) : FrameLayout(context) {
             TouchControlsLayout.COMPACT -> LayoutPreset.COMPACT
             TouchControlsLayout.SPACED -> LayoutPreset.SPACED
         }
+        val safeButtonScale = if (buttonScale.isFinite()) buttonScale.coerceIn(0.5f, 2f) else 1f
+        val safeOpacity = if (opacity.isFinite()) opacity.coerceIn(0.15f, 1f) else 0.45f
         layoutPreset = mappedPreset
         leftHanded = leftHandedMode
         swapScreens = swapScreensMode
         screenArrangement = arrangement
         screenRotation = rotation
         screenSizing = sizing
-        this.buttonScale = buttonScale.coerceIn(0.5f, 2f)
+        this.buttonScale = safeButtonScale
         this.componentScalesPortrait = componentScalesPortrait
         this.componentScalesLandscape = componentScalesLandscape
         this.hiddenControls = hiddenControls
@@ -277,13 +313,19 @@ class GameLayout(context: Context) : FrameLayout(context) {
         customPlacementsPortrait = portraitPlacements
         customPlacementsLandscape = landscapePlacements
 
-        controls.setOpacity(opacity)
+        controls.setOpacity(safeOpacity)
         controls.setHapticEnabled(haptic)
         controls.setControlsHidden(hideWhenGamepadConnected && hasPhysicalGamepad)
 
-        // Reapply the layout even when settings are unchanged: Android may deliver
-        // applyInputSettings before onLayout, or before window metrics settle.
         if (width > 0 && height > 0) {
+            recomputeLayoutIfNeeded(width, height)
+        }
+    }
+
+    fun forceRecomputeLayout() {
+        lastGeometrySignature = null
+        if (width > 0 && height > 0) {
+            ViewCompat.getRootWindowInsets(this)?.let { updateInsetsFromCompat(it, recompute = false) }
             recomputeLayout(width, height)
         }
     }
@@ -349,30 +391,35 @@ class GameLayout(context: Context) : FrameLayout(context) {
         }
     }
 
-    private fun updateInsetsFromCompat(insets: WindowInsetsCompat) {
-        val systemBarsAndCutout = insets.getInsetsIgnoringVisibility(
+    private fun updateInsetsFromCompat(insets: WindowInsetsCompat, recompute: Boolean = true) {
+        val statusAndCutout = insets.getInsetsIgnoringVisibility(
             WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout(),
         )
+        val visibleNavBars = insets.getInsets(WindowInsetsCompat.Type.navigationBars())
         val gestures = insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemGestures())
+        val mandatoryGestures = insets.getInsetsIgnoringVisibility(
+            WindowInsetsCompat.Type.mandatorySystemGestures(),
+        )
 
         val newSys = EdgeInsetsPx(
-            left = systemBarsAndCutout.left,
-            top = systemBarsAndCutout.top,
-            right = systemBarsAndCutout.right,
-            bottom = systemBarsAndCutout.bottom,
+            left = maxOf(statusAndCutout.left, visibleNavBars.left),
+            top = maxOf(statusAndCutout.top, visibleNavBars.top),
+            right = maxOf(statusAndCutout.right, visibleNavBars.right),
+            bottom = maxOf(statusAndCutout.bottom, visibleNavBars.bottom),
         )
         val newGest = EdgeInsetsPx(
             left = gestures.left,
-            top = gestures.top,
+            top = maxOf(gestures.top, mandatoryGestures.top),
             right = gestures.right,
-            bottom = gestures.bottom,
+            bottom = maxOf(gestures.bottom, mandatoryGestures.bottom),
         )
 
         if (newSys != sysInsetsPx || newGest != gestInsetsPx) {
             sysInsetsPx = newSys
             gestInsetsPx = newGest
-            if (width > 0 && height > 0) {
-                recomputeLayout(width, height)
+            controls.setGestureEdgeInsets(newGest.left, newGest.right)
+            if (recompute && width > 0 && height > 0) {
+                recomputeLayoutIfNeeded(width, height)
             }
         }
     }
@@ -389,21 +436,63 @@ class GameLayout(context: Context) : FrameLayout(context) {
         if (changed || w != lastLayoutW || h != lastLayoutH) {
             lastLayoutW = w
             lastLayoutH = h
-            ViewCompat.getRootWindowInsets(this)?.let { updateInsetsFromCompat(it) }
-            recomputeLayout(w, h)
+            ViewCompat.getRootWindowInsets(this)?.let { updateInsetsFromCompat(it, recompute = false) }
+            recomputeLayoutIfNeeded(w, h)
         }
     }
 
-    private fun recomputeLayout(viewW: Int, viewH: Int) {
+    private fun currentSignature(viewW: Int, viewH: Int): GeometrySignature = GeometrySignature(
+        viewW = viewW,
+        viewH = viewH,
+        density = resources.displayMetrics.density,
+        sysInsetsPx = sysInsetsPx,
+        gestInsetsPx = gestInsetsPx,
+        layoutPreset = layoutPreset,
+        leftHanded = leftHanded,
+        swapScreens = swapScreens,
+        screenArrangement = screenArrangement,
+        screenRotation = screenRotation,
+        screenSizing = screenSizing,
+        buttonScale = buttonScale,
+        componentScalesPortrait = componentScalesPortrait,
+        componentScalesLandscape = componentScalesLandscape,
+        hiddenControls = hiddenControls,
+        screenGapPx = screenGapPx,
+        integerScreenScale = integerScreenScale,
+        topScreenAspect = topScreenAspect,
+        bottomScreenAspect = bottomScreenAspect,
+        controlsScreenMode = controlsScreenMode,
+        customPlacementsPortrait = customPlacementsPortrait,
+        customPlacementsLandscape = customPlacementsLandscape,
+    )
+
+    private fun recomputeLayoutIfNeeded(viewW: Int, viewH: Int) {
+        val next = currentSignature(viewW, viewH)
+        if (next == lastGeometrySignature) return
+        val previous = lastGeometrySignature
+        lastGeometrySignature = next
+        val shouldRelease = previous == null ||
+            previous.viewW != next.viewW ||
+            previous.viewH != next.viewH ||
+            previous.density != next.density ||
+            previous.leftHanded != next.leftHanded ||
+            previous.hiddenControls != next.hiddenControls ||
+            previous.layoutPreset != next.layoutPreset ||
+            previous.customPlacementsPortrait != next.customPlacementsPortrait ||
+            previous.customPlacementsLandscape != next.customPlacementsLandscape ||
+            previous.controlsScreenMode != next.controlsScreenMode ||
+            previous.buttonScale != next.buttonScale ||
+            previous.componentScalesPortrait != next.componentScalesPortrait ||
+            previous.componentScalesLandscape != next.componentScalesLandscape
+        recomputeLayout(viewW, viewH, releaseInputs = shouldRelease)
+    }
+
+    private fun recomputeLayout(viewW: Int, viewH: Int, releaseInputs: Boolean = true) {
         if (viewW <= 0 || viewH <= 0) return
 
-        val metricsBounds = findActivity(context)?.let { activity ->
-            runCatching {
-                WindowMetricsCalculator.getOrCreate().computeCurrentWindowMetrics(activity).bounds
-            }.getOrNull()
-        }
-        val winW = (metricsBounds?.width()?.takeIf { it > 0 } ?: viewW).coerceAtMost(viewW)
-        val winH = (metricsBounds?.height()?.takeIf { it > 0 } ?: viewH).coerceAtMost(viewH)
+        // El tamaño laid-out real de la vista evita bounds obsoletos de WindowMetrics en split-screen/DeX/plegables.
+        val winW = viewW
+        val winH = viewH
         val isLandscape = winW > winH
 
         val activeCustomPlacements = if (isLandscape) customPlacementsLandscape else customPlacementsPortrait
@@ -431,8 +520,10 @@ class GameLayout(context: Context) : FrameLayout(context) {
             topScreenAspect == ScreenAspect.NATIVE &&
             bottomScreenAspect == ScreenAspect.NATIVE
         controls.setLayoutScreenRectanglesEnabled(useLayoutScreenRectangles)
-        releaseAllInputs()
-        controls.applyLayout(output)
+        if (releaseInputs) {
+            releaseAllInputs()
+        }
+        controls.applyLayout(output, releaseInputs = releaseInputs)
 
         val top = output.topScreenPx
         val bottom = output.bottomScreenPx
@@ -478,13 +569,14 @@ class GameLayout(context: Context) : FrameLayout(context) {
         else regionWidth.toFloat()
         val slotHeight = if (horizontal) regionHeight.toFloat()
         else (regionHeight - gap * (slotCount - 1)).toFloat() / slotCount
-        val stretchRatio = if (screenRotation == ScreenRotation.DEG_90 ||
+        val rawStretchRatio = if (screenRotation == ScreenRotation.DEG_90 ||
             screenRotation == ScreenRotation.DEG_270
         ) {
             slotHeight / slotWidth.coerceAtLeast(1f)
         } else {
             slotWidth / slotHeight.coerceAtLeast(1f)
         } / (256f / 192f)
+        val stretchRatio = if (rawStretchRatio.isFinite()) rawStretchRatio.coerceIn(0.25f, 4f) else 1f
 
         NativeBridge.setupScreenLayout(
             width = regionWidth,
@@ -513,16 +605,18 @@ class GameLayout(context: Context) : FrameLayout(context) {
                 bottom.bottom / viewHeight,
             )
         } else {
-            val transforms = checkNotNull(NativeBridge.getScreenTransforms()) {
-                "ScreenLayout no devolvió transformaciones después de Setup"
+            val transforms = NativeBridge.getScreenTransforms()
+            if (transforms != null && transforms.isNotEmpty()) {
+                val transformCount = transforms[0].toInt()
+                if (transformCount in 0..3 && transforms.size >= 1 + transformCount * 7) {
+                    for (index in 0 until transformCount) {
+                        val matrixOffset = 1 + index * 7 + 1
+                        transforms[matrixOffset + 4] += originX
+                        transforms[matrixOffset + 5] += originY
+                    }
+                    NativeBridge.setScreenTransforms(transforms)
+                }
             }
-            val transformCount = transforms[0].toInt()
-            for (index in 0 until transformCount) {
-                val matrixOffset = 1 + index * 7 + 1
-                transforms[matrixOffset + 4] += originX
-                transforms[matrixOffset + 5] += originY
-            }
-            NativeBridge.setScreenTransforms(transforms)
         }
         glView.requestRender()
         onLayoutComputed?.invoke(output)
@@ -539,11 +633,5 @@ class GameLayout(context: Context) : FrameLayout(context) {
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         if (!gameActive) return super.dispatchTouchEvent(ev)
         return controls.handleTouchEvent(ev)
-    }
-
-    private tailrec fun findActivity(ctx: Context): Activity? = when (ctx) {
-        is Activity -> ctx
-        is ContextWrapper -> findActivity(ctx.baseContext)
-        else -> null
     }
 }

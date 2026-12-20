@@ -32,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
@@ -66,14 +67,28 @@ fun ControlLayoutSettingsScreen(
     onOpenLayoutEditor: (String?) -> Unit,
     onNavigateBack: () -> Unit,
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
     var menuLayoutId by remember { mutableStateOf<String?>(null) }
-    var renameLayout by remember { mutableStateOf<TouchLayoutProfile?>(null) }
-    var pendingDelete by remember { mutableStateOf<TouchLayoutProfile?>(null) }
-    var renameValue by remember { mutableStateOf("") }
+    var renameLayoutId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
+    var showResetDefaultConfirm by rememberSaveable { mutableStateOf(false) }
+    var renameValue by rememberSaveable { mutableStateOf("") }
     val copySuffix = stringResource(R.string.settings_input_layout_copy_suffix)
+    val renameLayout = config.touchLayoutProfiles.firstOrNull { it.id == renameLayoutId }
+    val pendingDelete = config.touchLayoutProfiles.firstOrNull { it.id == pendingDeleteId }
+
+    LaunchedEffect(viewModel) {
+        viewModel.messages.collect { message ->
+            if (message == SettingsMessage.TouchLayoutRecentered) {
+                snackbarHostState.showSnackbar(context.getString(R.string.settings_input_layout_recenter_done))
+            }
+        }
+    }
 
     SettingsScaffold(
         title = stringResource(id = R.string.settings_input_layouts_title),
+        snackbarHostState = snackbarHostState,
         onNavigateBack = onNavigateBack,
         actions = {
             IconButton(onClick = { onOpenLayoutEditor(null) }) {
@@ -114,39 +129,74 @@ fun ControlLayoutSettingsScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         RadioButton(selected = isActive, onClick = null)
-                                        if (!isDefault) {
-                                            androidx.compose.foundation.layout.Box {
-                                                IconButton(onClick = { menuLayoutId = profile.id }) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.MoreVert,
-                                                        contentDescription = stringResource(
-                                                            R.string.settings_input_layout_options,
-                                                        ),
-                                                    )
-                                                }
-                                                DropdownMenu(
-                                                    expanded = menuLayoutId == profile.id,
-                                                    onDismissRequest = { menuLayoutId = null },
-                                                ) {
+                                        androidx.compose.foundation.layout.Box {
+                                            IconButton(onClick = { menuLayoutId = profile.id }) {
+                                                Icon(
+                                                    imageVector = Icons.Default.MoreVert,
+                                                    contentDescription = stringResource(
+                                                        R.string.settings_input_layout_options,
+                                                    ),
+                                                )
+                                            }
+                                            DropdownMenu(
+                                                expanded = menuLayoutId == profile.id,
+                                                onDismissRequest = { menuLayoutId = null },
+                                            ) {
+                                                DropdownMenuItem(
+                                                    text = { Text(stringResource(R.string.settings_input_layout_edit)) },
+                                                    onClick = {
+                                                        menuLayoutId = null
+                                                        onOpenLayoutEditor(profile.id)
+                                                    },
+                                                )
+                                                if (isDefault) {
                                                     DropdownMenuItem(
-                                                        text = { Text(stringResource(R.string.settings_input_layout_edit)) },
+                                                        text = { Text(stringResource(R.string.settings_input_layout_recenter)) },
                                                         onClick = {
                                                             menuLayoutId = null
-                                                            onOpenLayoutEditor(profile.id)
+                                                            viewModel.updateTouchLayoutProfiles { profiles, activeId ->
+                                                                val next = profiles.map {
+                                                                    if (it.id == TouchLayoutProfile.DEFAULT_ID) {
+                                                                        it.copy(
+                                                                            opacity = if (it.opacity.isFinite()) it.opacity.coerceIn(0.15f, 1f) else 0.45f,
+                                                                            buttonScale = if (it.buttonScale.isFinite()) it.buttonScale.coerceIn(0.5f, 2f) else 1f,
+                                                                            hiddenControls = it.hiddenControls - com.penguinds.emu.ui.emulator.layout.ControlId.BTN_PAUSE,
+                                                                            portraitPlacements = com.penguinds.emu.ui.emulator.layout.ControlsLayoutCalculator.sanitizePlacements(it.portraitPlacements),
+                                                                            landscapePlacements = com.penguinds.emu.ui.emulator.layout.ControlsLayoutCalculator.sanitizePlacements(it.landscapePlacements),
+                                                                        )
+                                                                    } else it
+                                                                }
+                                                                next to activeId
+                                                            }
                                                         },
                                                     )
+                                                    DropdownMenuItem(
+                                                        text = { Text(stringResource(R.string.settings_input_layout_reset_default)) },
+                                                        onClick = {
+                                                            menuLayoutId = null
+                                                            showResetDefaultConfirm = true
+                                                        },
+                                                    )
+                                                } else {
                                                     DropdownMenuItem(
                                                         text = { Text(stringResource(R.string.settings_input_layout_duplicate)) },
                                                         onClick = {
                                                             menuLayoutId = null
-                                                            val copy = profile.copy(
-                                                                id = UUID.randomUUID().toString(),
-                                                                name = "${profile.name} $copySuffix",
-                                                            )
-                                                            viewModel.saveTouchLayoutProfiles(
-                                                                config.touchLayoutProfiles + copy,
-                                                                copy.id,
-                                                            )
+                                                            val newId = UUID.randomUUID().toString()
+                                                            viewModel.updateTouchLayoutProfiles { profiles, _ ->
+                                                                val baseName = "${profile.name} $copySuffix"
+                                                                var candidate = baseName
+                                                                var suffix = 2
+                                                                while (profiles.any { it.name.equals(candidate, ignoreCase = true) }) {
+                                                                    candidate = "$baseName $suffix"
+                                                                    suffix++
+                                                                }
+                                                                val copy = profile.copy(
+                                                                    id = newId,
+                                                                    name = candidate,
+                                                                )
+                                                                (profiles + copy) to newId
+                                                            }
                                                         },
                                                     )
                                                     DropdownMenuItem(
@@ -154,14 +204,14 @@ fun ControlLayoutSettingsScreen(
                                                         onClick = {
                                                             menuLayoutId = null
                                                             renameValue = profile.name
-                                                            renameLayout = profile
+                                                            renameLayoutId = profile.id
                                                         },
                                                     )
                                                     DropdownMenuItem(
                                                         text = { Text(stringResource(R.string.settings_input_layout_delete)) },
                                                         onClick = {
                                                             menuLayoutId = null
-                                                            pendingDelete = profile
+                                                            pendingDeleteId = profile.id
                                                         },
                                                     )
                                                 }
@@ -170,10 +220,9 @@ fun ControlLayoutSettingsScreen(
                                     }
                                 },
                                 onClick = {
-                                    viewModel.saveTouchLayoutProfiles(
-                                        config.touchLayoutProfiles,
-                                        profile.id,
-                                    )
+                                    viewModel.updateTouchLayoutProfiles { profiles, _ ->
+                                        profiles to profile.id
+                                    }
                                 },
                             )
                         }
@@ -184,7 +233,7 @@ fun ControlLayoutSettingsScreen(
     }
 
     renameLayout?.let { profile ->
-        PenguinDSModalDialog(onDismissRequest = { renameLayout = null }) {
+        PenguinDSModalDialog(onDismissRequest = { renameLayoutId = null }) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.md),
@@ -207,7 +256,7 @@ fun ControlLayoutSettingsScreen(
                 ) {
                     PenguinDSSecondaryButton(
                         text = stringResource(R.string.action_cancel),
-                        onClick = { renameLayout = null },
+                        onClick = { renameLayoutId = null },
                         outlined = true,
                         modifier = Modifier.weight(1f),
                     )
@@ -215,11 +264,14 @@ fun ControlLayoutSettingsScreen(
                         text = stringResource(R.string.action_save),
                         enabled = renameValue.isNotBlank(),
                         onClick = {
-                            val renamed = config.touchLayoutProfiles.map {
-                                if (it.id == profile.id) it.copy(name = renameValue.trim()) else it
+                            val trimmed = renameValue.trim()
+                            viewModel.updateTouchLayoutProfiles { profiles, activeId ->
+                                val renamed = profiles.map {
+                                    if (it.id == profile.id) it.copy(name = trimmed) else it
+                                }
+                                renamed to activeId
                             }
-                            viewModel.saveTouchLayoutProfiles(renamed, config.activeTouchLayoutId)
-                            renameLayout = null
+                            renameLayoutId = null
                         },
                         modifier = Modifier.weight(1f),
                     )
@@ -235,16 +287,37 @@ fun ControlLayoutSettingsScreen(
             confirmLabel = stringResource(R.string.settings_input_layout_delete),
             cancelLabel = stringResource(R.string.action_cancel),
             onConfirm = {
-                val remaining = config.touchLayoutProfiles.filterNot { it.id == profile.id }
-                val activeId = if (config.activeTouchLayoutId == profile.id) {
-                    TouchLayoutProfile.DEFAULT_ID
-                } else {
-                    config.activeTouchLayoutId
+                viewModel.updateTouchLayoutProfiles { profiles, activeId ->
+                    val remaining = profiles.filterNot { it.id == profile.id }
+                    val nextActiveId = if (activeId == profile.id) {
+                        TouchLayoutProfile.DEFAULT_ID
+                    } else {
+                        activeId
+                    }
+                    remaining to nextActiveId
                 }
-                viewModel.saveTouchLayoutProfiles(remaining, activeId)
-                pendingDelete = null
+                pendingDeleteId = null
             },
-            onDismiss = { pendingDelete = null },
+            onDismiss = { pendingDeleteId = null },
+        )
+    }
+
+    if (showResetDefaultConfirm) {
+        PenguinDSDestructiveConfirmDialog(
+            title = stringResource(R.string.layout_editor_reset_confirm_title),
+            message = stringResource(R.string.layout_editor_reset_confirm_message),
+            confirmLabel = stringResource(R.string.layout_editor_reset_action),
+            cancelLabel = stringResource(R.string.action_cancel),
+            onConfirm = {
+                showResetDefaultConfirm = false
+                viewModel.updateTouchLayoutProfiles { profiles, activeId ->
+                    val reset = profiles.map {
+                        if (it.id == TouchLayoutProfile.DEFAULT_ID) TouchLayoutProfile.default() else it
+                    }
+                    reset to activeId
+                }
+            },
+            onDismiss = { showResetDefaultConfirm = false },
         )
     }
 }
@@ -257,9 +330,9 @@ fun KeyMappingSettingsScreen(
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
-    var mappingButton by remember { mutableStateOf<Int?>(null) }
-    var pendingKeyCode by remember(mappingButton) { mutableIntStateOf(KeyEvent.KEYCODE_UNKNOWN) }
-    var showResetConfirmation by remember { mutableStateOf(false) }
+    var mappingButton by rememberSaveable { mutableStateOf<Int?>(null) }
+    var pendingKeyCode by rememberSaveable(mappingButton) { mutableIntStateOf(KeyEvent.KEYCODE_UNKNOWN) }
+    var showResetConfirmation by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(viewModel) {
         viewModel.messages.collect { message ->
@@ -317,9 +390,11 @@ fun KeyMappingSettingsScreen(
                         SettingsClickItem(
                             title = stringResource(id = R.string.settings_ff_action_name),
                             subtitle = config.keyMappings[PenguinDSConfig.FAST_FORWARD_ACTION]
+                                ?.takeIf { it != KeyEvent.KEYCODE_UNKNOWN }
                                 ?.let(::keyCodeLabel)
                                 ?: stringResource(id = R.string.settings_ff_key_unassigned),
                             iconPainter = painterResource(id = R.drawable.ic_fast_forward),
+                            showDivider = false,
                             onClick = { mappingButton = PenguinDSConfig.FAST_FORWARD_ACTION },
                         )
                     }
@@ -406,10 +481,7 @@ fun KeyMappingSettingsScreen(
                     PenguinDSSecondaryButton(
                         text = stringResource(R.string.settings_input_key_clear),
                         onClick = {
-                            viewModel.setKeyMapping(
-                                activeButton,
-                                PenguinDSConfig.DefaultKeyMappings.getValue(activeButton),
-                            )
+                            viewModel.clearKeyMapping(activeButton)
                             mappingButton = null
                         },
                         outlined = true,

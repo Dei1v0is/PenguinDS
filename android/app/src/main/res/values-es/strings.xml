@@ -236,6 +236,13 @@
     <string name="settings_fps_top_right">Arriba derecha</string>
     <string name="settings_fps_bottom_left">Abajo izquierda</string>
     <string name="settings_fps_bottom_right">Abajo derecha</string>
+    <string name="settings_video_edge_marking_title">Marcado de bordes (3D)</string>
+    <string name="settings_video_edge_marking_sub">Dibuja los contornos de los objetos 3D. Desactívalo para ahorrar trabajo en dispositivos de gama baja.</string>
+    <string name="settings_video_safe_frame_skip_title">Omisión segura de fotogramas</string>
+    <string name="settings_video_safe_frame_skip_sub">Evita omitir fotogramas mientras la captura de pantalla está activa.</string>
+    <string name="settings_video_low_end_preset_title">Modo gama baja</string>
+    <string name="settings_video_low_end_preset_sub">Aplica la configuración de vídeo y audio más rápida y estable para dispositivos de bajo rendimiento.</string>
+    <string name="settings_video_low_end_preset_applied">Modo gama baja aplicado</string>
 
     <!-- Audio -->
     <string name="settings_audio_enabled_title">Activar sonido</string>
@@ -284,6 +291,10 @@
     <string name="settings_input_disable_back_sub">Ignorar el botón Atrás del sistema mientras se ejecuta un juego.</string>
     <string name="settings_input_disable_menu_title">Ocultar el botón de pausa</string>
     <string name="settings_input_disable_menu_sub">Ocultar el botón en pantalla que abre el menú de pausa.</string>
+    <string name="settings_input_pause_access_warning">Tanto Atrás como el botón de pausa están desactivados. Necesitarás una tecla física de menú o reabrir la app para pausar la partida.</string>
+    <string name="settings_input_layout_recenter">Recentrar controles</string>
+    <string name="settings_input_layout_recenter_done">Controles recentrados dentro del área segura</string>
+    <string name="settings_input_layout_reset_default">Restablecer predeterminado</string>
     <string name="settings_input_left_handed_title">Modo zurdo</string>
     <string name="settings_input_left_handed_sub">Invierte horizontalmente la cruceta y los botones de acción.</string>
     <string name="settings_input_hide_gamepad_title">Ocultar con mando físico</string>
@@ -340,6 +351,15 @@
     <string name="layout_editor_control_swap_screens">Intercambiar pantallas</string>
     <string name="layout_editor_orientation">Orientación</string>
     <string name="layout_editor_orientation_system">Seguir el sistema</string>
+    <string name="layout_editor_snap_toggle_title">Ajustar a guías</string>
+    <string name="layout_editor_snap_toggle_sub">Desactívalo para mover controles libremente sin imán.</string>
+    <string name="layout_editor_recenter_title">Recentrar controles</string>
+    <string name="layout_editor_recenter_sub">Devuelve al área segura cualquier control fuera de rango.</string>
+    <string name="layout_editor_reset_orientation_title">Restablecer orientación actual</string>
+    <string name="layout_editor_reset_orientation_sub">Restaura las posiciones predeterminadas solo de esta orientación.</string>
+    <string name="layout_editor_undo">Deshacer</string>
+    <string name="layout_editor_redo">Rehacer</string>
+    <string name="layout_editor_history_title">Historial</string>
     <string name="settings_input_keys_section">Mapeo de teclas físicas</string>
     <string name="settings_input_mapping_sub">Asigna teclas físicas o botones del mando a los controles.</string>
     <string name="settings_input_keys_reset">Restablecer mapeo</string>

@@ -29,6 +29,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -233,6 +234,14 @@ fun SnoSlider(
     val previewJob = remember { arrayOfNulls<Job>(1) }
     val previewScope = androidx.compose.runtime.rememberCoroutineScope()
 
+    DisposableEffect(Unit) {
+        onDispose {
+            pendingPreview.set(null)
+            previewJob[0]?.cancel()
+            previewJob[0] = null
+        }
+    }
+
     fun schedulePreview(nextValue: Float) {
         if (onPreviewValueChange == null) return
         pendingPreview.set(nextValue)
@@ -295,6 +304,9 @@ fun SnoSlider(
                     enabled = enabled,
                     onValueChangeFinished = {
                         isDragging = false
+                        pendingPreview.set(null)
+                        previewJob[0]?.cancel()
+                        previewJob[0] = null
                         onValueChangeFinished(sliderValue)
                         sliderValue = resolveValueAfterFinish(sliderValue).coerceIn(valueRange)
                     },

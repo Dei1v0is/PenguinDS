@@ -33,6 +33,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,8 +71,8 @@ fun AboutScreen(
     onNavigateBack: () -> Unit,
 ) {
     val context = LocalContext.current
-    var showLicenseDialog by remember { mutableStateOf(false) }
-    var showNoticesDialog by remember { mutableStateOf(false) }
+    var showLicenseDialog by rememberSaveable { mutableStateOf(false) }
+    var showNoticesDialog by rememberSaveable { mutableStateOf(false) }
 
     fun openUrl(url: String) {
         runCatching {

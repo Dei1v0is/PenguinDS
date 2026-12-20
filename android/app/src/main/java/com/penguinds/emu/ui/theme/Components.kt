@@ -1014,8 +1014,14 @@ fun PenguinDSModalDialog(
             }
         }
         SideEffect {
-            dialogWindow?.setDimAmount(scrimAlpha)
-            dialogWindow?.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            if (dialogWindow != null) {
+                if (dialogWindow.attributes.dimAmount != scrimAlpha) {
+                    dialogWindow.setDimAmount(scrimAlpha)
+                }
+                if ((dialogWindow.attributes.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND) == 0) {
+                    dialogWindow.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                }
+            }
         }
         BoxWithConstraints(
             modifier = Modifier

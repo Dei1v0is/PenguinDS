@@ -14,6 +14,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.text.DateFormat
 import java.util.Date
@@ -52,11 +55,16 @@ class SavestateRepository(context: Context) {
             .replace(Regex("[^A-Za-z0-9._-]"), "_")
             .take(32)
             .ifBlank { "game" }
-        val hash = MessageDigest.getInstance("SHA-256")
+        val hashBytes = MessageDigest.getInstance("SHA-256")
             .digest(romUriString.toByteArray())
-            .take(4)
-            .joinToString("") { "%02x".format(it) }
-        return "${base}_$hash"
+        val hex = "0123456789abcdef"
+        val hash = CharArray(8)
+        for (i in 0 until 4) {
+            val value = hashBytes[i].toInt() and 0xFF
+            hash[i * 2] = hex[value ushr 4]
+            hash[i * 2 + 1] = hex[value and 0x0F]
+        }
+        return "${base}_${String(hash)}"
     }
 
     suspend fun loadSlots(
@@ -67,6 +75,8 @@ class SavestateRepository(context: Context) {
         val safTree = customSavestateTreeUri?.takeIf { it.isNotBlank() }?.let { uri ->
             runCatching { DocumentFile.fromTreeUri(appContext, uri.toUri()) }.getOrNull()
         }
+        // Una sola consulta SAF para todas las ranuras en lugar de dos findFile por ranura.
+        val safChildren = safTree?.let(::listSafChildren) ?: emptyMap()
         val dateFormat = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
 
         (1..SLOT_COUNT).map { slot ->
@@ -79,14 +89,23 @@ class SavestateRepository(context: Context) {
             var timestamp = if (exists) localState.lastModified() else 0L
 
             if (safTree != null) {
-                val safState = safTree.findFile(stateName)
+                val safState = safChildren[stateName]
                 if (safState != null && safState.exists() && safState.length() > 0L) {
                     val safMod = safState.lastModified()
                     if (!exists || safMod > timestamp) {
-                        copySafToLocal(safState, localState)
-                        safTree.findFile(thumbName)?.let { copySafToLocal(it, localThumb) }
-                        exists = localState.exists() && localState.length() > 0L
-                        timestamp = if (safMod > 0L) safMod else localState.lastModified()
+                        if (copySafToLocal(safState, localState) &&
+                            localState.exists() && localState.length() > 0L
+                        ) {
+                            val safThumb = safChildren[thumbName]
+                            val thumbCopied = safThumb != null && safThumb.exists() &&
+                                copySafToLocal(safThumb, localThumb)
+                            if (!thumbCopied && localThumb.exists()) {
+                                // Evita mostrar la miniatura de un estado anterior.
+                                localThumb.delete()
+                            }
+                            exists = true
+                            timestamp = if (safMod > 0L) safMod else localState.lastModified()
+                        }
                     }
                 }
             }
@@ -127,21 +146,29 @@ class SavestateRepository(context: Context) {
 
         if (pixels != null && pixels.size == DS_W * DS_STACKED_H) {
             runCatching {
-                val full = Bitmap.createBitmap(pixels, DS_W, DS_STACKED_H, Bitmap.Config.ARGB_8888)
-                val thumb = full.scale(THUMB_W, THUMB_H, filter = true)
-                FileOutputStream(thumbFile).use { out ->
-                    thumb.compress(Bitmap.CompressFormat.PNG, 90, out)
+                var full: Bitmap? = null
+                var thumb: Bitmap? = null
+                try {
+                    full = Bitmap.createBitmap(pixels, DS_W, DS_STACKED_H, Bitmap.Config.ARGB_8888)
+                    thumb = full.scale(THUMB_W, THUMB_H, filter = true)
+                    FileOutputStream(thumbFile).use { out ->
+                        if (!thumb.compress(Bitmap.CompressFormat.PNG, 90, out)) {
+                            throw java.io.IOException("No se pudo codificar la miniatura")
+                        }
+                    }
+                } finally {
+                    if (thumb != null && thumb !== full) thumb.recycle()
+                    full?.recycle()
                 }
-                if (thumb !== full) thumb.recycle()
-                full.recycle()
             }
         }
 
         if (!customSavestateTreeUri.isNullOrBlank()) {
-            copyLocalToSaf(customSavestateTreeUri, stateName, stateFile)
-            if (thumbFile.exists()) {
-                copyLocalToSaf(customSavestateTreeUri, thumbName, thumbFile)
+            val files = buildList {
+                add(stateName to stateFile)
+                if (thumbFile.exists()) add(thumbName to thumbFile)
             }
+            copyLocalToSaf(customSavestateTreeUri, files)
         }
         true
     }
@@ -194,10 +221,13 @@ class SavestateRepository(context: Context) {
         if (!customSavestateTreeUri.isNullOrBlank()) {
             runCatching {
                 val safTree = DocumentFile.fromTreeUri(appContext, customSavestateTreeUri.toUri())
-                safTree?.findFile(stateName)?.let { doc ->
-                    if (doc.delete()) deleted = true
+                if (safTree != null) {
+                    val safChildren = listSafChildren(safTree)
+                    safChildren[stateName]?.let { doc ->
+                        if (doc.delete()) deleted = true
+                    }
+                    safChildren[thumbName]?.delete()
                 }
-                safTree?.findFile(thumbName)?.delete()
             }
         }
         deleted
@@ -212,27 +242,57 @@ class SavestateRepository(context: Context) {
 
     private fun thumbFileName(gameKey: String, slot: Int): String = "${gameKey}_slot$slot.png"
 
-    private fun copySafToLocal(src: DocumentFile, dst: File) {
+    private fun listSafChildren(tree: DocumentFile): Map<String, DocumentFile> =
+        runCatching { tree.listFiles() }.getOrNull()
+            ?.mapNotNull { doc -> doc.name?.let { name -> name to doc } }
+            ?.toMap()
+            ?: emptyMap()
+
+    private fun copySafToLocal(src: DocumentFile, dst: File): Boolean = runCatching {
+        dst.parentFile?.mkdirs()
+        val temp = File.createTempFile("${dst.name}.", ".tmp", dst.parentFile)
+        try {
+            val input = appContext.contentResolver.openInputStream(src.uri)
+                ?: throw java.io.IOException("No se pudo abrir el documento SAF")
+            input.use { inp ->
+                FileOutputStream(temp).use { out -> inp.copyTo(out) }
+            }
+            moveReplacing(temp, dst)
+            true
+        } finally {
+            if (temp.exists()) temp.delete()
+        }
+    }.getOrDefault(false)
+
+    private fun copyLocalToSaf(treeUriString: String, files: List<Pair<String, File>>) {
+        if (files.isEmpty()) return
         runCatching {
-            appContext.contentResolver.openInputStream(src.uri)?.use { input ->
-                FileOutputStream(dst).use { output ->
-                    input.copyTo(output)
+            val tree = DocumentFile.fromTreeUri(appContext, treeUriString.toUri()) ?: return
+            val existingByName = listSafChildren(tree)
+            for ((fileName, src) in files) {
+                if (!src.exists()) continue
+                val existing = existingByName[fileName]
+                val target = existing ?: tree.createFile("application/octet-stream", fileName) ?: continue
+                appContext.contentResolver.openOutputStream(target.uri, "wt")?.use { output ->
+                    src.inputStream().use { input ->
+                        input.copyTo(output)
+                    }
+                    output.flush()
                 }
             }
         }
     }
 
-    private fun copyLocalToSaf(treeUriString: String, fileName: String, src: File) {
-        runCatching {
-            val tree = DocumentFile.fromTreeUri(appContext, treeUriString.toUri()) ?: return
-            val existing = tree.findFile(fileName)
-            val target = existing ?: tree.createFile("application/octet-stream", fileName) ?: return
-            appContext.contentResolver.openOutputStream(target.uri, "wt")?.use { output ->
-                src.inputStream().use { input ->
-                    input.copyTo(output)
-                }
-                output.flush()
-            }
+    private fun moveReplacing(source: File, target: File) {
+        try {
+            Files.move(
+                source.toPath(),
+                target.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+                StandardCopyOption.ATOMIC_MOVE,
+            )
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(source.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
         }
     }
 }

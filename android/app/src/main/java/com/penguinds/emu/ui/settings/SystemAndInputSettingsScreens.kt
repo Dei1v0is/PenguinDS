@@ -38,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -179,10 +180,10 @@ fun SystemSettingsPane(
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier,
 ) {
-    var showUsernameDialog by remember { mutableStateOf(false) }
-    var showLanguageDialog by remember { mutableStateOf(false) }
-    var showBirthdayDialog by remember { mutableStateOf(false) }
-    var showColorDialog by remember { mutableStateOf(false) }
+    var showUsernameDialog by rememberSaveable { mutableStateOf(false) }
+    var showLanguageDialog by rememberSaveable { mutableStateOf(false) }
+    var showBirthdayDialog by rememberSaveable { mutableStateOf(false) }
+    var showColorDialog by rememberSaveable { mutableStateOf(false) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -316,7 +317,8 @@ fun SystemSettingsPane(
     }
 
     if (showUsernameDialog) {
-        var text by remember(config.firmwareUsername) { mutableStateOf(config.firmwareUsername) }
+        // Conserva el texto al rotar o abrir teclado aunque config emita en segundo plano.
+        var text by rememberSaveable(showUsernameDialog) { mutableStateOf(config.firmwareUsername) }
         PenguinDSModalDialog(onDismissRequest = { showUsernameDialog = false }) {
             Column(verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.md)) {
                 Column(
@@ -446,8 +448,10 @@ fun BirthdayPickerDialog(
     onDismiss: () -> Unit,
     onSave: (Int, Int) -> Unit,
 ) {
-    var month by remember { mutableIntStateOf(initialMonth.coerceIn(1, 12)) }
-    var day by remember { mutableIntStateOf(initialDay.coerceIn(1, AppPreferences.maxDaysInMonth(month))) }
+    var month by rememberSaveable(initialMonth, initialDay) { mutableIntStateOf(initialMonth.coerceIn(1, 12)) }
+    var day by rememberSaveable(initialMonth, initialDay) {
+        mutableIntStateOf(initialDay.coerceIn(1, AppPreferences.maxDaysInMonth(month)))
+    }
 
     PenguinDSModalDialog(onDismissRequest = onDismiss) {
         Column(verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.md)) {
@@ -810,9 +814,23 @@ fun InputSettingsPane(
                         subtitle = stringResource(id = R.string.settings_input_disable_menu_sub),
                         iconPainter = painterResource(id = R.drawable.ic_pause),
                         checked = config.disableMenuButton,
-                        showDivider = false,
+                        showDivider = config.disableBackButton && config.disableMenuButton,
                         onCheckedChange = onSetDisableMenuButton,
                     )
+                    if (config.disableBackButton && config.disableMenuButton) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = PenguinDSSpacing.lg, vertical = PenguinDSSpacing.sm),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
+                        ) {
+                            PenguinDSBadge(
+                                text = stringResource(id = R.string.settings_input_pause_access_warning),
+                                tone = PenguinDSBadgeTone.WARNING,
+                            )
+                        }
+                    }
                 }
             }
         }

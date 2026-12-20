@@ -275,6 +275,7 @@ fun PenguinDSNavGraph(
                 onVideoFilterChange = settingsViewModel::setVideoFilter,
                 onShowFpsChange = settingsViewModel::setShowFpsCounter,
                 onFpsPositionChange = settingsViewModel::setFpsPosition,
+                onRecenterControls = settingsViewModel::recenterActiveTouchLayout,
                 onExit = { navController.popBackStack() },
             )
         }

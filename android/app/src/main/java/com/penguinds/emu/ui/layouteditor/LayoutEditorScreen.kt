@@ -71,7 +71,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
@@ -93,8 +92,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.mandatorySystemGestures
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.systemGestures
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.viewinterop.AndroidView
@@ -158,9 +161,13 @@ fun LayoutEditorScreen(
         mutableStateOf(
             selectedControl?.editorPlacementKey()
                 ?.takeUnless { it in draft.hiddenControls }
-                ?: ResizableControlIds.first { it !in draft.hiddenControls },
+                ?: ResizableControlIds.firstOrNull { it !in draft.hiddenControls }
+                ?: ControlId.DPAD,
         )
     }
+    var snapEnabled by rememberSaveable(layoutId) { mutableStateOf(true) }
+    var undoStack by remember(layoutId) { mutableStateOf<List<TouchLayoutProfile>>(emptyList()) }
+    var redoStack by remember(layoutId) { mutableStateOf<List<TouchLayoutProfile>>(emptyList()) }
     val propertiesScrollState = rememberScrollState()
     val individualSizeScrollState = rememberScrollState()
     val extraButtonsScrollState = rememberScrollState()
@@ -169,17 +176,45 @@ fun LayoutEditorScreen(
     var showMenu by rememberSaveable(layoutId) { mutableStateOf(false) }
     var showProperties by rememberSaveable(layoutId) { mutableStateOf(false) }
     var propertiesPage by rememberSaveable(layoutId) { mutableStateOf(LayoutPropertiesPage.MAIN) }
-    var showResetConfirmation by remember { mutableStateOf(false) }
-    var showSaveDialog by remember { mutableStateOf(false) }
-    var showReplaceDialog by remember { mutableStateOf(false) }
+    var showResetConfirmation by rememberSaveable(layoutId) { mutableStateOf(false) }
+    var showSaveDialog by rememberSaveable(layoutId) { mutableStateOf(false) }
+    var showReplaceDialog by rememberSaveable(layoutId) { mutableStateOf(false) }
     var saveInProgress by remember(layoutId) { mutableStateOf(false) }
     var saveFailed by remember(layoutId) { mutableStateOf(false) }
-    var saveName by remember(layoutId, initialProfile) {
+    var saveName by rememberSaveable(layoutId) {
         mutableStateOf(if (initialProfile.id == TouchLayoutProfile.DEFAULT_ID) newName else initialProfile.name)
     }
-    var replaceProfileId by remember { mutableStateOf<String?>(null) }
+    var replaceProfileId by rememberSaveable(layoutId) { mutableStateOf<String?>(null) }
     var propertiesOriginal by rememberSaveable(layoutId, stateSaver = TouchLayoutProfileStateSaver) {
         mutableStateOf(draft)
+    }
+
+    fun commitDraft(next: TouchLayoutProfile) {
+        if (next == draft) return
+        val boundedHistory = if (undoStack.size >= MAX_HISTORY_ENTRIES) {
+            undoStack.drop(undoStack.size - MAX_HISTORY_ENTRIES + 1)
+        } else {
+            undoStack
+        }
+        undoStack = boundedHistory + draft
+        redoStack = emptyList()
+        draft = next
+    }
+
+    fun undoDraft() {
+        val previous = undoStack.lastOrNull() ?: return
+        undoStack = undoStack.dropLast(1)
+        redoStack = (redoStack + draft).takeLast(MAX_HISTORY_ENTRIES)
+        draft = previous
+        propertiesOriginal = previous
+    }
+
+    fun redoDraft() {
+        val next = redoStack.lastOrNull() ?: return
+        redoStack = redoStack.dropLast(1)
+        undoStack = (undoStack + draft).takeLast(MAX_HISTORY_ENTRIES)
+        draft = next
+        propertiesOriginal = next
     }
     val scope = rememberCoroutineScope()
     val configuration = LocalConfiguration.current
@@ -244,13 +279,17 @@ fun LayoutEditorScreen(
         if (saveInProgress || !saveNameIsValid) return
         saveInProgress = true
         saveFailed = false
-        val editedProfile = draft.copy(id = targetId, name = saveName.trim(), editedByUser = true)
-        val profiles = config.touchLayoutProfiles
-            .filterNot { it.id == targetId || (draft.id != TouchLayoutProfile.DEFAULT_ID && it.id == draft.id) } +
-            editedProfile
+        val trimmedName = saveName.trim()
+        val editedProfile = draft.copy(id = targetId, name = trimmedName, editedByUser = true)
+        val draftId = draft.id
         scope.launch {
             try {
-                viewModel.saveTouchLayoutProfilesAndAwait(profiles, targetId)
+                viewModel.updateTouchLayoutProfilesAndAwait { currentProfiles, _ ->
+                    val nextProfiles = currentProfiles.filterNot {
+                        it.id == targetId || (draftId != TouchLayoutProfile.DEFAULT_ID && it.id == draftId)
+                    } + editedProfile
+                    nextProfiles to targetId
+                }
                 showSaveDialog = false
                 showReplaceDialog = false
                 showMenu = false
@@ -261,6 +300,8 @@ fun LayoutEditorScreen(
                 android.util.Log.e("PenguinDS", "No se pudo guardar el diseño táctil.", error)
                 saveInProgress = false
                 saveFailed = true
+                showReplaceDialog = false
+                showSaveDialog = true
             }
         }
     }
@@ -294,11 +335,13 @@ fun LayoutEditorScreen(
             LayoutCanvas(
                 profile = draft,
                 isLandscape = landscape,
+                leftHanded = config.leftHandedMode,
+                snapEnabled = snapEnabled,
                 selectedControl = selectedControl,
                 onSelectControl = { id, _ -> selectedControl = id },
                 onDeselectControl = { selectedControl = null },
                 onPlacementChange = { id, placement, layout ->
-                    draft = draft.withPlacement(id, landscape, placement, layout)
+                    commitDraft(draft.withPlacement(id, landscape, placement, layout))
                 },
                 onLayoutComputed = { canvasLayout = it },
                 controlsViewRef = controlsViewRef,
@@ -325,7 +368,8 @@ fun LayoutEditorScreen(
                 onProperties = {
                     propertiesOriginal = draft
                     if (selectedComponent in draft.hiddenControls) {
-                        selectedComponent = ResizableControlIds.first { it !in draft.hiddenControls }
+                        selectedComponent = ResizableControlIds.firstOrNull { it !in draft.hiddenControls }
+                            ?: ControlId.DPAD
                     }
                     propertiesPage = LayoutPropertiesPage.MAIN
                     showMenu = false
@@ -355,10 +399,44 @@ fun LayoutEditorScreen(
                 isLandscape = landscape,
                 page = propertiesPage,
                 selectedComponent = selectedComponent,
+                snapEnabled = snapEnabled,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
                 propertiesScrollState = propertiesScrollState,
                 individualSizeScrollState = individualSizeScrollState,
                 extraButtonsScrollState = extraButtonsScrollState,
                 onSelectComponent = { selectedComponent = it },
+                onSnapEnabledChange = { snapEnabled = it },
+                onUndo = { undoDraft() },
+                onRedo = { redoDraft() },
+                onRecenterControls = {
+                    val sanitized = draft.copy(
+                        opacity = if (draft.opacity.isFinite()) draft.opacity.coerceIn(0.15f, 1f) else 0.45f,
+                        buttonScale = if (draft.buttonScale.isFinite()) draft.buttonScale.coerceIn(0.5f, 2f) else 1f,
+                        hiddenControls = draft.hiddenControls - ControlId.BTN_PAUSE,
+                        portraitPlacements = ControlsLayoutCalculator.sanitizePlacements(draft.portraitPlacements),
+                        landscapePlacements = ControlsLayoutCalculator.sanitizePlacements(draft.landscapePlacements),
+                    )
+                    commitDraft(sanitized)
+                    propertiesOriginal = sanitized
+                    selectedControl = null
+                },
+                onResetCurrentOrientation = {
+                    val resetOrientation = if (landscape) {
+                        draft.copy(
+                            landscapePlacements = emptyMap(),
+                            componentScalesLandscape = emptyMap(),
+                        )
+                    } else {
+                        draft.copy(
+                            portraitPlacements = emptyMap(),
+                            componentScalesPortrait = emptyMap(),
+                        )
+                    }
+                    commitDraft(resetOrientation)
+                    propertiesOriginal = resetOrientation
+                    selectedControl = null
+                },
                 onBack = { propertiesPage = LayoutPropertiesPage.MAIN },
                 onOpenIndividualSize = { propertiesPage = LayoutPropertiesPage.INDIVIDUAL_SIZE },
                 onOpenExtraButtons = { propertiesPage = LayoutPropertiesPage.EXTRA_BUTTONS },
@@ -369,7 +447,13 @@ fun LayoutEditorScreen(
                 },
                 onProfilePreview = { draft = it },
                 onSave = {
+                    val base = propertiesOriginal
+                    if (it != base) {
+                        undoStack = (undoStack + base).takeLast(MAX_HISTORY_ENTRIES)
+                        redoStack = emptyList()
+                    }
                     draft = it
+                    propertiesOriginal = it
                     propertiesPage = LayoutPropertiesPage.MAIN
                     showProperties = false
                 },
@@ -380,7 +464,7 @@ fun LayoutEditorScreen(
             ResetLayoutConfirmationDialog(
                 onDismiss = { showResetConfirmation = false },
                 onConfirm = {
-                    draft = draft.resetToDefaults()
+                    commitDraft(draft.resetToDefaults())
                     selectedControl = null
                     showResetConfirmation = false
                 },
@@ -412,9 +496,12 @@ fun LayoutEditorScreen(
         if (showReplaceDialog) {
             LayoutReplaceConfirmationDialog(
                 profileName = saveName.trim(),
+                saving = saveInProgress,
                 onDismiss = {
-                    showReplaceDialog = false
-                    showSaveDialog = true
+                    if (!saveInProgress) {
+                        showReplaceDialog = false
+                        showSaveDialog = true
+                    }
                 },
                 onConfirm = { replaceProfileId?.let(::saveLayout) },
             )
@@ -429,24 +516,30 @@ private fun LayoutEditorMenuTab(
 ) {
     val view = LocalView.current
     val menuDescription = stringResource(R.string.layout_editor_menu_tab_description)
+    val lastExcludedRect = remember { arrayOfNulls<android.graphics.Rect>(1) }
     DisposableEffect(view) {
-        onDispose { ViewCompat.setSystemGestureExclusionRects(view, emptyList()) }
+        onDispose {
+            lastExcludedRect[0] = null
+            ViewCompat.setSystemGestureExclusionRects(view, emptyList())
+        }
     }
     Box(
         modifier = modifier
             .onGloballyPositioned { coordinates ->
+                if (!coordinates.isAttached || coordinates.size.width <= 0 || coordinates.size.height <= 0) {
+                    return@onGloballyPositioned
+                }
                 val position = coordinates.positionInRoot()
-                ViewCompat.setSystemGestureExclusionRects(
-                    view,
-                    listOf(
-                        android.graphics.Rect(
-                            position.x.roundToInt(),
-                            position.y.roundToInt(),
-                            (position.x + coordinates.size.width).roundToInt(),
-                            (position.y + coordinates.size.height).roundToInt(),
-                        ),
-                    ),
+                val nextRect = android.graphics.Rect(
+                    position.x.roundToInt(),
+                    position.y.roundToInt(),
+                    (position.x + coordinates.size.width).roundToInt(),
+                    (position.y + coordinates.size.height).roundToInt(),
                 )
+                if (lastExcludedRect[0] != nextRect) {
+                    lastExcludedRect[0] = nextRect
+                    ViewCompat.setSystemGestureExclusionRects(view, listOf(nextRect))
+                }
             }
             .width(36.dp)
             .heightIn(min = 48.dp)
@@ -484,6 +577,8 @@ private fun LayoutEditorMenuTab(
 private fun LayoutCanvas(
     profile: TouchLayoutProfile,
     isLandscape: Boolean,
+    leftHanded: Boolean,
+    snapEnabled: Boolean,
     selectedControl: ControlId?,
     onSelectControl: (ControlId, CustomControlPlacement) -> Unit,
     onDeselectControl: () -> Unit,
@@ -494,22 +589,31 @@ private fun LayoutCanvas(
     val description = stringResource(R.string.layout_editor_canvas_description)
     val density = LocalDensity.current
     val view = LocalView.current
+    val layoutDirection = LocalLayoutDirection.current
+    val currentProfile by rememberUpdatedState(profile)
+    val currentIsLandscape by rememberUpdatedState(isLandscape)
+    val currentSnapEnabled by rememberUpdatedState(snapEnabled)
     val currentSelectedControl by rememberUpdatedState(selectedControl)
     val currentOnSelectControl by rememberUpdatedState(onSelectControl)
     val currentOnDeselectControl by rememberUpdatedState(onDeselectControl)
     val currentOnPlacementChange by rememberUpdatedState(onPlacementChange)
     val currentOnLayoutComputed by rememberUpdatedState(onLayoutComputed)
-    val rootInsets = ViewCompat.getRootWindowInsets(view)
-    val systemInsets = rootInsets?.getInsetsIgnoringVisibility(
-        WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout(),
-    )?.let {
-        EdgeInsetsPx(left = it.left, top = it.top, right = it.right, bottom = it.bottom)
-    } ?: EdgeInsetsPx()
-    val gestureInsets = rootInsets?.getInsetsIgnoringVisibility(
-        WindowInsetsCompat.Type.systemGestures(),
-    )?.let {
-        EdgeInsetsPx(left = it.left, top = it.top, right = it.right, bottom = it.bottom)
-    } ?: EdgeInsetsPx()
+    // Insets reactivos en Compose: se actualizan al rotar, desplegar plegables o cambiar la barra de navegación.
+    val sysBarsInsets = WindowInsets.statusBars.union(WindowInsets.displayCutout)
+    val navBarsInsets = WindowInsets.navigationBars
+    val systemInsets = EdgeInsetsPx(
+        left = max(sysBarsInsets.getLeft(density, layoutDirection), navBarsInsets.getLeft(density, layoutDirection)),
+        top = max(sysBarsInsets.getTop(density), navBarsInsets.getTop(density)),
+        right = max(sysBarsInsets.getRight(density, layoutDirection), navBarsInsets.getRight(density, layoutDirection)),
+        bottom = max(sysBarsInsets.getBottom(density), navBarsInsets.getBottom(density)),
+    )
+    val sysGesturesInsets = WindowInsets.systemGestures.union(WindowInsets.mandatorySystemGestures)
+    val gestureInsets = EdgeInsetsPx(
+        left = sysGesturesInsets.getLeft(density, layoutDirection),
+        top = sysGesturesInsets.getTop(density),
+        right = sysGesturesInsets.getRight(density, layoutDirection),
+        bottom = sysGesturesInsets.getBottom(density),
+    )
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -526,6 +630,7 @@ private fun LayoutCanvas(
             systemInsets,
             gestureInsets,
             isLandscape,
+            leftHanded,
             profile.preset,
             profile.components,
             profile.hiddenControls,
@@ -541,6 +646,7 @@ private fun LayoutCanvas(
                     safeSystemInsetsPx = systemInsets,
                     gestureInsetsPx = gestureInsets,
                     isLandscape = isLandscape,
+                    leftHanded = leftHanded,
                     preset = when (profile.preset) {
                         TouchControlsLayout.STANDARD -> com.penguinds.emu.ui.emulator.layout.LayoutPreset.STANDARD
                         TouchControlsLayout.COMPACT -> com.penguinds.emu.ui.emulator.layout.LayoutPreset.COMPACT
@@ -558,6 +664,7 @@ private fun LayoutCanvas(
                 controls = base.controls.filterKeys { it in visibleIds },
             ).withoutControls(profile.hiddenControls)
         }
+        val currentLayout by rememberUpdatedState(layout)
         SideEffect { currentOnLayoutComputed(layout) }
 
         val topScreenColor = colorResource(R.color.penguinds_editor_top_screen)
@@ -573,6 +680,7 @@ private fun LayoutCanvas(
                     setEditorMode(true)
                     setEditorSelectedControl(selectedControl)
                     setOpacity(profile.opacity)
+                    setGestureEdgeInsets(gestureInsets.left, gestureInsets.right)
                     applyLayout(layout)
                 }.also { controlsViewRef[0] = it }
             },
@@ -581,6 +689,7 @@ private fun LayoutCanvas(
                 controls.setEditorMode(true)
                 controls.setEditorSelectedControl(selectedControl)
                 controls.setOpacity(profile.opacity)
+                controls.setGestureEdgeInsets(gestureInsets.left, gestureInsets.right)
                 controls.applyLayout(layout)
             },
         )
@@ -588,25 +697,48 @@ private fun LayoutCanvas(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(layout, isLandscape) {
+                .pointerInput(Unit) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
+                        val gestureLayout = currentLayout
+                        val gestureProfile = currentProfile
+                        val gestureLandscape = currentIsLandscape
                         val downAt = SystemClock.uptimeMillis()
-                        val hitId = layout.hitControl(down.position.x, down.position.y)
+                        val hitId = gestureLayout.hitControl(down.position.x, down.position.y)
                         val placementKey = hitId?.editorPlacementKey()
                         val initialPlacement = placementKey?.let { id ->
-                            profile.placementsFor(isLandscape)[id] ?: layout.defaultPlacementFor(id)
+                            gestureProfile.placementsFor(gestureLandscape)[id] ?: gestureLayout.defaultPlacementFor(id)
                         }
-                        val draggedIds = placementKey?.let { id ->
-                            id.editorGroupMembers()
-                        }.orEmpty()
-                        val dragBounds = if (placementKey != null) {
-                            ControlsLayoutCalculator.controlGroupBounds(
-                                layout.controls.values.filter { it.id in draggedIds },
-                            )
+                        val draggedIds = placementKey?.editorGroupMembers().orEmpty()
+                        val dragMembers = if (placementKey != null) {
+                            gestureLayout.controls.values.filter { it.id in draggedIds }
+                        } else {
+                            emptyList()
+                        }
+                        // Coordenadas en PX consistentes con safeAreaPx y alignmentTargets (elimina la mezcla DP/PX).
+                        val dragBoundsPx = if (dragMembers.isNotEmpty()) {
+                            ControlsLayoutCalculator.controlGroupBoundsPx(dragMembers)
                         } else {
                             null
                         }
+                        val anchorControlPx = placementKey?.let { gestureLayout.controls[it]?.touchRectPx }
+                        val safeAreaPx = gestureLayout.safeAreaPx
+                        val alignmentTargets = if (placementKey != null) {
+                            ArrayList<LayoutRect>(gestureLayout.controls.size + 1).apply {
+                                add(safeAreaPx)
+                                for (control in gestureLayout.controls.values) {
+                                    if (control.id !in draggedIds) add(control.touchRectPx)
+                                }
+                            }
+                        } else {
+                            emptyList()
+                        }
+                        val densityScale = gestureLayout.density
+                        val snapDistance = 8f * densityScale
+                        val minX = if (dragBoundsPx != null) safeAreaPx.left - dragBoundsPx.left else 0f
+                        val maxX = if (dragBoundsPx != null) safeAreaPx.right - dragBoundsPx.right else 0f
+                        val minY = if (dragBoundsPx != null) safeAreaPx.top - dragBoundsPx.top else 0f
+                        val maxY = if (dragBoundsPx != null) safeAreaPx.bottom - dragBoundsPx.bottom else 0f
 
                         if (placementKey != null) {
                             controlsViewRef[0]?.setEditorDragControl(placementKey)
@@ -614,6 +746,7 @@ private fun LayoutCanvas(
                         }
 
                         var lastPosition = down.position
+                        var rawOffset = Offset.Zero
                         var dragOffset = Offset.Zero
                         var didDrag = false
                         var exceededTouchSlop = false
@@ -623,15 +756,16 @@ private fun LayoutCanvas(
                         try {
                             while (true) {
                                 val event = awaitPointerEvent()
-                                if (event.changes.size > 1) {
+                                val pressedCount = event.changes.count { it.pressed }
+                                if (pressedCount > 1) {
                                     hadMultiplePointers = true
                                 }
                                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
                                 val delta = change.position - lastPosition
-                                if (!hadMultiplePointers && (delta.x != 0f || delta.y != 0f)) {
-                                    if (placementKey != null && dragBounds != null) {
+                                if (pressedCount <= 1 && (delta.x != 0f || delta.y != 0f)) {
+                                    if (placementKey != null && dragBoundsPx != null) {
                                         didDrag = true
-                                        if (hypot(
+                                        if (!exceededTouchSlop && hypot(
                                                 change.position.x - down.position.x,
                                                 change.position.y - down.position.y,
                                             ) > viewConfiguration.touchSlop
@@ -639,51 +773,49 @@ private fun LayoutCanvas(
                                             exceededTouchSlop = true
                                         }
                                         controlsViewRef[0]?.setEditorDragActive(true)
-                                        val densityScale = layout.density
-                                        val safeAreaPx = layout.safeAreaDp.toPx(densityScale)
-                                        val minX = safeAreaPx.left - dragBounds.left
-                                        val maxX = safeAreaPx.right - dragBounds.right
-                                        val minY = safeAreaPx.top - dragBounds.top
-                                        val maxY = safeAreaPx.bottom - dragBounds.bottom
-                                        val proposed = dragOffset + delta
-                                        val clamped = Offset(
-                                            if (minX <= maxX) proposed.x.coerceIn(minX, maxX) else 0f,
-                                            if (minY <= maxY) proposed.y.coerceIn(minY, maxY) else 0f,
-                                        )
-                                        val alignmentTargets = listOf(safeAreaPx) + layout.controls.values
-                                            .filterNot { it.id in draggedIds }
-                                            .map { it.touchRectPx }
-                                        val snapDistance = 8f * densityScale
-                                        val snapped = snapAxisOffset(
-                                            offset = clamped.x,
-                                            start = dragBounds.left,
-                                            center = dragBounds.centerX,
-                                            end = dragBounds.right,
-                                            targets = alignmentTargets,
-                                            horizontal = true,
-                                            threshold = snapDistance,
-                                        )
-                                        val snappedY = snapAxisOffset(
-                                            offset = clamped.y,
-                                            start = dragBounds.top,
-                                            center = dragBounds.centerY,
-                                            end = dragBounds.bottom,
-                                            targets = alignmentTargets,
-                                            horizontal = false,
-                                            threshold = snapDistance,
-                                        )
+                                        val proposedX = rawOffset.x + delta.x
+                                        val proposedY = rawOffset.y + delta.y
+                                        val clampedX = if (minX <= maxX) proposedX.coerceIn(minX, maxX) else 0f
+                                        val clampedY = if (minY <= maxY) proposedY.coerceIn(minY, maxY) else 0f
+                                        rawOffset = Offset(clampedX, clampedY)
+
+                                        val snapDx = if (currentSnapEnabled) {
+                                            snapAxisOffset(
+                                                offset = clampedX,
+                                                start = dragBoundsPx.left,
+                                                center = dragBoundsPx.centerX,
+                                                end = dragBoundsPx.right,
+                                                targets = alignmentTargets,
+                                                horizontal = true,
+                                                threshold = snapDistance,
+                                            )
+                                        } else {
+                                            0f
+                                        }
+                                        val snapDy = if (currentSnapEnabled) {
+                                            snapAxisOffset(
+                                                offset = clampedY,
+                                                start = dragBoundsPx.top,
+                                                center = dragBoundsPx.centerY,
+                                                end = dragBoundsPx.bottom,
+                                                targets = alignmentTargets,
+                                                horizontal = false,
+                                                threshold = snapDistance,
+                                            )
+                                        } else {
+                                            0f
+                                        }
                                         dragOffset = Offset(
-                                            if (minX <= maxX) (clamped.x + snapped).coerceIn(minX, maxX) else 0f,
-                                            if (minY <= maxY) (clamped.y + snappedY).coerceIn(minY, maxY) else 0f,
+                                            if (minX <= maxX) (clampedX + snapDx).coerceIn(minX, maxX) else 0f,
+                                            if (minY <= maxY) (clampedY + snapDy).coerceIn(minY, maxY) else 0f,
                                         )
                                         controlsViewRef[0]?.updateEditorDragOffset(dragOffset.x, dragOffset.y)
                                         change.consume()
-                                    } else if (placementKey == null) {
-                                        exceededTouchSlop = exceededTouchSlop ||
-                                            hypot(
-                                                change.position.x - down.position.x,
-                                                change.position.y - down.position.y,
-                                            ) > viewConfiguration.touchSlop
+                                    } else if (placementKey == null && !exceededTouchSlop) {
+                                        exceededTouchSlop = hypot(
+                                            change.position.x - down.position.x,
+                                            change.position.y - down.position.y,
+                                        ) > viewConfiguration.touchSlop
                                     }
                                 }
                                 lastPosition = change.position
@@ -695,16 +827,21 @@ private fun LayoutCanvas(
                             }
                         } finally {
                             if (placementKey != null) {
-                                if (didDrag && exceededTouchSlop && !hadMultiplePointers) {
+                                if (didDrag && exceededTouchSlop && anchorControlPx != null) {
                                     val initial = checkNotNull(initialPlacement)
-                                    val safe = layout.safeAreaDp
-                                    val updated = initial.copy(
-                                        centerX = (initial.normalizedCenterX +
-                                            dragOffset.x / layout.density / safe.width).coerceIn(0f, 1f),
-                                        centerY = (initial.normalizedCenterY +
-                                            dragOffset.y / layout.density / safe.height).coerceIn(0f, 1f),
+                                    val safe = gestureLayout.safeAreaDp
+                                    val finalCenterXDp = (anchorControlPx.centerX + dragOffset.x) / densityScale
+                                    val finalCenterYDp = (anchorControlPx.centerY + dragOffset.y) / densityScale
+                                    val (normX, normY) = ControlsLayoutCalculator.normalizedCenter(
+                                        finalCenterXDp,
+                                        finalCenterYDp,
+                                        safe,
                                     )
-                                    currentOnPlacementChange(placementKey, updated, layout)
+                                    val updated = initial.copy(
+                                        centerX = normX,
+                                        centerY = normY,
+                                    )
+                                    currentOnPlacementChange(placementKey, updated, gestureLayout)
                                 }
                                 controlsViewRef[0]?.setEditorDragActive(false)
                                 controlsViewRef[0]?.setEditorDragControl(null)
@@ -941,6 +1078,7 @@ private fun LayoutSaveNameDialog(
 @Composable
 private fun LayoutReplaceConfirmationDialog(
     profileName: String,
+    saving: Boolean,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
@@ -963,12 +1101,14 @@ private fun LayoutReplaceConfirmationDialog(
                 PenguinDSSecondaryButton(
                     text = stringResource(R.string.action_cancel),
                     onClick = onDismiss,
+                    enabled = !saving,
                     outlined = true,
                     modifier = Modifier.weight(1f),
                 )
                 PenguinDSPrimaryButton(
                     text = stringResource(R.string.layout_editor_replace_action),
                     onClick = onConfirm,
+                    enabled = !saving,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -977,6 +1117,7 @@ private fun LayoutReplaceConfirmationDialog(
 }
 
 
+private const val MAX_HISTORY_ENTRIES = 20
 private enum class LayoutSliderId { OPACITY, BUTTON_SCALE, INDIVIDUAL_SCALE }
 private enum class LayoutPropertiesPage { MAIN, INDIVIDUAL_SIZE, EXTRA_BUTTONS }
 
@@ -992,10 +1133,18 @@ private fun LayoutPropertiesFlowDialog(
     isLandscape: Boolean,
     page: LayoutPropertiesPage,
     selectedComponent: ControlId,
+    snapEnabled: Boolean,
+    canUndo: Boolean,
+    canRedo: Boolean,
     propertiesScrollState: androidx.compose.foundation.ScrollState,
     individualSizeScrollState: androidx.compose.foundation.ScrollState,
     extraButtonsScrollState: androidx.compose.foundation.ScrollState,
     onSelectComponent: (ControlId) -> Unit,
+    onSnapEnabledChange: (Boolean) -> Unit,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
+    onRecenterControls: () -> Unit,
+    onResetCurrentOrientation: () -> Unit,
     onBack: () -> Unit,
     onOpenIndividualSize: () -> Unit,
     onOpenExtraButtons: () -> Unit,
@@ -1119,15 +1268,19 @@ private fun LayoutPropertiesFlowDialog(
                             onResetValue = { onProfilePreview(profile.copy(buttonScale = 1f)) },
                             onValueChange = { value ->
                                 val proposed = (value * 20f).roundToInt() / 20f
-                                val snapped = layout?.let {
-                                    snapControlScale(
-                                        layout = it,
-                                        controlIds = it.controls.keys,
-                                        currentScale = profile.buttonScale,
-                                        proposedScale = proposed,
-                                        thresholdPx = 8f * it.density,
-                                    )
-                                } ?: proposed
+                                val snapped = if (snapEnabled) {
+                                    layout?.let {
+                                        snapControlScale(
+                                            layout = it,
+                                            controlIds = it.controls.keys,
+                                            currentScale = profile.buttonScale,
+                                            proposedScale = proposed,
+                                            thresholdPx = 8f * it.density,
+                                        )
+                                    } ?: proposed
+                                } else {
+                                    proposed
+                                }
                                 onProfilePreview(profile.copy(buttonScale = snapped))
                             },
                         )
@@ -1140,10 +1293,80 @@ private fun LayoutPropertiesFlowDialog(
                         LayoutPropertiesNavigationRow(
                             title = stringResource(R.string.layout_editor_extra_buttons_title),
                             subtitle = stringResource(R.string.layout_editor_extra_buttons_subtitle),
-                            showDivider = false,
                             modifier = Modifier.graphicsLayer { alpha = dialogAlpha },
                             onClick = onOpenExtraButtons,
                         )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .graphicsLayer { alpha = dialogAlpha }
+                                .clickable { onSnapEnabledChange(!snapEnabled) }
+                                .padding(vertical = PenguinDSSpacing.xs),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.layout_editor_snap_toggle_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = stringResource(R.string.layout_editor_snap_toggle_sub),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                )
+                            }
+                            Switch(
+                                checked = snapEnabled,
+                                onCheckedChange = onSnapEnabledChange,
+                            )
+                        }
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                            modifier = Modifier.graphicsLayer { alpha = dialogAlpha },
+                        )
+                        LayoutPropertiesNavigationRow(
+                            title = stringResource(R.string.layout_editor_recenter_title),
+                            subtitle = stringResource(R.string.layout_editor_recenter_sub),
+                            modifier = Modifier.graphicsLayer { alpha = dialogAlpha },
+                            onClick = onRecenterControls,
+                        )
+                        LayoutPropertiesNavigationRow(
+                            title = stringResource(R.string.layout_editor_reset_orientation_title),
+                            subtitle = stringResource(R.string.layout_editor_reset_orientation_sub),
+                            showDivider = canUndo || canRedo,
+                            modifier = Modifier.graphicsLayer { alpha = dialogAlpha },
+                            onClick = onResetCurrentOrientation,
+                        )
+                        if (canUndo || canRedo) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .graphicsLayer { alpha = dialogAlpha },
+                                horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
+                            ) {
+                                PenguinDSSecondaryButton(
+                                    text = stringResource(R.string.layout_editor_undo),
+                                    onClick = onUndo,
+                                    enabled = canUndo,
+                                    outlined = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                PenguinDSSecondaryButton(
+                                    text = stringResource(R.string.layout_editor_redo),
+                                    onClick = onRedo,
+                                    enabled = canRedo,
+                                    outlined = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
                     }
 
                     LayoutPropertiesPage.INDIVIDUAL_SIZE -> {
@@ -1204,15 +1427,19 @@ private fun LayoutPropertiesFlowDialog(
                             onDraggingChanged = { setDragging(LayoutSliderId.INDIVIDUAL_SCALE, it) },
                             onValueChange = { value ->
                                 val proposed = (value * 20f).roundToInt() / 20f
-                                val scale = layout?.let {
-                                    snapControlScale(
-                                        layout = it,
-                                        controlIds = selectedComponent.editorGroupMembers().toSet(),
-                                        currentScale = currentScale,
-                                        proposedScale = proposed,
-                                        thresholdPx = 8f * it.density,
-                                    )
-                                } ?: proposed
+                                val scale = if (snapEnabled) {
+                                    layout?.let {
+                                        snapControlScale(
+                                            layout = it,
+                                            controlIds = selectedComponent.editorGroupMembers().toSet(),
+                                            currentScale = currentScale,
+                                            proposedScale = proposed,
+                                            thresholdPx = 8f * it.density,
+                                        )
+                                    } ?: proposed
+                                } else {
+                                    proposed
+                                }
                                 onProfilePreview(profile.withComponentScale(selectedComponent, scale, isLandscape))
                             },
                         )
@@ -1242,7 +1469,8 @@ private fun LayoutPropertiesFlowDialog(
                                             onProfilePreview(updated)
                                             if (!visible && selectedComponent == id) {
                                                 onSelectComponent(
-                                                    ResizableControlIds.first { it !in updated.hiddenControls },
+                                                    ResizableControlIds.firstOrNull { it !in updated.hiddenControls }
+                                                        ?: ControlId.DPAD,
                                                 )
                                             }
                                         },
@@ -1402,24 +1630,24 @@ private fun LayoutEditorSlider(
             )
             Text(
                 text = stringResource(R.string.layout_editor_size_percent, (value * 100).roundToInt()),
-                style = MaterialTheme.typography.labelLarge.copy(
-                    shadow = if (draggingSlider == sliderId) {
-                        Shadow(
-                            color = Color.Black.copy(alpha = 0.8f),
-                            offset = Offset(0f, 1f),
-                            blurRadius = 4f,
-                        )
-                    } else {
-                        null
-                    },
-                ),
+                style = MaterialTheme.typography.labelLarge,
                 color = if (draggingSlider == sliderId) Color.White else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 textAlign = TextAlign.End,
                 modifier = Modifier
                     .width(56.dp)
                     .padding(start = PenguinDSSpacing.xs)
-                    .graphicsLayer { alpha = if (draggingSlider == sliderId) 1f else idleAlpha },
+                    .graphicsLayer { alpha = if (draggingSlider == sliderId) 1f else idleAlpha }
+                    .let { mod ->
+                        if (draggingSlider == sliderId) {
+                            mod
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color.Black.copy(alpha = 0.72f))
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                        } else {
+                            mod
+                        }
+                    },
             )
         }
     }
@@ -1469,21 +1697,29 @@ private fun snapAxisOffset(
     horizontal: Boolean,
     threshold: Float,
 ): Float {
-    val sourcePoints = listOf(start + offset, center + offset, end + offset)
-    val nearest = targets.asSequence()
-        .flatMap { target ->
-            val targetPoints = if (horizontal) {
-                listOf(target.left, target.centerX, target.right)
-            } else {
-                listOf(target.top, target.centerY, target.bottom)
-            }
-            sourcePoints.asSequence().flatMap { source ->
-                targetPoints.asSequence().map { it - source }
-            }
-        }
-        .filter { kotlin.math.abs(it) <= threshold }
-        .minByOrNull { kotlin.math.abs(it) }
-    return nearest ?: 0f
+    val s0 = start + offset
+    val s1 = center + offset
+    val s2 = end + offset
+    var bestDelta = 0f
+    var bestAbs = threshold + 0.001f
+
+    for (i in targets.indices) {
+        val t = targets[i]
+        val t0 = if (horizontal) t.left else t.top
+        val t1 = if (horizontal) t.centerX else t.centerY
+        val t2 = if (horizontal) t.right else t.bottom
+
+        val d00 = t0 - s0; val a00 = abs(d00); if (a00 < bestAbs) { bestAbs = a00; bestDelta = d00 }
+        val d01 = t1 - s0; val a01 = abs(d01); if (a01 < bestAbs) { bestAbs = a01; bestDelta = d01 }
+        val d02 = t2 - s0; val a02 = abs(d02); if (a02 < bestAbs) { bestAbs = a02; bestDelta = d02 }
+        val d10 = t0 - s1; val a10 = abs(d10); if (a10 < bestAbs) { bestAbs = a10; bestDelta = d10 }
+        val d11 = t1 - s1; val a11 = abs(d11); if (a11 < bestAbs) { bestAbs = a11; bestDelta = d11 }
+        val d12 = t2 - s1; val a12 = abs(d12); if (a12 < bestAbs) { bestAbs = a12; bestDelta = d12 }
+        val d20 = t0 - s2; val a20 = abs(d20); if (a20 < bestAbs) { bestAbs = a20; bestDelta = d20 }
+        val d21 = t1 - s2; val a21 = abs(d21); if (a21 < bestAbs) { bestAbs = a21; bestDelta = d21 }
+        val d22 = t2 - s2; val a22 = abs(d22); if (a22 < bestAbs) { bestAbs = a22; bestDelta = d22 }
+    }
+    return bestDelta
 }
 
 private fun snapControlScale(
@@ -1493,38 +1729,69 @@ private fun snapControlScale(
     proposedScale: Float,
     thresholdPx: Float,
 ): Float {
-    if (currentScale <= 0f || controlIds.isEmpty()) return proposedScale
+    if (currentScale <= 0f || !currentScale.isFinite() || !proposedScale.isFinite() || controlIds.isEmpty()) {
+        return proposedScale
+    }
 
-    val movingControls = layout.controls.values.filter { it.id in controlIds }
-    val targets = listOf(layout.safeAreaDp.toPx(layout.density)) + layout.controls.values
-        .filterNot { it.id in controlIds }
-        .map { it.touchRectPx }
-    val candidates = buildList {
-        movingControls.forEach { control ->
-            val rect = control.touchRectPx
-            val horizontalTargets = targets.flatMap { listOf(it.left, it.centerX, it.right) }
-            val verticalTargets = targets.flatMap { listOf(it.top, it.centerY, it.bottom) }
-            listOf(rect.left to rect.centerX, rect.right to rect.centerX).forEach { (edge, center) ->
-                horizontalTargets.forEach { target ->
-                    val proposedEdge = center + (edge - center) * proposedScale / currentScale
-                    if (kotlin.math.abs(proposedEdge - target) <= thresholdPx) {
-                        val scale = currentScale * (target - center) / (edge - center)
-                        if (scale in 0.5f..2f) add(scale)
-                    }
-                }
-            }
-            listOf(rect.top to rect.centerY, rect.bottom to rect.centerY).forEach { (edge, center) ->
-                verticalTargets.forEach { target ->
-                    val proposedEdge = center + (edge - center) * proposedScale / currentScale
-                    if (kotlin.math.abs(proposedEdge - target) <= thresholdPx) {
-                        val scale = currentScale * (target - center) / (edge - center)
-                        if (scale in 0.5f..2f) add(scale)
-                    }
+    val ratio = proposedScale / currentScale
+    val safePx = layout.safeAreaPx
+    var bestScale = proposedScale
+    var bestDiff = Float.POSITIVE_INFINITY
+
+    fun considerEdge(edge: Float, center: Float, target: Float) {
+        val dist = edge - center
+        if (abs(dist) < 0.001f) return
+        val proposedEdge = center + dist * ratio
+        if (abs(proposedEdge - target) <= thresholdPx) {
+            val scale = currentScale * (target - center) / dist
+            if (scale in 0.5f..2f) {
+                val diff = abs(scale - proposedScale)
+                if (diff < bestDiff) {
+                    bestDiff = diff
+                    bestScale = scale
                 }
             }
         }
     }
-    return candidates.minByOrNull { kotlin.math.abs(it - proposedScale) } ?: proposedScale
+
+    for (control in layout.controls.values) {
+        if (control.id !in controlIds) continue
+        val rect = control.touchRectPx
+        val cx = rect.centerX
+        val cy = rect.centerY
+
+        // Safe area targets
+        considerEdge(rect.left, cx, safePx.left)
+        considerEdge(rect.left, cx, safePx.centerX)
+        considerEdge(rect.left, cx, safePx.right)
+        considerEdge(rect.right, cx, safePx.left)
+        considerEdge(rect.right, cx, safePx.centerX)
+        considerEdge(rect.right, cx, safePx.right)
+        considerEdge(rect.top, cy, safePx.top)
+        considerEdge(rect.top, cy, safePx.centerY)
+        considerEdge(rect.top, cy, safePx.bottom)
+        considerEdge(rect.bottom, cy, safePx.top)
+        considerEdge(rect.bottom, cy, safePx.centerY)
+        considerEdge(rect.bottom, cy, safePx.bottom)
+
+        for (other in layout.controls.values) {
+            if (other.id in controlIds) continue
+            val t = other.touchRectPx
+            considerEdge(rect.left, cx, t.left)
+            considerEdge(rect.left, cx, t.centerX)
+            considerEdge(rect.left, cx, t.right)
+            considerEdge(rect.right, cx, t.left)
+            considerEdge(rect.right, cx, t.centerX)
+            considerEdge(rect.right, cx, t.right)
+            considerEdge(rect.top, cy, t.top)
+            considerEdge(rect.top, cy, t.centerY)
+            considerEdge(rect.top, cy, t.bottom)
+            considerEdge(rect.bottom, cy, t.top)
+            considerEdge(rect.bottom, cy, t.centerY)
+            considerEdge(rect.bottom, cy, t.bottom)
+        }
+    }
+    return bestScale
 }
 
 private fun componentSize(id: ControlId) = when (id) {
@@ -1631,7 +1898,9 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawScreen(
 }
 
 private fun ControlsLayoutOutput.hitControl(x: Float, y: Float): ControlId? {
-    controls.values.forEach { control ->
+    val entries = controls.values.toList()
+    for (i in entries.lastIndex downTo 0) {
+        val control = entries[i]
         val center = control.circleCenterDp
         if (control.shape == ControlShape.CIRCLE && center != null) {
             val dx = x - center.first * density
@@ -1652,9 +1921,14 @@ private fun ControlId.editorGroupMembers(): List<ControlId> =
 
 private fun ControlsLayoutOutput.defaultPlacementFor(id: ControlId): CustomControlPlacement {
     val control = controls[id] ?: return CustomControlPlacement(0.5f, 0.5f)
+    val (nx, ny) = ControlsLayoutCalculator.normalizedCenter(
+        control.touchRectDp.centerX,
+        control.touchRectDp.centerY,
+        safeAreaDp,
+    )
     return CustomControlPlacement(
-        normalizedCenterX = (control.touchRectDp.centerX - safeAreaDp.left) / safeAreaDp.width,
-        normalizedCenterY = (control.touchRectDp.centerY - safeAreaDp.top) / safeAreaDp.height,
+        normalizedCenterX = nx,
+        normalizedCenterY = ny,
         scale = 1f,
     )
 }

@@ -166,6 +166,7 @@ fun SavestateSlotsDialog(
     onDismiss: () -> Unit,
     confirmOverwrite: Boolean = false,
     confirmLoad: Boolean = false,
+    busy: Boolean = false,
 ) {
     val title = when (mode) {
         SavestateDialogMode.SAVE -> stringResource(id = R.string.pause_save_state)
@@ -195,7 +196,7 @@ fun SavestateSlotsDialog(
                 verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
             ) {
                 slots.forEach { slotInfo ->
-                    val enabled = mode == SavestateDialogMode.SAVE || slotInfo.exists
+                    val enabled = !busy && (mode == SavestateDialogMode.SAVE || slotInfo.exists)
                     PenguinDSCard(
                         onClick = if (enabled) ({
                             val shouldConfirm = when (mode) {
@@ -250,6 +251,7 @@ fun SavestateSlotsDialog(
                                 {
                                     IconButton(
                                         onClick = { pendingDeleteSlot = slotInfo.slot },
+                                        enabled = !busy,
                                         modifier = Modifier.size(PenguinDSDimens.MinTouchTarget),
                                     ) {
                                         Icon(
@@ -273,6 +275,7 @@ fun SavestateSlotsDialog(
                 PenguinDSSecondaryButton(
                     text = stringResource(id = R.string.action_close),
                     onClick = onDismiss,
+                    enabled = !busy,
                     outlined = true,
                 )
             }
@@ -344,6 +347,7 @@ fun QuickVideoSettingsDialog(
     onShowFpsChange: (Boolean) -> Unit,
     onFpsPositionChange: (FpsCounterPosition) -> Unit,
     onDismiss: () -> Unit,
+    onRecenterControls: (() -> Unit)? = null,
 ) {
     PenguinDSModalDialog(onDismissRequest = onDismiss) {
         Column(
@@ -472,6 +476,17 @@ fun QuickVideoSettingsDialog(
                         label = stringResource(id = R.string.settings_fps_bottom_right),
                         selected = config.fpsPosition == FpsCounterPosition.BOTTOM_RIGHT,
                         onClick = { onFpsPositionChange(FpsCounterPosition.BOTTOM_RIGHT) },
+                    )
+                }
+
+                if (onRecenterControls != null) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    PenguinDSListRow(
+                        title = stringResource(id = R.string.layout_editor_recenter_title),
+                        subtitle = stringResource(id = R.string.layout_editor_recenter_sub),
+                        iconPainter = painterResource(id = R.drawable.ic_restart_alt),
+                        showDivider = false,
+                        onClick = onRecenterControls,
                     )
                 }
             }

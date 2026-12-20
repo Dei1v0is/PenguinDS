@@ -11,8 +11,6 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
@@ -58,6 +56,7 @@ class ControlsView(context: Context) : View(context) {
     private var dpadControl: PlacedControl? = null
 
     private var touchOpacity: Float = 0.45f
+    private var dpadDeadzoneRatio: Float = DpadInputHandler.DEADZONE_RATIO
     private var hapticEnabled: Boolean = true
     private var controlsHidden: Boolean = false
     private var fastForwardActive: Boolean = false
@@ -76,7 +75,7 @@ class ControlsView(context: Context) : View(context) {
     private var editorSelectionColor = COLOR_ACCENT_SKY
 
     private var activeButtonMask: Int = 0
-    private var activeQuickPressed: ControlId? = null
+    private var activeQuickMask: Int = 0
     private var lastTouchDown: Boolean = false
     private var lastTouchX: Float = 0f
     private var lastTouchY: Float = 0f
@@ -84,12 +83,16 @@ class ControlsView(context: Context) : View(context) {
     private var screenOriginY = 0f
     private var useLayoutScreenRectangles = false
     private val mappedTouchCoords = FloatArray(2)
-    private var pendingTouchRelease = false
-    private val touchReleaseHandler = Handler(Looper.getMainLooper())
+    private var lastGeometryDensity = -1f
+    private var gestureEdgeInsetLeftPx = 0
+    private var gestureEdgeInsetRightPx = 0
+    private val dirtyRect = Rect()
 
     // Pre-asignados para 0 alocaciones en onDraw
     private var visualRects: Array<RectF> = emptyArray()
     private var textBaselineOffsets: FloatArray = FloatArray(0)
+    private var cachedTextSizes: FloatArray = FloatArray(0)
+    private var cachedCornerRadii: FloatArray = FloatArray(0)
     private val dpadPath = Path()
     private val dpadUpArrow = Path()
     private val dpadDownArrow = Path()
@@ -156,7 +159,28 @@ class ControlsView(context: Context) : View(context) {
         useLayoutScreenRectangles = enabled
     }
 
-    fun applyLayout(output: ControlsLayoutOutput) {
+    fun setGestureEdgeInsets(leftPx: Int, rightPx: Int) {
+        val safeL = leftPx.coerceAtLeast(0)
+        val safeR = rightPx.coerceAtLeast(0)
+        if (gestureEdgeInsetLeftPx != safeL || gestureEdgeInsetRightPx != safeR) {
+            gestureEdgeInsetLeftPx = safeL
+            gestureEdgeInsetRightPx = safeR
+            updateSystemGestureExclusionRects()
+        }
+    }
+
+    fun setDpadDeadzoneRatio(ratio: Float) {
+        val clamped = if (ratio.isFinite()) {
+            ratio.coerceIn(DpadInputHandler.MIN_DEADZONE_RATIO, DpadInputHandler.MAX_DEADZONE_RATIO)
+        } else {
+            DpadInputHandler.DEADZONE_RATIO
+        }
+        dpadDeadzoneRatio = clamped
+    }
+
+    fun applyLayout(output: ControlsLayoutOutput, releaseInputs: Boolean = true) {
+        if (output == layoutOutput) return
+        val previous = layoutOutput
         layoutOutput = output
         val list = output.controls.values.toList()
         orderedControls = list.toTypedArray()
@@ -171,10 +195,20 @@ class ControlsView(context: Context) : View(context) {
             RectF(r.left, r.top, r.right, r.bottom)
         }
         textBaselineOffsets = FloatArray(orderedControls.size)
+        cachedTextSizes = FloatArray(orderedControls.size)
+        cachedCornerRadii = FloatArray(orderedControls.size)
 
         rebuildPrecomputedGeometry(output.density)
         updateSystemGestureExclusionRects()
-        releaseAll()
+        val shouldRelease = releaseInputs && (
+            previous == null ||
+                previous.windowWidthPx != output.windowWidthPx ||
+                previous.windowHeightPx != output.windowHeightPx ||
+                previous.controls.keys != output.controls.keys
+            )
+        if (shouldRelease) {
+            releaseAll()
+        }
         invalidate()
     }
 
@@ -186,39 +220,54 @@ class ControlsView(context: Context) : View(context) {
     private fun updateSystemGestureExclusionRects() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || width <= 0 || height <= 0) return
         val output = layoutOutput ?: return
-        val edgeReachPx = 32f * output.density
+        val baseReachPx = 32f * output.density
+        val leftReachPx = max(baseReachPx, gestureEdgeInsetLeftPx.toFloat())
+        val rightReachPx = max(baseReachPx, gestureEdgeInsetRightPx.toFloat())
         val maxHeightPx = (200f * output.density).roundToInt()
-        val controls = output.controls.values
-        val leftControls = controls.filter { it.touchRectPx.left <= edgeReachPx }
-        val rightControls = controls.filter { width - it.touchRectPx.right <= edgeReachPx }
 
-        fun sideRect(sideControls: List<PlacedControl>, leftSide: Boolean): Rect? {
-            if (sideControls.isEmpty()) return null
-            val bottom = sideControls.maxOf { it.touchRectPx.bottom }.roundToInt().coerceIn(0, height)
-            val top = sideControls.minOf { it.touchRectPx.top }.roundToInt().coerceIn(0, height)
-                .coerceAtLeast(bottom - maxHeightPx)
-            if (bottom <= top) return null
-            return if (leftSide) {
-                Rect(
-                    0,
-                    top,
-                    sideControls.maxOf { it.touchRectPx.right }.roundToInt().coerceIn(0, width),
-                    bottom,
-                )
-            } else {
-                Rect(
-                    sideControls.minOf { it.touchRectPx.left }.roundToInt().coerceIn(0, width),
-                    top,
-                    width,
-                    bottom,
-                )
+        fun buildEdgeRects(leftSide: Boolean): List<Rect> {
+            val candidates = output.controls.values
+                .filter { control ->
+                    if (leftSide) control.touchRectPx.left <= leftReachPx
+                    else width - control.touchRectPx.right <= rightReachPx
+                }
+                .sortedBy { control ->
+                    // Priorizar cruceta/ABXY primero, luego botones más pegados al borde
+                    val priority = when (control.id) {
+                        ControlId.DPAD,
+                        ControlId.BTN_A, ControlId.BTN_B, ControlId.BTN_X, ControlId.BTN_Y -> 0
+                        ControlId.BTN_L, ControlId.BTN_R -> 1
+                        else -> 2
+                    }
+                    priority * 10000f + if (leftSide) control.touchRectPx.left else (width - control.touchRectPx.right)
+                }
+            val result = ArrayList<Rect>(candidates.size)
+            var usedHeight = 0
+            for (control in candidates) {
+                if (usedHeight >= maxHeightPx) break
+                val r = control.touchRectPx
+                val top = r.top.roundToInt().coerceIn(0, height)
+                var bottom = r.bottom.roundToInt().coerceIn(0, height)
+                val remaining = maxHeightPx - usedHeight
+                if (bottom - top > remaining) {
+                    bottom = (top + remaining).coerceIn(top, height)
+                }
+                if (bottom <= top) continue
+                val rect = if (leftSide) {
+                    Rect(0, top, r.right.roundToInt().coerceIn(1, width), bottom)
+                } else {
+                    Rect(r.left.roundToInt().coerceIn(0, width - 1), top, width, bottom)
+                }
+                result.add(rect)
+                usedHeight += (bottom - top)
             }
+            return result
         }
 
-        systemGestureExclusionRects = listOfNotNull(
-            sideRect(leftControls, leftSide = true),
-            sideRect(rightControls, leftSide = false),
-        )
+        val exclusions = ArrayList<Rect>(8)
+        exclusions.addAll(buildEdgeRects(leftSide = true))
+        exclusions.addAll(buildEdgeRects(leftSide = false))
+        systemGestureExclusionRects = exclusions
     }
 
     fun setControlsHidden(hidden: Boolean) {
@@ -237,7 +286,14 @@ class ControlsView(context: Context) : View(context) {
     }
 
     fun setEditorMode(enabled: Boolean) {
+        if (editorMode == enabled) return
         editorMode = enabled
+        val iconTint = if (enabled) editorLabelColor else Color.WHITE
+        pauseDrawable?.setTint(iconTint)
+        fastForwardDrawable?.setTint(iconTint)
+        swapScreensDrawable?.setTint(iconTint)
+        textPaint.color = iconTint
+        indicatorPaint.color = iconTint
         if (!enabled) {
             setEditorSelectedControl(null)
             setEditorDragControl(null)
@@ -256,14 +312,17 @@ class ControlsView(context: Context) : View(context) {
     }
 
     fun setEditorDragControl(id: ControlId?) {
-        editorDraggedIds = id?.let {
+        val nextIds = id?.let {
             if (ControlGroupId.forControl(it) == ControlGroupId.ACTION) ControlGroupId.ACTION.members.toSet()
             else setOf(it)
         } ?: emptySet()
+        if (editorDraggedIds == nextIds && !editorDragActive && editorDragOffsetX == 0f && editorDragOffsetY == 0f) {
+            return
+        }
+        editorDraggedIds = nextIds
         editorDragActive = false
         editorDragOffsetX = 0f
         editorDragOffsetY = 0f
-        setLayerType(if (id == null) LAYER_TYPE_NONE else LAYER_TYPE_HARDWARE, null)
         invalidate()
     }
 
@@ -274,7 +333,8 @@ class ControlsView(context: Context) : View(context) {
     }
 
     fun updateEditorDragOffset(dx: Float, dy: Float) {
-        if (!editorMode || (editorDragOffsetX == dx && editorDragOffsetY == dy)) return
+        if (!editorMode || !dx.isFinite() || !dy.isFinite()) return
+        if (editorDragOffsetX == dx && editorDragOffsetY == dy) return
         editorDragOffsetX = dx
         editorDragOffsetY = dy
         postInvalidateOnAnimation()
@@ -297,9 +357,9 @@ class ControlsView(context: Context) : View(context) {
         textPaint.color = labelColor
         indicatorPaint.color = labelColor
         selectionPaint.color = selectionColor
-        listOf(pauseDrawable, fastForwardDrawable, swapScreensDrawable).forEach { drawable ->
-            drawable?.setTint(labelColor)
-        }
+        pauseDrawable?.setTint(labelColor)
+        fastForwardDrawable?.setTint(labelColor)
+        swapScreensDrawable?.setTint(labelColor)
         invalidate()
     }
 
@@ -308,7 +368,7 @@ class ControlsView(context: Context) : View(context) {
     }
 
     fun setOpacity(opacity: Float) {
-        val clamped = opacity.coerceIn(0.15f, 1.0f)
+        val clamped = if (opacity.isFinite()) opacity.coerceIn(0.15f, 1.0f) else 0.45f
         if (touchOpacity != clamped) {
             touchOpacity = clamped
             invalidate()
@@ -324,8 +384,6 @@ class ControlsView(context: Context) : View(context) {
     }
 
     fun releaseAll() {
-        touchReleaseHandler.removeCallbacksAndMessages(null)
-        pendingTouchRelease = false
         for (i in 0 until maxPointers) {
             ptrIds[i] = MotionEvent.INVALID_POINTER_ID
             ptrKinds[i] = KIND_NONE
@@ -333,7 +391,15 @@ class ControlsView(context: Context) : View(context) {
             ptrMasks[i] = 0
             ptrDsTouch[i] = false
         }
-        activeQuickPressed = null
+        val prevQuick = activeQuickMask
+        activeQuickMask = 0
+        if (prevQuick != 0) {
+            for (c in orderedControls) {
+                if ((prevQuick and (1 shl c.id.ordinal)) != 0) {
+                    invalidateControl(c.id)
+                }
+            }
+        }
         if (activeButtonMask != 0) {
             val changed = activeButtonMask
             activeButtonMask = 0
@@ -356,7 +422,6 @@ class ControlsView(context: Context) : View(context) {
     }
 
     override fun onDetachedFromWindow() {
-        touchReleaseHandler.removeCallbacksAndMessages(null)
         releaseAll()
         super.onDetachedFromWindow()
     }
@@ -364,18 +429,26 @@ class ControlsView(context: Context) : View(context) {
     fun handleTouchEvent(ev: MotionEvent): Boolean {
         if (layoutOutput == null) return false
         val action = ev.actionMasked
-        val idx = ev.actionIndex
-        val pointerId = ev.getPointerId(idx)
-        val x = ev.getX(idx)
-        val y = ev.getY(idx)
-
         if (action == MotionEvent.ACTION_CANCEL) {
             releaseAll()
             return true
         }
+        val idx = ev.actionIndex
+        if (idx < 0 || idx >= ev.pointerCount) return true
+        val pointerId = ev.getPointerId(idx)
+        val x = ev.getX(idx)
+        val y = ev.getY(idx)
 
         when (action) {
-            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+            MotionEvent.ACTION_DOWN -> {
+                // Limpieza defensiva si algún OEM omitió un ACTION_UP previo.
+                if (ev.pointerCount == 1) {
+                    clearOrphanedPointers()
+                }
+                assignPointer(pointerId, x, y)
+            }
+
+            MotionEvent.ACTION_POINTER_DOWN -> {
                 assignPointer(pointerId, x, y)
             }
 
@@ -390,15 +463,28 @@ class ControlsView(context: Context) : View(context) {
             }
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                val isCanceled = action == MotionEvent.ACTION_POINTER_UP &&
+                    (ev.flags and MotionEvent.FLAG_CANCELED) != 0
                 val slot = findPointerSlot(pointerId)
                 if (slot >= 0) {
-                    releasePointerSlot(slot, ev.getX(idx), ev.getY(idx))
+                    releasePointerSlot(slot, x, y, canceled = isCanceled)
                 }
             }
         }
 
         dispatchAggregatedState()
         return true
+    }
+
+    private fun clearOrphanedPointers() {
+        for (i in 0 until maxPointers) {
+            ptrIds[i] = MotionEvent.INVALID_POINTER_ID
+            ptrKinds[i] = KIND_NONE
+            ptrCtrlIndices[i] = -1
+            ptrMasks[i] = 0
+            ptrDsTouch[i] = false
+        }
+        activeQuickMask = 0
     }
 
     private fun assignPointer(pid: Int, x: Float, y: Float) {
@@ -413,7 +499,7 @@ class ControlsView(context: Context) : View(context) {
             val dpad = dpadControl
             if (dpad != null && dpad.touchRectPx.contains(x, y)) {
                 ptrKinds[slot] = KIND_DPAD
-                ptrMasks[slot] = DpadInputHandler.computeDirectionMask(x, y, dpad.touchRectPx)
+                ptrMasks[slot] = DpadInputHandler.computeDirectionMask(x, y, dpad.touchRectPx, dpadDeadzoneRatio)
                 return
             }
 
@@ -432,15 +518,16 @@ class ControlsView(context: Context) : View(context) {
                 return
             }
 
-            // 3) Resto de botones físicos o íconos rápidos
-            for (i in orderedControls.indices) {
+            // 3) Resto de botones físicos o íconos rápidos (orden inverso: el dibujado encima recibe el toque)
+            for (i in orderedControls.lastIndex downTo 0) {
                 val c = orderedControls[i]
                 if (c.id == ControlId.DPAD || c.shape == ControlShape.CIRCLE) continue
                 if (hitsControl(c, x, y)) {
                     if (c.shape == ControlShape.ICON) {
                         ptrKinds[slot] = KIND_QUICK_ACTION
                         ptrCtrlIndices[slot] = i
-                        activeQuickPressed = c.id
+                        ptrMasks[slot] = 1 shl c.id.ordinal
+                        recomputeQuickMask()
                         invalidateControl(c.id)
                     } else {
                         ptrKinds[slot] = KIND_DS_BUTTON
@@ -468,7 +555,7 @@ class ControlsView(context: Context) : View(context) {
         when (ptrKinds[slot]) {
             KIND_DPAD -> {
                 val dpad = dpadControl ?: return
-                ptrMasks[slot] = DpadInputHandler.computeDirectionMask(x, y, dpad.touchRectPx)
+                ptrMasks[slot] = DpadInputHandler.computeDirectionMask(x, y, dpad.touchRectPx, dpadDeadzoneRatio)
             }
 
             KIND_ABXY -> {
@@ -485,9 +572,13 @@ class ControlsView(context: Context) : View(context) {
                 val idx = ptrCtrlIndices[slot]
                 if (idx in orderedControls.indices) {
                     val c = orderedControls[idx]
-                    val nextPressed = if (hitsControl(c, x, y)) c.id else null
-                    if (activeQuickPressed != nextPressed) {
-                        activeQuickPressed = nextPressed
+                    val bit = 1 shl c.id.ordinal
+                    val hit = hitsControl(c, x, y)
+                    val prev = ptrMasks[slot]
+                    val next = if (hit) bit else 0
+                    if (prev != next) {
+                        ptrMasks[slot] = next
+                        recomputeQuickMask()
                         invalidateControl(c.id)
                     }
                 }
@@ -503,15 +594,21 @@ class ControlsView(context: Context) : View(context) {
         }
     }
 
-    private fun releasePointerSlot(slot: Int, x: Float, y: Float) {
+    private fun releasePointerSlot(slot: Int, x: Float, y: Float, canceled: Boolean) {
         val releasedKind = ptrKinds[slot]
+        val releasedCtrlIdx = ptrCtrlIndices[slot]
+        ptrIds[slot] = MotionEvent.INVALID_POINTER_ID
+        ptrKinds[slot] = KIND_NONE
+        ptrCtrlIndices[slot] = -1
+        ptrMasks[slot] = 0
+        ptrDsTouch[slot] = false
+
         if (releasedKind == KIND_QUICK_ACTION) {
-            val idx = ptrCtrlIndices[slot]
-            if (idx in orderedControls.indices) {
-                val c = orderedControls[idx]
-                activeQuickPressed = null
+            recomputeQuickMask()
+            if (releasedCtrlIdx in orderedControls.indices) {
+                val c = orderedControls[releasedCtrlIdx]
                 invalidateControl(c.id)
-                if (hitsControl(c, x, y)) {
+                if (!canceled && hitsControl(c, x, y)) {
                     if (hapticEnabled) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     when (c.id) {
                         ControlId.BTN_PAUSE -> listener?.onPauseRequested()
@@ -522,27 +619,18 @@ class ControlsView(context: Context) : View(context) {
                 }
             }
         }
-        if (releasedKind == KIND_TOUCHSCREEN) {
-            pendingTouchRelease = true
-            touchReleaseHandler.removeCallbacksAndMessages(null)
-            touchReleaseHandler.postDelayed({
-                pendingTouchRelease = false
-                ptrDsTouch[slot] = false
-                lastTouchDown = false
-                lastTouchX = 0f
-                lastTouchY = 0f
-                listener?.onTouchScreen(0f, 0f, false)
-            }, 50)
+    }
+
+    private fun recomputeQuickMask() {
+        var mask = 0
+        for (i in 0 until maxPointers) {
+            if (ptrIds[i] == MotionEvent.INVALID_POINTER_ID || ptrKinds[i] != KIND_QUICK_ACTION) continue
+            mask = mask or ptrMasks[i]
         }
-        ptrIds[slot] = MotionEvent.INVALID_POINTER_ID
-        ptrKinds[slot] = KIND_NONE
-        ptrCtrlIndices[slot] = -1
-        ptrMasks[slot] = 0
-        ptrDsTouch[slot] = false
+        activeQuickMask = mask
     }
 
     private fun dispatchAggregatedState() {
-        if (pendingTouchRelease) return
         var newMask = 0
         var touchDown = false
         var touchX = 0f
@@ -550,7 +638,9 @@ class ControlsView(context: Context) : View(context) {
 
         for (i in 0 until maxPointers) {
             if (ptrIds[i] == MotionEvent.INVALID_POINTER_ID) continue
-            newMask = newMask or ptrMasks[i]
+            if (ptrKinds[i] != KIND_QUICK_ACTION) {
+                newMask = newMask or ptrMasks[i]
+            }
             if (ptrDsTouch[i]) {
                 touchDown = true
                 touchX = ptrDsX[i]
@@ -623,11 +713,14 @@ class ControlsView(context: Context) : View(context) {
         dpadLeftArrow.reset()
         dpadRightArrow.reset()
 
-        val cornerR = 6f * density
-        dpadFillPaint.pathEffect = CornerPathEffect(cornerR)
-        dpadStrokePaint.pathEffect = CornerPathEffect(cornerR)
-        strokePaint.strokeWidth = 1.6f * density
-        dpadStrokePaint.strokeWidth = 1.6f * density
+        if (density != lastGeometryDensity) {
+            lastGeometryDensity = density
+            val cornerR = 6f * density
+            dpadFillPaint.pathEffect = CornerPathEffect(cornerR)
+            dpadStrokePaint.pathEffect = CornerPathEffect(cornerR)
+            strokePaint.strokeWidth = 1.6f * density
+            dpadStrokePaint.strokeWidth = 1.6f * density
+        }
 
         dpadControl?.let { dpad ->
             val r = dpad.visualRectPx
@@ -669,11 +762,14 @@ class ControlsView(context: Context) : View(context) {
                 ControlId.BTN_SWAP_SCREENS -> setDrawableBounds(swapScreensDrawable, vr)
                 else -> Unit
             }
-            textPaint.textSize = when (c.id) {
+            val size = when (c.id) {
                 ControlId.BTN_START, ControlId.BTN_SELECT -> vr.height * 0.44f
                 ControlId.BTN_L, ControlId.BTN_R -> vr.height * 0.42f
                 else -> vr.height * 0.46f
             }
+            cachedTextSizes[i] = size
+            cachedCornerRadii[i] = min(vr.width, vr.height) * 0.5f
+            textPaint.textSize = size
             val fm = textPaint.fontMetrics
             textBaselineOffsets[i] = -(fm.ascent + fm.descent) * 0.5f
         }
@@ -688,20 +784,61 @@ class ControlsView(context: Context) : View(context) {
 
     private fun setDrawableBounds(drawable: Drawable?, vr: LayoutRect) {
         if (drawable == null) return
-        val iconSize = (min(vr.width, vr.height) * 0.58f).roundToInt()
+        val iconSize = (min(vr.width, vr.height) * 0.58f).roundToInt().coerceAtLeast(1)
         val left = (vr.centerX - iconSize * 0.5f).roundToInt()
         val top = (vr.centerY - iconSize * 0.5f).roundToInt()
         drawable.setBounds(left, top, left + iconSize, top + iconSize)
     }
 
     private fun invalidateChangedControls(changedMask: Int) {
-        if (changedMask != 0) {
+        if (changedMask == 0) return
+        val pad = ((layoutOutput?.density ?: resources.displayMetrics.density) * 6f).roundToInt()
+        var foundAny = false
+        for (i in orderedControls.indices) {
+            val c = orderedControls[i]
+            val controlMask = if (c.id == ControlId.DPAD) DPAD_ALL_BITS else dsButtonMaskFor(c.id)
+            if ((changedMask and controlMask) != 0) {
+                val r = visualRects[i]
+                if (!foundAny) {
+                    dirtyRect.set(
+                        r.left.roundToInt() - pad,
+                        r.top.roundToInt() - pad,
+                        r.right.roundToInt() + pad,
+                        r.bottom.roundToInt() + pad,
+                    )
+                    foundAny = true
+                } else {
+                    dirtyRect.union(
+                        r.left.roundToInt() - pad,
+                        r.top.roundToInt() - pad,
+                        r.right.roundToInt() + pad,
+                        r.bottom.roundToInt() + pad,
+                    )
+                }
+            }
+        }
+        if (foundAny) {
+            invalidate(dirtyRect)
+        } else {
             invalidate()
         }
     }
 
-    private fun invalidateControl(@Suppress("UNUSED_PARAMETER") id: ControlId) {
-        invalidate()
+    private fun invalidateControl(id: ControlId) {
+        val pad = ((layoutOutput?.density ?: resources.displayMetrics.density) * 6f).roundToInt()
+        for (i in orderedControls.indices) {
+            if (orderedControls[i].id == id) {
+                val r = visualRects[i]
+                dirtyRect.set(
+                    r.left.roundToInt() - pad,
+                    r.top.roundToInt() - pad,
+                    r.right.roundToInt() + pad,
+                    r.bottom.roundToInt() + pad,
+                )
+                invalidate(dirtyRect)
+                return
+            }
+        }
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -752,7 +889,7 @@ class ControlsView(context: Context) : View(context) {
                 }
 
                 if (c.shape == ControlShape.ICON) {
-                    val isIconPressed = activeQuickPressed == c.id ||
+                    val isIconPressed = (activeQuickMask and (1 shl c.id.ordinal)) != 0 ||
                         (c.id == ControlId.BTN_FAST_FORWARD && fastForwardActive)
                     fillPaint.color = if (editorMode) {
                         if (isIconPressed) editorPressedFillColor else editorFillColor
@@ -770,7 +907,7 @@ class ControlsView(context: Context) : View(context) {
                         Color.WHITE
                     }
                     strokePaint.alpha = strokeAlpha
-                    val rad = min(rect.width(), rect.height()) * 0.5f
+                    val rad = cachedCornerRadii[i]
                     canvas.drawCircle(rect.centerX(), rect.centerY(), rad, fillPaint)
                     canvas.drawCircle(rect.centerX(), rect.centerY(), rad, strokePaint)
 
@@ -781,7 +918,6 @@ class ControlsView(context: Context) : View(context) {
                         else -> null
                     }
                     d?.let {
-                        if (editorMode) it.setTint(editorLabelColor)
                         it.alpha = labelAlpha
                         it.draw(canvas)
                     }
@@ -789,7 +925,7 @@ class ControlsView(context: Context) : View(context) {
                         val label = labelFor(c.id)
                         if (label.isNotEmpty()) {
                             textPaint.alpha = labelAlpha
-                            textPaint.textSize = min(rect.width(), rect.height()) * 0.3f
+                            textPaint.textSize = cachedTextSizes[i]
                             canvas.drawText(label, rect.centerX(), rect.centerY() + textBaselineOffsets[i], textPaint)
                         }
                     }
@@ -816,11 +952,11 @@ class ControlsView(context: Context) : View(context) {
                 strokePaint.alpha = strokeAlpha
 
                 if (c.shape == ControlShape.CIRCLE) {
-                    val rad = min(rect.width(), rect.height()) * 0.5f
+                    val rad = cachedCornerRadii[i]
                     canvas.drawCircle(rect.centerX(), rect.centerY(), rad, fillPaint)
                     canvas.drawCircle(rect.centerX(), rect.centerY(), rad, strokePaint)
                 } else {
-                    val corner = min(rect.width(), rect.height()) * 0.5f
+                    val corner = cachedCornerRadii[i]
                     canvas.drawRoundRect(rect, corner, corner, fillPaint)
                     canvas.drawRoundRect(rect, corner, corner, strokePaint)
                 }
@@ -828,11 +964,7 @@ class ControlsView(context: Context) : View(context) {
                 val label = labelFor(c.id)
                 if (label.isNotEmpty()) {
                     textPaint.alpha = labelAlpha
-                    textPaint.textSize = when (c.id) {
-                        ControlId.BTN_START, ControlId.BTN_SELECT -> rect.height() * 0.44f
-                        ControlId.BTN_L, ControlId.BTN_R -> rect.height() * 0.42f
-                        else -> rect.height() * 0.46f
-                    }
+                    textPaint.textSize = cachedTextSizes[i]
                     canvas.drawText(label, rect.centerX(), rect.centerY() + textBaselineOffsets[i], textPaint)
                 }
             } finally {

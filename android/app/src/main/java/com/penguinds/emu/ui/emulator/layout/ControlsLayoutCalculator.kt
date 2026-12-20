@@ -241,6 +241,7 @@ object ControlsLayoutCalculator {
                 userScale = effectiveUserScale,
                 isTablet = isTablet,
                 preset = input.preset,
+                leftHanded = input.leftHanded,
             )
         } else {
             computePortrait(
@@ -248,6 +249,7 @@ object ControlsLayoutCalculator {
                 userScale = effectiveUserScale,
                 isTablet = isTablet,
                 preset = input.preset,
+                leftHanded = input.leftHanded,
             )
         }
 
@@ -359,13 +361,42 @@ object ControlsLayoutCalculator {
         return candidate.withControlSpec(resolved)
     }
 
-    fun normalizedCenter(centerX: Float, centerY: Float, safeAreaDp: LayoutRect): Pair<Float, Float> =
-        ((centerX - safeAreaDp.left) / safeAreaDp.width).coerceIn(0f, 1f) to
+    fun normalizedCenter(centerX: Float, centerY: Float, safeAreaDp: LayoutRect): Pair<Float, Float> {
+        val nx = if (safeAreaDp.width > 0f && centerX.isFinite() && safeAreaDp.left.isFinite()) {
+            ((centerX - safeAreaDp.left) / safeAreaDp.width).coerceIn(0f, 1f)
+        } else {
+            0.5f
+        }
+        val ny = if (safeAreaDp.height > 0f && centerY.isFinite() && safeAreaDp.top.isFinite()) {
             ((centerY - safeAreaDp.top) / safeAreaDp.height).coerceIn(0f, 1f)
+        } else {
+            0.5f
+        }
+        return nx to ny
+    }
 
-    fun denormalizedCenter(normalizedX: Float, normalizedY: Float, safeAreaDp: LayoutRect): Pair<Float, Float> =
-        (safeAreaDp.left + safeAreaDp.width * normalizedX.coerceIn(0f, 1f)) to
-            (safeAreaDp.top + safeAreaDp.height * normalizedY.coerceIn(0f, 1f))
+    fun denormalizedCenter(normalizedX: Float, normalizedY: Float, safeAreaDp: LayoutRect): Pair<Float, Float> {
+        val safeNx = if (normalizedX.isFinite()) normalizedX.coerceIn(0f, 1f) else 0.5f
+        val safeNy = if (normalizedY.isFinite()) normalizedY.coerceIn(0f, 1f) else 0.5f
+        return (safeAreaDp.left + safeAreaDp.width * safeNx) to
+            (safeAreaDp.top + safeAreaDp.height * safeNy)
+    }
+
+    fun sanitizePlacements(
+        placements: Map<ControlId, CustomControlPlacement>,
+    ): Map<ControlId, CustomControlPlacement> = placements.mapValues { (_, placement) ->
+        CustomControlPlacement(
+            centerX = if (placement.centerX.isFinite()) placement.centerX.coerceIn(0.05f, 0.95f) else 0.5f,
+            centerY = if (placement.centerY.isFinite()) placement.centerY.coerceIn(0.05f, 0.95f) else 0.5f,
+            scale = if (placement.scale.isFinite()) placement.scale.coerceIn(MIN_COMPONENT_SCALE, MAX_COMPONENT_SCALE) else 1f,
+            alpha = if (placement.alpha.isFinite()) {
+                if (placement.visible) placement.alpha.coerceIn(0.15f, 1f) else placement.alpha.coerceIn(0f, 1f)
+            } else {
+                1f
+            },
+            visible = placement.visible,
+        )
+    }
 
     fun controlGroupBounds(controls: Collection<PlacedControl>): LayoutRect {
         require(controls.isNotEmpty())
@@ -374,6 +405,16 @@ object ControlsLayoutCalculator {
             top = controls.minOf { min(it.visualRectDp.top, it.touchRectDp.top) },
             right = controls.maxOf { max(it.visualRectDp.right, it.touchRectDp.right) },
             bottom = controls.maxOf { max(it.visualRectDp.bottom, it.touchRectDp.bottom) },
+        )
+    }
+
+    fun controlGroupBoundsPx(controls: Collection<PlacedControl>): LayoutRect {
+        require(controls.isNotEmpty())
+        return LayoutRect(
+            left = controls.minOf { min(it.visualRectPx.left, it.touchRectPx.left) },
+            top = controls.minOf { min(it.visualRectPx.top, it.touchRectPx.top) },
+            right = controls.maxOf { max(it.visualRectPx.right, it.touchRectPx.right) },
+            bottom = controls.maxOf { max(it.visualRectPx.bottom, it.touchRectPx.bottom) },
         )
     }
 
@@ -500,31 +541,31 @@ object ControlsLayoutCalculator {
         }
         var y = snapToGridDp(minY, step)
         while (y <= maxY + 0.001f) {
-            var x = snapToGridDp(minX, step)
-            while (x <= maxX + 0.001f) {
-                val positioned = translateControlGroup(
-                    clamped,
-                    x - candidateBounds.centerX,
-                    y - candidateBounds.centerY,
-                )
-                val dx = x - candidateBounds.centerX
-                val dy = y - candidateBounds.centerY
-                val distanceSquared = dx * dx + dy * dy
-                if (
-                    distanceSquared < bestDistanceSquared &&
-                    isControlGroupPlacementValid(
-                        positioned,
-                        otherControls,
-                        safeAreaDp,
-                        screensDp,
-                        isOverlayMode,
-                        marginDp,
-                    )
-                ) {
-                    best = positioned
-                    bestDistanceSquared = distanceSquared
+            val dy = y - candidateBounds.centerY
+            val dySq = dy * dy
+            if (dySq < bestDistanceSquared) {
+                var x = snapToGridDp(minX, step)
+                while (x <= maxX + 0.001f) {
+                    val dx = x - candidateBounds.centerX
+                    val distanceSquared = dx * dx + dySq
+                    if (distanceSquared < bestDistanceSquared) {
+                        val positioned = translateControlGroup(clamped, dx, dy)
+                        if (
+                            isControlGroupPlacementValid(
+                                positioned,
+                                otherControls,
+                                safeAreaDp,
+                                screensDp,
+                                isOverlayMode,
+                                marginDp,
+                            )
+                        ) {
+                            best = positioned
+                            bestDistanceSquared = distanceSquared
+                        }
+                    }
+                    x += step
                 }
-                x += step
             }
             y += step
         }
@@ -536,7 +577,7 @@ object ControlsLayoutCalculator {
         val dy = centerY - control.touchRectDp.centerY
         val visualRect = control.visualRectDp.translated(dx, dy)
         val touchRect = control.touchRectDp.translated(dx, dy)
-        val density = (control.visualRectPx.width / control.visualRectDp.width).coerceAtLeast(0.75f)
+        val density = safeDensityFrom(control)
         return control.copy(
             visualRectDp = visualRect,
             touchRectDp = touchRect,
@@ -544,6 +585,18 @@ object ControlsLayoutCalculator {
             touchRectPx = touchRect.toPx(density),
             circleCenterDp = control.circleCenterDp?.let { (x, y) -> (x + dx) to (y + dy) },
         )
+    }
+
+    private fun safeDensityFrom(control: PlacedControl): Float {
+        if (control.visualRectDp.width > 0f) {
+            val ratio = control.visualRectPx.width / control.visualRectDp.width
+            if (ratio.isFinite() && ratio > 0f) return ratio.coerceAtLeast(0.75f)
+        }
+        if (control.touchRectDp.width > 0f) {
+            val ratio = control.touchRectPx.width / control.touchRectDp.width
+            if (ratio.isFinite() && ratio > 0f) return ratio.coerceAtLeast(0.75f)
+        }
+        return 1f
     }
 
     private fun translateControlGroup(
@@ -601,6 +654,7 @@ object ControlsLayoutCalculator {
         density: Float,
         componentScales: Map<ControlId, Float> = emptyMap(),
     ): Float {
+        if (controls.size <= 1) return scale
         val bounds = controlGroupBounds(controls)
         val baseCenterX = bounds.centerX
         val baseCenterY = bounds.centerY
@@ -657,7 +711,7 @@ object ControlsLayoutCalculator {
     )
 
     private fun PlacedControl.withControlSpec(spec: ControlSpec): PlacedControl {
-        val density = (visualRectPx.width / visualRectDp.width).coerceAtLeast(0.75f)
+        val density = safeDensityFrom(this)
         return copy(
             visualRectDp = spec.visualRect,
             touchRectDp = spec.touchRect,
@@ -713,20 +767,22 @@ object ControlsLayoutCalculator {
         var y = snapToGridDp(minY, step)
 
         while (y <= maxY + 0.001f) {
-            var x = snapToGridDp(minX, step)
-            while (x <= maxX + 0.001f) {
-                val positioned = translateSpec(clamped, x, y)
-                val dx = x - centerX
-                val dy = y - centerY
-                val distanceSquared = dx * dx + dy * dy
-                if (
-                    distanceSquared < bestDistanceSquared &&
-                    isSpecPlacementValid(positioned, otherControls, safeAreaDp, screensDp, isOverlayMode)
-                ) {
-                    best = positioned
-                    bestDistanceSquared = distanceSquared
+            val dy = y - centerY
+            val dySq = dy * dy
+            if (dySq < bestDistanceSquared) {
+                var x = snapToGridDp(minX, step)
+                while (x <= maxX + 0.001f) {
+                    val dx = x - centerX
+                    val distanceSquared = dx * dx + dySq
+                    if (distanceSquared < bestDistanceSquared) {
+                        val positioned = translateSpec(clamped, x, y)
+                        if (isSpecPlacementValid(positioned, otherControls, safeAreaDp, screensDp, isOverlayMode)) {
+                            best = positioned
+                            bestDistanceSquared = distanceSquared
+                        }
+                    }
+                    x += step
                 }
-                x += step
             }
             y += step
         }
@@ -794,24 +850,25 @@ object ControlsLayoutCalculator {
         sysPx: EdgeInsetsPx,
         gestPx: EdgeInsetsPx,
     ): LayoutRect {
-        val sysL = sysPx.left / density
-        val sysT = sysPx.top / density
-        val sysR = sysPx.right / density
-        val sysB = sysPx.bottom / density
+        val sysL = sysPx.left.coerceAtLeast(0) / density
+        val sysT = sysPx.top.coerceAtLeast(0) / density
+        val sysR = sysPx.right.coerceAtLeast(0) / density
+        val sysB = sysPx.bottom.coerceAtLeast(0) / density
 
-        val gestT = gestPx.top / density
+        val gestT = gestPx.top.coerceAtLeast(0) / density
+        val gestB = gestPx.bottom.coerceAtLeast(0) / density
 
         val sideMarginBase = max(6f, 0.02f * winW)
         val left = maxOf(sysL, sideMarginBase)
         val right = winW - maxOf(sysR, sideMarginBase)
         val top = maxOf(sysT, gestT, 8f)
-        val bottom = winH - maxOf(sysB, MIN_BOTTOM_MARGIN_DP)
+        val bottom = winH - maxOf(sysB, gestB, MIN_BOTTOM_MARGIN_DP)
 
         return LayoutRect(
-            left = left.coerceAtMost(winW * 0.45f),
-            top = top.coerceAtMost(winH * 0.45f),
-            right = right.coerceAtLeast(left + 1f),
-            bottom = bottom.coerceAtLeast(top + 1f),
+            left = left.coerceIn(0f, winW * 0.45f),
+            top = top.coerceIn(0f, winH * 0.45f),
+            right = right.coerceAtLeast(left + 1f).coerceAtMost(winW),
+            bottom = bottom.coerceAtLeast(top + 1f).coerceAtMost(winH),
         )
     }
 
@@ -820,6 +877,7 @@ object ControlsLayoutCalculator {
         userScale: Float,
         isTablet: Boolean,
         preset: LayoutPreset,
+        leftHanded: Boolean,
     ): InternalLayout {
         val maxScreenW = if (isTablet) min(safe.width, TABLET_MAX_SCREEN_W_DP) else safe.width
         val screenGapBelow = MIN_GROUP_GAP_DP
@@ -861,16 +919,19 @@ object ControlsLayoutCalculator {
                         preset = preset,
                         compactMode = compact,
                     )
-                    if (placed != null && isSetValid(safe, listOf(upper, lower), placed.values, isOverlay = false)) {
-                        return InternalLayout(
-                            upperScreen = upper,
-                            lowerScreen = lower,
-                            controls = placed,
-                            isOverlayMode = false,
-                            isCompactMode = compact,
-                            isSideBySide = false,
-                            appliedScale = (totalScale / userScale).coerceIn(MIN_SCALE_FACTOR, 1.0f),
-                        )
+                    if (placed != null) {
+                        val candidate = if (leftHanded) mirrorControlsHorizontally(placed, safe) else placed
+                        if (isSetValid(safe, listOf(upper, lower), candidate.values, isOverlay = false)) {
+                            return InternalLayout(
+                                upperScreen = upper,
+                                lowerScreen = lower,
+                                controls = placed,
+                                isOverlayMode = false,
+                                isCompactMode = compact,
+                                isSideBySide = false,
+                                appliedScale = (totalScale / userScale).coerceIn(MIN_SCALE_FACTOR, 1.0f),
+                            )
+                        }
                     }
                 }
             }
@@ -902,22 +963,31 @@ object ControlsLayoutCalculator {
                         preset = preset,
                         compactMode = compact,
                     )
-                    if (placed != null && isSetValid(safe, listOf(upper, lower), placed.values, isOverlay = false)) {
-                        return InternalLayout(
-                            upperScreen = upper,
-                            lowerScreen = lower,
-                            controls = placed,
-                            isOverlayMode = false,
-                            isCompactMode = compact,
-                            isSideBySide = false,
-                            appliedScale = (totalScale / userScale).coerceIn(MIN_SCALE_FACTOR, 1.0f),
-                        )
+                    if (placed != null) {
+                        val candidate = if (leftHanded) mirrorControlsHorizontally(placed, safe) else placed
+                        if (isSetValid(safe, listOf(upper, lower), candidate.values, isOverlay = false)) {
+                            return InternalLayout(
+                                upperScreen = upper,
+                                lowerScreen = lower,
+                                controls = placed,
+                                isOverlayMode = false,
+                                isCompactMode = compact,
+                                isSideBySide = false,
+                                appliedScale = (totalScale / userScale).coerceIn(MIN_SCALE_FACTOR, 1.0f),
+                            )
+                        }
                     }
                 }
             }
         }
 
-        error("Unable to place portrait screens and controls inside the safe area")
+        return fallbackOverlayLayout(
+            safe = safe,
+            userScale = userScale,
+            isTablet = isTablet,
+            preset = preset,
+            sideBySide = false,
+        )
     }
 
     private fun tryLayoutPortraitControls(
@@ -1049,6 +1119,7 @@ object ControlsLayoutCalculator {
         userScale: Float,
         isTablet: Boolean,
         preset: LayoutPreset,
+        leftHanded: Boolean,
     ): InternalLayout {
         for (totalScale in buildScaleCandidates(userScale, isTablet)) {
             val m = computeControlMetrics(safe.width * 0.45f, totalScale, isTablet)
@@ -1183,7 +1254,8 @@ object ControlsLayoutCalculator {
                 startTouch,
             )
 
-            if (isSetValid(safe, listOf(leftScreen, rightScreen), map.values, isOverlay = false)) {
+            val candidate = if (leftHanded) mirrorControlsHorizontally(map, safe) else map
+            if (isSetValid(safe, listOf(leftScreen, rightScreen), candidate.values, isOverlay = false)) {
                 return InternalLayout(
                     upperScreen = leftScreen,
                     lowerScreen = rightScreen,
@@ -1196,7 +1268,90 @@ object ControlsLayoutCalculator {
             }
         }
 
-        error("Unable to place landscape screens and controls inside the safe area")
+        return fallbackOverlayLayout(
+            safe = safe,
+            userScale = userScale,
+            isTablet = isTablet,
+            preset = preset,
+            sideBySide = true,
+        )
+    }
+
+    /**
+     * Red de seguridad para ventanas extremas (split-screen, pop-up view, plegables compactos):
+     * garantiza pantallas y controles dentro del área segura sin lanzar excepciones.
+     */
+    private fun fallbackOverlayLayout(
+        safe: LayoutRect,
+        userScale: Float,
+        isTablet: Boolean,
+        preset: LayoutPreset,
+        sideBySide: Boolean,
+    ): InternalLayout {
+        val (upper, lower) = if (sideBySide) {
+            val scale = min(
+                ((safe.width - SCREEN_GAP_DP).coerceAtLeast(2f)) / (DS_W * 2f),
+                safe.height / DS_H,
+            ).coerceAtLeast(0.05f)
+            val w = DS_W * scale
+            val h = DS_H * scale
+            val startX = safe.centerX - (w * 2f + SCREEN_GAP_DP) * 0.5f
+            val startY = safe.centerY - h * 0.5f
+            val left = LayoutRect(startX, startY, startX + w, startY + h)
+            val right = LayoutRect(left.right + SCREEN_GAP_DP, startY, left.right + SCREEN_GAP_DP + w, startY + h)
+            left to right
+        } else {
+            val scale = min(
+                safe.width / DS_W,
+                ((safe.height - SCREEN_GAP_DP).coerceAtLeast(2f)) / DS_STACKED_H,
+            ).coerceAtLeast(0.05f)
+            val w = DS_W * scale
+            val h = DS_H * scale
+            val startX = safe.centerX - w * 0.5f
+            val startY = safe.centerY - (h * 2f + SCREEN_GAP_DP) * 0.5f
+            val top = LayoutRect(startX, startY, startX + w, startY + h)
+            val bot = LayoutRect(startX, top.bottom + SCREEN_GAP_DP, startX + w, top.bottom + SCREEN_GAP_DP + h)
+            top to bot
+        }
+        val overlayControls = layoutCornerOverlay(safe, userScale, isTablet, preset)
+            .ifEmpty { emergencyMinimalControls(safe) }
+            .mapValues { (_, spec) -> clampSpecToSafeArea(spec, safe) }
+        return InternalLayout(
+            upperScreen = upper,
+            lowerScreen = lower,
+            controls = overlayControls,
+            isOverlayMode = true,
+            isCompactMode = true,
+            isSideBySide = sideBySide,
+            appliedScale = MIN_SCALE_FACTOR,
+        )
+    }
+
+    private fun emergencyMinimalControls(safe: LayoutRect): Map<ControlId, ControlSpec> {
+        val m = computeControlMetrics(min(safe.width * 0.55f, 360f), MIN_SCALE_FACTOR, isTablet = false)
+        val map = LinkedHashMap<ControlId, ControlSpec>(12)
+        val topY = (safe.top + m.lrTouchH * 0.5f).coerceAtMost(safe.centerY)
+        val botY = (safe.bottom - m.dpadSide * 0.5f).coerceAtLeast(safe.centerY)
+        val lTouch = LayoutRect.centered(safe.left + m.lrTouchW * 0.5f, topY, m.lrTouchW, m.lrTouchH)
+        val rTouch = LayoutRect.centered(safe.right - m.lrTouchW * 0.5f, topY, m.lrTouchW, m.lrTouchH)
+        map[ControlId.BTN_L] = ControlSpec(ControlId.BTN_L, ControlShape.PILL, LayoutRect.centered(lTouch.centerX, lTouch.centerY, m.lrVisW, m.lrVisH), lTouch)
+        map[ControlId.BTN_R] = ControlSpec(ControlId.BTN_R, ControlShape.PILL, LayoutRect.centered(rTouch.centerX, rTouch.centerY, m.lrVisW, m.lrVisH), rTouch)
+        val iconIds = listOf(ControlId.BTN_PAUSE, ControlId.BTN_FAST_FORWARD, ControlId.BTN_SWAP_SCREENS)
+        iconIds.forEachIndexed { idx, id ->
+            val fraction = (idx + 1f) / (iconIds.size + 1f)
+            val cx = safe.left + safe.width * fraction
+            val t = LayoutRect.centered(cx, topY, m.iconTouchSize, m.iconTouchSize)
+            val v = LayoutRect.centered(cx, topY, m.iconVisSize, m.iconVisSize)
+            map[id] = ControlSpec(id, ControlShape.ICON, v, t)
+        }
+        val dpad = LayoutRect.centered(safe.left + m.dpadSide * 0.5f, botY, m.dpadSide, m.dpadSide)
+        map[ControlId.DPAD] = ControlSpec(ControlId.DPAD, ControlShape.DPAD, dpad, dpad)
+        addDiamondControls(map, (safe.right - m.diamondHalfSpan).coerceAtLeast(safe.centerX), botY, m)
+        val sel = LayoutRect.centered(safe.centerX - m.sysTouchW * 0.55f, safe.bottom - m.sysTouchH * 0.5f, m.sysTouchW, m.sysTouchH)
+        val sta = LayoutRect.centered(safe.centerX + m.sysTouchW * 0.55f, safe.bottom - m.sysTouchH * 0.5f, m.sysTouchW, m.sysTouchH)
+        map[ControlId.BTN_SELECT] = ControlSpec(ControlId.BTN_SELECT, ControlShape.PILL, LayoutRect.centered(sel.centerX, sel.centerY, m.sysVisW, m.sysVisH), sel)
+        map[ControlId.BTN_START] = ControlSpec(ControlId.BTN_START, ControlShape.PILL, LayoutRect.centered(sta.centerX, sta.centerY, m.sysVisW, m.sysVisH), sta)
+        return map
     }
 
     private fun tryLayoutLandscapeWings(
@@ -1550,42 +1705,41 @@ object ControlsLayoutCalculator {
         buttonScale: Float,
     ): Map<ControlId, ControlSpec> {
         val result = defaults.toMutableMap()
-        val globalScale = buttonScale.coerceIn(MIN_COMPONENT_SCALE, MAX_COMPONENT_SCALE)
+        val globalScale = if (buttonScale.isFinite()) buttonScale.coerceIn(MIN_COMPONENT_SCALE, MAX_COMPONENT_SCALE) else 1f
 
-        for (group in ControlGroupId.entries) {
-            if (group.members.any { customs[it]?.hidden == true }) {
-                group.members.forEach { result.remove(it) }
-            }
-        }
+        // Ocultar cada control explícitamente marcado como oculto sin hacer desaparecer hermanos por error.
         customs.forEach { (id, custom) ->
-            if (ControlGroupId.forControl(id) == null && custom.hidden) result.remove(id)
+            if (custom.hidden) result.remove(id)
         }
 
         val minScale = MIN_COMPONENT_SCALE
         val maxScale = MAX_COMPONENT_SCALE
         for (group in ControlGroupId.entries) {
             if (group == ControlGroupId.MENU && group.members.all { customs[it] != null }) continue
-            val anchorId = group.placementKey.takeIf { customs[it] != null }
-                ?: group.members.firstOrNull { customs[it] != null }
+            val presentMembers = group.members.filter { result.containsKey(it) }
+            if (presentMembers.isEmpty()) continue
+            val anchorId = group.placementKey.takeIf { customs[it]?.hidden == false && it in presentMembers }
+                ?: presentMembers.firstOrNull { customs[it]?.hidden == false }
             val custom = anchorId?.let(customs::get)
-            val baseControls = group.members.mapNotNull { id -> result[id]?.toPlacedControl(density)?.let { id to it } }
+            val baseControls = presentMembers.mapNotNull { id -> result[id]?.toPlacedControl(density)?.let { id to it } }
                 .toMap()
-            if (baseControls.size != group.members.size) continue
-            val hasLegacyIndividualSizes = group.members.any {
-                it != group.placementKey && customs[it] != null
+            if (baseControls.isEmpty()) continue
+            val hasLegacyIndividualSizes = presentMembers.any {
+                it != group.placementKey && customs[it]?.hidden == false
             }
-            val baseGroupScale = customs[group.placementKey]?.scale ?: 1f
-            val groupScales = group.members.associateWith { id ->
+            val baseGroupScale = customs[group.placementKey]?.scale?.takeIf(Float::isFinite) ?: 1f
+            val groupScales = presentMembers.associateWith { id ->
+                val rawCustomScale = customs[id]?.scale?.takeIf(Float::isFinite)
                 val defaultScale = if (hasLegacyIndividualSizes && id != group.placementKey) {
-                    customs[id]?.scale ?: 1f
+                    rawCustomScale ?: 1f
                 } else {
-                    customs[id]?.scale ?: baseGroupScale
+                    rawCustomScale ?: baseGroupScale
                 }
-                (componentScales[id] ?: defaultScale).coerceIn(minScale, maxScale)
+                val resolvedIndividual = componentScales[id]?.takeIf(Float::isFinite) ?: defaultScale
+                resolvedIndividual.coerceIn(minScale, maxScale)
             }
             val hasIndividualScales = groupScales.values.distinct().size > 1
-            if (custom?.hidden == true) continue
-            if (custom == null && globalScale == 1f && group.members.none { it in componentScales }) continue
+            if (custom == null && globalScale == 1f && presentMembers.none { it in componentScales }) continue
             val scale = if (hasIndividualScales) {
                 ((if (hasLegacyIndividualSizes) 1f else baseGroupScale) * globalScale)
                     .coerceIn(minScale, maxScale)
@@ -1598,17 +1752,20 @@ object ControlsLayoutCalculator {
                 emptyMap()
             }
             val baseBounds = controlGroupBounds(baseControls.values)
-            val centerScale = if (hasLegacyIndividualSizes) 1f else custom?.scale ?: 1f
+            val centerScale = if (hasLegacyIndividualSizes) 1f else custom?.scale?.takeIf(Float::isFinite) ?: 1f
             val centerX = custom?.let {
-                val targetX = safe.left + it.normalizedCenterX.coerceIn(0f, 1f) * safe.width
+                val safeNx = if (it.normalizedCenterX.isFinite()) it.normalizedCenterX.coerceIn(0f, 1f) else 0.5f
+                val targetX = safe.left + safeNx * safe.width
                 val anchor = baseControls.getValue(checkNotNull(anchorId))
                 targetX - (anchor.touchRectDp.centerX - baseBounds.centerX) * centerScale
             } ?: baseBounds.centerX
             val centerY = custom?.let {
-                val targetY = safe.top + it.normalizedCenterY.coerceIn(0f, 1f) * safe.height
+                val safeNy = if (it.normalizedCenterY.isFinite()) it.normalizedCenterY.coerceIn(0f, 1f) else 0.5f
+                val targetY = safe.top + safeNy * safe.height
                 val anchor = baseControls.getValue(checkNotNull(anchorId))
                 targetY - (anchor.touchRectDp.centerY - baseBounds.centerY) * centerScale
             } ?: baseBounds.centerY
+            val safeAlpha = custom?.alpha?.takeIf(Float::isFinite)?.coerceIn(0.15f, 1f) ?: 1f
             val candidate = scaleControlGroup(
                 baseControls,
                 centerX,
@@ -1617,7 +1774,7 @@ object ControlsLayoutCalculator {
                 density,
                 scaledComponentScales,
             ).mapValues { (_, control) ->
-                control.copy(alpha = (custom?.alpha ?: 1f).coerceIn(0.15f, 1f))
+                control.copy(alpha = safeAlpha)
             }
             val clamped = clampControlGroupToSafeArea(candidate, safe, 0.5f / density)
             clamped.forEach { (id, control) -> result[id] = control.toControlSpec() }
@@ -1632,12 +1789,17 @@ object ControlsLayoutCalculator {
             if (custom?.hidden == true) continue
             if (custom == null && globalScale == 1f && id !in componentScales) continue
             val base = result[id] ?: continue
-            val s = ((componentScales[id] ?: custom?.scale ?: 1f) * globalScale).coerceIn(minScale, maxScale)
+            val rawScale = (componentScales[id] ?: custom?.scale ?: 1f).takeIf(Float::isFinite) ?: 1f
+            val s = (rawScale * globalScale).coerceIn(minScale, maxScale)
 
-            val cx = custom?.let { safe.left + it.normalizedCenterX.coerceIn(0f, 1f) * safe.width }
-                ?: base.touchRect.centerX
-            val cy = custom?.let { safe.top + it.normalizedCenterY.coerceIn(0f, 1f) * safe.height }
-                ?: base.touchRect.centerY
+            val cx = custom?.let {
+                val safeNx = if (it.normalizedCenterX.isFinite()) it.normalizedCenterX.coerceIn(0f, 1f) else 0.5f
+                safe.left + safeNx * safe.width
+            } ?: base.touchRect.centerX
+            val cy = custom?.let {
+                val safeNy = if (it.normalizedCenterY.isFinite()) it.normalizedCenterY.coerceIn(0f, 1f) else 0.5f
+                safe.top + safeNy * safe.height
+            } ?: base.touchRect.centerY
 
             val newVisW = base.visualRect.width * s
             val newVisH = base.visualRect.height * s
@@ -1646,9 +1808,14 @@ object ControlsLayoutCalculator {
 
             val halfTw = newTouchW * 0.5f
             val halfTh = newTouchH * 0.5f
-            val clampedCx = cx.coerceIn(safe.left + halfTw, safe.right - halfTw)
-            val clampedCy = cy.coerceIn(safe.top + halfTh, safe.bottom - halfTh)
+            val minCx = safe.left + halfTw
+            val maxCx = safe.right - halfTw
+            val minCy = safe.top + halfTh
+            val maxCy = safe.bottom - halfTh
+            val clampedCx = if (minCx <= maxCx) cx.coerceIn(minCx, maxCx) else safe.centerX
+            val clampedCy = if (minCy <= maxCy) cy.coerceIn(minCy, maxCy) else safe.centerY
 
+            val safeAlpha = custom?.alpha?.takeIf(Float::isFinite)?.coerceIn(0.15f, 1f) ?: 1f
             val newVis = LayoutRect.centered(clampedCx, clampedCy, newVisW, newVisH)
             val newTouch = LayoutRect.centered(clampedCx, clampedCy, newTouchW, newTouchH)
             val candidate = if (base.shape == ControlShape.CIRCLE) {
@@ -1660,13 +1827,13 @@ object ControlsLayoutCalculator {
                     circleCenter = clampedCx to clampedCy,
                     circleVisualR = vr,
                     circleTouchR = tr,
-                    alpha = (custom?.alpha ?: 1f).coerceIn(0.15f, 1f),
+                    alpha = safeAlpha,
                 )
             } else {
                 base.copy(
                     visualRect = newVis,
                     touchRect = newTouch,
-                    alpha = (custom?.alpha ?: 1f).coerceIn(0.15f, 1f),
+                    alpha = safeAlpha,
                 )
             }
 
@@ -1722,9 +1889,9 @@ object ControlsLayoutCalculator {
         isOverlayMode: Boolean,
     ): Boolean {
         for (scr in screens) {
-            if (!scr.isInside(safe)) return false
+            if (!scr.isInside(safe) || scr.height <= 0f) return false
             val ratio = scr.width / scr.height
-            if (abs(ratio - (DS_W / DS_H)) > 0.02f) return false
+            if (!ratio.isFinite() || abs(ratio - (DS_W / DS_H)) > 0.02f) return false
         }
         val specs = controls.map {
             ControlSpec(

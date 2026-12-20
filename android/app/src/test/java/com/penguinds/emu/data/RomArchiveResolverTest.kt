@@ -38,7 +38,28 @@ class RomArchiveResolverTest {
         assertEquals("game.nds", result.fileName)
         assertArrayEquals(romBytes, result.file.readBytes())
         assertEquals(cacheDirectory, result.file.parentFile)
-        result.file.delete()
+        result.close()
+        assertEquals(false, result.file.exists())
+    }
+
+    @Test
+    fun doesNotRemoveActiveExtractionWhenExtractingAnotherArchive() {
+        val first = RomArchiveResolver.extractSingleNds(
+            ByteArrayInputStream(createArchive("first.nds" to byteArrayOf(1, 2))),
+            cacheDirectory,
+        )
+        val second = RomArchiveResolver.extractSingleNds(
+            ByteArrayInputStream(createArchive("second.nds" to byteArrayOf(3, 4))),
+            cacheDirectory,
+        )
+        try {
+            assertEquals(true, first.file.exists())
+            assertArrayEquals(byteArrayOf(1, 2), first.file.readBytes())
+            assertArrayEquals(byteArrayOf(3, 4), second.file.readBytes())
+        } finally {
+            first.close()
+            second.close()
+        }
     }
 
     @Test
@@ -69,6 +90,27 @@ class RomArchiveResolverTest {
 
         assertEquals(RomArchiveFailure.MULTIPLE_NDS_ROMS, error.failure)
         assertEquals(0, cacheDirectory.listFiles()?.size)
+    }
+
+    @Test
+    fun removesOrphanedExtractionsButKeepsUnrelatedFiles() {
+        val orphan = java.io.File.createTempFile("rom-", ".nds", cacheDirectory).apply {
+            writeBytes(byteArrayOf(9, 9))
+        }
+        val keep = java.io.File(cacheDirectory, "session-notes.txt").apply {
+            writeText("keep")
+        }
+
+        val result = RomArchiveResolver.extractSingleNds(
+            ByteArrayInputStream(createArchive("game.nds" to byteArrayOf(1, 2, 3))),
+            cacheDirectory,
+        )
+
+        assertEquals(false, orphan.exists())
+        assertEquals(true, keep.exists())
+        assertEquals("game.nds", result.fileName)
+        result.close()
+        keep.delete()
     }
 
     private fun createArchive(vararg entries: Pair<String, ByteArray>): ByteArray {

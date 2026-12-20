@@ -12,6 +12,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.Collections
 import java.util.WeakHashMap
@@ -64,7 +67,7 @@ class RomCache(context: Context) {
     }
 
     fun saveList(directoryUri: String, roms: List<RomEntry>) {
-        runCatching {
+        val saved = runCatching {
             val arr = JSONArray()
             for (rom in roms) {
                 arr.put(
@@ -84,7 +87,13 @@ class RomCache(context: Context) {
                 put("directoryUri", directoryUri)
                 put("roms", arr)
             }
-            cacheFile.writeText(root.toString())
+            writeAtomically(cacheFile) { out ->
+                out.write(root.toString().toByteArray(Charsets.UTF_8))
+            }
+            true
+        }.getOrDefault(false)
+        if (saved) {
+            pruneOrphanIcons(roms)
         }
     }
 
@@ -93,11 +102,48 @@ class RomCache(context: Context) {
         memoryIcons.put(cacheKey, imageBitmap)
         val file = File(iconsDir, "$cacheKey.png")
         runCatching {
-            FileOutputStream(file).use { out ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            writeAtomically(file) { out ->
+                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                    throw java.io.IOException("No se pudo codificar el icono")
+                }
             }
         }
         return imageBitmap
+    }
+
+    private fun pruneOrphanIcons(roms: List<RomEntry>) {
+        val keep = HashSet<String>(roms.size * 2)
+        for (rom in roms) {
+            val key = rom.iconCacheKey?.takeIf { it.isNotBlank() } ?: continue
+            keep.add("$key.png")
+        }
+        runCatching {
+            iconsDir.listFiles()?.forEach { file ->
+                if (file.isFile && file.name.endsWith(".png") && file.name !in keep) {
+                    file.delete()
+                }
+            }
+        }
+    }
+
+    private fun writeAtomically(target: File, write: (FileOutputStream) -> Unit) {
+        target.parentFile?.mkdirs()
+        val temp = File.createTempFile("${target.name}.", ".tmp", target.parentFile)
+        try {
+            FileOutputStream(temp).use(write)
+            try {
+                Files.move(
+                    temp.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(temp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+        } finally {
+            if (temp.exists()) temp.delete()
+        }
     }
 
     fun hasIcon(cacheKey: String): Boolean =
@@ -143,7 +189,14 @@ class RomCache(context: Context) {
         fun keyFor(uriString: String, lastModified: Long, sizeBytes: Long): String {
             val digest = MessageDigest.getInstance("SHA-256")
                 .digest("$uriString|$lastModified|$sizeBytes".toByteArray())
-            return digest.take(16).joinToString("") { "%02x".format(it) }
+            val hex = "0123456789abcdef"
+            val chars = CharArray(32)
+            for (i in 0 until 16) {
+                val value = digest[i].toInt() and 0xFF
+                chars[i * 2] = hex[value ushr 4]
+                chars[i * 2 + 1] = hex[value and 0x0F]
+            }
+            return String(chars)
         }
     }
 }

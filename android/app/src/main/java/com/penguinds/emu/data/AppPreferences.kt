@@ -1,10 +1,12 @@
 package com.penguinds.emu.data
 
+import android.app.ActivityManager
 import android.content.Context
 import android.util.Log
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.DataMigration
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -99,8 +101,11 @@ class AppPreferences(private val context: Context) {
         // Video
         val INTERNAL_RESOLUTION = internalResolutionPreferenceKey
         val THREADED_RENDER = booleanPreferencesKey("threaded_render")
+        val EDGE_MARKING_ENABLED = booleanPreferencesKey("edge_marking_enabled")
         val FRAME_SKIP_MODE = stringPreferencesKey("frame_skip_mode")
         val MAX_CONSECUTIVE_FRAME_SKIPS = intPreferencesKey("max_consecutive_frame_skips")
+        val SAFE_FRAME_SKIP = booleanPreferencesKey("safe_frame_skip")
+        val LOW_END_AUTO_CONFIG_CHECKED = booleanPreferencesKey("low_end_auto_config_checked")
         val VIDEO_FILTER = stringPreferencesKey("video_filter")
         val SHOW_FPS = booleanPreferencesKey("show_fps")
         val FPS_POSITION = stringPreferencesKey("fps_position")
@@ -164,8 +169,11 @@ class AppPreferences(private val context: Context) {
             SYNC_RTC.name to Boolean::class.javaObjectType,
             INTERNAL_RESOLUTION.name to Int::class.javaObjectType,
             THREADED_RENDER.name to Boolean::class.javaObjectType,
+            EDGE_MARKING_ENABLED.name to Boolean::class.javaObjectType,
             FRAME_SKIP_MODE.name to String::class.java,
             MAX_CONSECUTIVE_FRAME_SKIPS.name to Int::class.javaObjectType,
+            SAFE_FRAME_SKIP.name to Boolean::class.javaObjectType,
+            LOW_END_AUTO_CONFIG_CHECKED.name to Boolean::class.javaObjectType,
             VIDEO_FILTER.name to String::class.java,
             SHOW_FPS.name to Boolean::class.javaObjectType,
             FPS_POSITION.name to String::class.java,
@@ -251,9 +259,12 @@ class AppPreferences(private val context: Context) {
             ControlGroupId.forControl(id)?.members ?: listOf(id)
         }
         ControlId.values().filterNot { it in activeComponentIds }.forEach { id ->
-            val hiddenPlacement = CustomControlPlacement(0.5f, 0.5f, 1f, 1f, false)
-            activePortraitPlacements[id] = hiddenPlacement
-            activeLandscapePlacements[id] = hiddenPlacement
+            val existingPortrait = activePortraitPlacements[id]
+            val existingLandscape = activeLandscapePlacements[id]
+            activePortraitPlacements[id] = existingPortrait?.copy(visible = false)
+                ?: CustomControlPlacement(0.5f, 0.5f, 1f, 1f, false)
+            activeLandscapePlacements[id] = existingLandscape?.copy(visible = false)
+                ?: CustomControlPlacement(0.5f, 0.5f, 1f, 1f, false)
         }
         PenguinDSConfig(
             themeMode = theme,
@@ -280,10 +291,10 @@ class AppPreferences(private val context: Context) {
             useJit = prefs[Keys.USE_JIT] ?: true,
             syncRtc = prefs[Keys.SYNC_RTC] ?: true,
             threadedRender = prefs[Keys.THREADED_RENDER] ?: true,
-            edgeMarkingEnabled = true,
+            edgeMarkingEnabled = prefs[Keys.EDGE_MARKING_ENABLED] ?: true,
             frameSkipMode = enumPreference(prefs[Keys.FRAME_SKIP_MODE], FrameSkipMode.NONE),
             maxConsecutiveFrameSkips = (prefs[Keys.MAX_CONSECUTIVE_FRAME_SKIPS] ?: 0).coerceIn(0, 9),
-            safeFrameSkip = true,
+            safeFrameSkip = prefs[Keys.SAFE_FRAME_SKIP] ?: true,
             videoFilter = filter,
             showFpsCounter = prefs[Keys.SHOW_FPS] ?: false,
             fpsPosition = fpsPos,
@@ -505,12 +516,68 @@ class AppPreferences(private val context: Context) {
         context.penguindsDataStore.edit { it[Keys.THREADED_RENDER] = enabled }
     }
 
+    suspend fun setEdgeMarkingEnabled(enabled: Boolean) {
+        context.penguindsDataStore.edit { it[Keys.EDGE_MARKING_ENABLED] = enabled }
+    }
+
     suspend fun setFrameSkipMode(mode: FrameSkipMode) {
         context.penguindsDataStore.edit { it[Keys.FRAME_SKIP_MODE] = mode.name }
     }
 
     suspend fun setMaxConsecutiveFrameSkips(count: Int) {
         context.penguindsDataStore.edit { it[Keys.MAX_CONSECUTIVE_FRAME_SKIPS] = count.coerceIn(0, 9) }
+    }
+
+    suspend fun setSafeFrameSkip(enabled: Boolean) {
+        context.penguindsDataStore.edit { it[Keys.SAFE_FRAME_SKIP] = enabled }
+    }
+
+    suspend fun applyLowEndPreset() {
+        context.penguindsDataStore.edit { prefs ->
+            applyLowEndPresetTo(prefs)
+        }
+    }
+
+    suspend fun applyLowEndDefaultsIfNeeded() {
+        context.penguindsDataStore.edit { prefs ->
+            if (prefs[Keys.LOW_END_AUTO_CONFIG_CHECKED] == true) return@edit
+            prefs[Keys.LOW_END_AUTO_CONFIG_CHECKED] = true
+            val hasStoredPerformancePreferences =
+                prefs[Keys.THREADED_RENDER] != null ||
+                    prefs[Keys.EDGE_MARKING_ENABLED] != null ||
+                    prefs[Keys.FRAME_SKIP_MODE] != null ||
+                    prefs[Keys.MAX_CONSECUTIVE_FRAME_SKIPS] != null ||
+                    prefs[Keys.SAFE_FRAME_SKIP] != null ||
+                    prefs[Keys.VIDEO_FILTER] != null ||
+                    prefs[Keys.AUDIO_INTERPOLATION] != null ||
+                    prefs[Keys.AUDIO_LATENCY] != null
+            if (!hasStoredPerformancePreferences && isLowEndDevice()) {
+                applyLowEndPresetTo(prefs)
+                Log.i("PenguinDS", "Dispositivo de gama baja detectado; se aplica el modo gama baja.")
+            }
+        }
+    }
+
+    private fun applyLowEndPresetTo(prefs: MutablePreferences) {
+        prefs[Keys.THREADED_RENDER] = true
+        prefs[Keys.EDGE_MARKING_ENABLED] = false
+        prefs[Keys.FRAME_SKIP_MODE] = FrameSkipMode.AUTOMATIC.name
+        prefs[Keys.MAX_CONSECUTIVE_FRAME_SKIPS] = 3
+        prefs[Keys.SAFE_FRAME_SKIP] = true
+        prefs[Keys.VIDEO_FILTER] = VideoFilterMode.NEAREST.name
+        prefs[Keys.AUDIO_INTERPOLATION] = AudioInterpolationMode.NONE.nativeCode
+        prefs[Keys.AUDIO_LATENCY] = AudioLatencyMode.HIGH.name
+    }
+
+    private fun isLowEndDevice(): Boolean {
+        val activityManager = context.getSystemService(ActivityManager::class.java) ?: return false
+        if (activityManager.isLowRamDevice) return true
+        val memoryInfo = ActivityManager.MemoryInfo()
+        activityManager.getMemoryInfo(memoryInfo)
+        if (memoryInfo.totalMem <= 0L) return false
+        val totalGiB = memoryInfo.totalMem / (1024.0 * 1024.0 * 1024.0)
+        val cores = Runtime.getRuntime().availableProcessors()
+        return totalGiB <= 2.2 || (cores <= 4 && totalGiB <= 3.2)
     }
 
     suspend fun setVideoFilter(filter: VideoFilterMode) {
@@ -594,11 +661,22 @@ class AppPreferences(private val context: Context) {
     }
 
     suspend fun setTouchLayout(layout: TouchControlsLayout) {
-        context.penguindsDataStore.edit { it[Keys.TOUCH_LAYOUT] = layout.name }
+        context.penguindsDataStore.edit { prefs ->
+            prefs[Keys.TOUCH_LAYOUT] = layout.name
+            updateActiveProfileLocked(prefs) { active ->
+                active.copy(preset = layout, editedByUser = true)
+            }
+        }
     }
 
     suspend fun setTouchOpacity(opacity: Float) {
-        context.penguindsDataStore.edit { it[Keys.TOUCH_OPACITY] = opacity.coerceIn(0.15f, 1.0f) }
+        val safeOpacity = if (opacity.isFinite()) opacity.coerceIn(0.15f, 1.0f) else 0.45f
+        context.penguindsDataStore.edit { prefs ->
+            prefs[Keys.TOUCH_OPACITY] = safeOpacity
+            updateActiveProfileLocked(prefs) { active ->
+                active.copy(opacity = safeOpacity, editedByUser = true)
+            }
+        }
     }
 
     suspend fun setHapticFeedback(enabled: Boolean) {
@@ -632,18 +710,31 @@ class AppPreferences(private val context: Context) {
             } else {
                 prefs[key] = serializeCustomPlacements(placements)
             }
+            updateActiveProfileLocked(prefs) { active ->
+                if (isLandscape) {
+                    active.copy(landscapePlacements = placements, editedByUser = true)
+                } else {
+                    active.copy(portraitPlacements = placements, editedByUser = true)
+                }
+            }
         }
     }
 
     suspend fun setTouchLayoutProfiles(profiles: List<TouchLayoutProfile>, activeId: String) {
-        val defaultProfile = profiles.firstOrNull { it.id == TouchLayoutProfile.DEFAULT_ID }
-            ?: TouchLayoutProfile.default()
-        val normalizedProfiles = (listOf(defaultProfile) + profiles.filter {
-            it.id != TouchLayoutProfile.DEFAULT_ID
-        }).distinctBy { it.id }
-        val selectedId = activeId.takeIf { id -> normalizedProfiles.any { it.id == id } }
-            ?: TouchLayoutProfile.DEFAULT_ID
+        val (normalizedProfiles, selectedId) = normalizeProfiles(profiles, activeId)
         context.penguindsDataStore.edit { prefs ->
+            prefs[Keys.TOUCH_LAYOUT_PROFILES] = serializeTouchLayoutProfiles(normalizedProfiles)
+            prefs[Keys.ACTIVE_TOUCH_LAYOUT_ID] = selectedId
+        }
+    }
+
+    suspend fun updateTouchLayoutProfiles(
+        transform: (profiles: List<TouchLayoutProfile>, activeId: String) -> Pair<List<TouchLayoutProfile>, String>,
+    ) {
+        context.penguindsDataStore.edit { prefs ->
+            val (currentProfiles, currentActiveId) = readProfilesLocked(prefs)
+            val (nextProfiles, nextActiveId) = transform(currentProfiles, currentActiveId)
+            val (normalizedProfiles, selectedId) = normalizeProfiles(nextProfiles, nextActiveId)
             prefs[Keys.TOUCH_LAYOUT_PROFILES] = serializeTouchLayoutProfiles(normalizedProfiles)
             prefs[Keys.ACTIVE_TOUCH_LAYOUT_ID] = selectedId
         }
@@ -653,13 +744,121 @@ class AppPreferences(private val context: Context) {
         context.penguindsDataStore.edit { prefs ->
             val key = if (isLandscape) Keys.CUSTOM_PLACEMENTS_LANDSCAPE else Keys.CUSTOM_PLACEMENTS_PORTRAIT
             prefs.remove(key)
+            updateActiveProfileLocked(prefs) { active ->
+                if (isLandscape) {
+                    active.copy(
+                        landscapePlacements = emptyMap(),
+                        componentScalesLandscape = emptyMap(),
+                    )
+                } else {
+                    active.copy(
+                        portraitPlacements = emptyMap(),
+                        componentScalesPortrait = emptyMap(),
+                    )
+                }
+            }
         }
+    }
+
+    suspend fun recenterActiveTouchLayout() {
+        context.penguindsDataStore.edit { prefs ->
+            updateActiveProfileLocked(prefs) { active ->
+                active.copy(
+                    opacity = if (active.opacity.isFinite()) active.opacity.coerceIn(0.15f, 1f) else 0.45f,
+                    buttonScale = if (active.buttonScale.isFinite()) active.buttonScale.coerceIn(0.5f, 2f) else 1f,
+                    hiddenControls = active.hiddenControls - ControlId.BTN_PAUSE,
+                    portraitPlacements = sanitizePlacements(active.portraitPlacements),
+                    landscapePlacements = sanitizePlacements(active.landscapePlacements),
+                    componentScalesPortrait = active.componentScalesPortrait.mapValues { (_, s) ->
+                        if (s.isFinite()) s.coerceIn(0.5f, 2f) else 1f
+                    },
+                    componentScalesLandscape = active.componentScalesLandscape.mapValues { (_, s) ->
+                        if (s.isFinite()) s.coerceIn(0.5f, 2f) else 1f
+                    },
+                )
+            }
+        }
+    }
+
+    suspend fun resetActiveTouchLayoutToDefaults() {
+        context.penguindsDataStore.edit { prefs ->
+            updateActiveProfileLocked(prefs) { active ->
+                active.resetToDefaults()
+            }
+            prefs.remove(Keys.CUSTOM_PLACEMENTS_PORTRAIT)
+            prefs.remove(Keys.CUSTOM_PLACEMENTS_LANDSCAPE)
+        }
+    }
+
+    private fun readProfilesLocked(prefs: Preferences): Pair<List<TouchLayoutProfile>, String> {
+        val touchLayout = runCatching {
+            TouchControlsLayout.valueOf(prefs[Keys.TOUCH_LAYOUT] ?: TouchControlsLayout.STANDARD.name)
+        }.getOrDefault(TouchControlsLayout.STANDARD)
+        val defaultOpacity = (prefs[Keys.TOUCH_OPACITY] ?: 0.45f)
+            .takeIf(Float::isFinite)
+            ?.coerceIn(0.15f, 1f)
+            ?: 0.45f
+        val defaultTouchLayout = TouchLayoutProfile.default(preset = touchLayout, opacity = defaultOpacity)
+        val storedTouchLayouts = deserializeTouchLayoutProfiles(prefs[Keys.TOUCH_LAYOUT_PROFILES])
+        val normalized = normalizeProfiles(
+            if (storedTouchLayouts.isEmpty()) listOf(defaultTouchLayout) else storedTouchLayouts,
+            prefs[Keys.ACTIVE_TOUCH_LAYOUT_ID] ?: TouchLayoutProfile.DEFAULT_ID,
+            fallbackDefault = defaultTouchLayout,
+        )
+        return normalized
+    }
+
+    private fun updateActiveProfileLocked(
+        prefs: MutablePreferences,
+        transform: (TouchLayoutProfile) -> TouchLayoutProfile,
+    ) {
+        val (profiles, activeId) = readProfilesLocked(prefs)
+        val updated = profiles.map { profile ->
+            if (profile.id == activeId) transform(profile) else profile
+        }
+        val (normalizedProfiles, selectedId) = normalizeProfiles(updated, activeId)
+        prefs[Keys.TOUCH_LAYOUT_PROFILES] = serializeTouchLayoutProfiles(normalizedProfiles)
+        prefs[Keys.ACTIVE_TOUCH_LAYOUT_ID] = selectedId
+    }
+
+    private fun normalizeProfiles(
+        profiles: List<TouchLayoutProfile>,
+        activeId: String,
+        fallbackDefault: TouchLayoutProfile = TouchLayoutProfile.default(),
+    ): Pair<List<TouchLayoutProfile>, String> {
+        val defaultProfile = profiles.firstOrNull { it.id == TouchLayoutProfile.DEFAULT_ID }
+            ?: fallbackDefault
+        val normalizedProfiles = (listOf(defaultProfile) + profiles.filter {
+            it.id != TouchLayoutProfile.DEFAULT_ID
+        }).distinctBy { it.id }
+        val selectedId = activeId.takeIf { id -> normalizedProfiles.any { it.id == id } }
+            ?: TouchLayoutProfile.DEFAULT_ID
+        return normalizedProfiles to selectedId
+    }
+
+    private fun sanitizePlacements(
+        placements: Map<ControlId, CustomControlPlacement>,
+    ): Map<ControlId, CustomControlPlacement> = placements.mapValues { (_, placement) ->
+        val safeX = if (placement.centerX.isFinite()) placement.centerX.coerceIn(0.05f, 0.95f) else 0.5f
+        val safeY = if (placement.centerY.isFinite()) placement.centerY.coerceIn(0.05f, 0.95f) else 0.5f
+        val safeScale = if (placement.scale.isFinite()) placement.scale.coerceIn(0.5f, 2f) else 1f
+        val safeAlpha = if (placement.alpha.isFinite()) placement.alpha.coerceIn(0.15f, 1f) else 1f
+        placement.copy(
+            centerX = safeX,
+            centerY = safeY,
+            scale = safeScale,
+            alpha = safeAlpha,
+        )
     }
 
     suspend fun setKeyMapping(buttonMask: Int, keyCode: Int) {
         context.penguindsDataStore.edit { prefs ->
             val current = deserializeKeyMappings(prefs[Keys.KEY_MAPPINGS]).toMutableMap()
-            current[buttonMask] = keyCode
+            if (buttonMask == PenguinDSConfig.FAST_FORWARD_ACTION && keyCode <= 0) {
+                current.remove(buttonMask)
+            } else if (keyCode >= 0) {
+                current[buttonMask] = keyCode
+            }
             prefs[Keys.KEY_MAPPINGS] = serializeKeyMappings(current)
         }
     }
@@ -720,14 +919,19 @@ class AppPreferences(private val context: Context) {
 
     private fun deserializeKeyMappings(raw: String?): Map<Int, Int> {
         if (raw.isNullOrBlank()) return PenguinDSConfig.DefaultKeyMappings
+        val allowedButtons = PenguinDSConfig.DefaultKeyMappings.keys + PenguinDSConfig.FAST_FORWARD_ACTION
         val result = PenguinDSConfig.DefaultKeyMappings.toMutableMap()
         raw.split(",").forEach { pair ->
             val parts = pair.split(":")
             if (parts.size == 2) {
                 val btn = parts[0].toIntOrNull()
                 val key = parts[1].toIntOrNull()
-                if (btn != null && key != null) {
-                    result[btn] = key
+                if (btn != null && key != null && btn in allowedButtons && key >= 0) {
+                    if (btn == PenguinDSConfig.FAST_FORWARD_ACTION && key == 0) {
+                        result.remove(btn)
+                    } else {
+                        result[btn] = key
+                    }
                 }
             }
         }
@@ -741,11 +945,17 @@ class AppPreferences(private val context: Context) {
         fun serializeCustomPlacements(placements: Map<ControlId, CustomControlPlacement>): String {
             val entries = JSONObject()
             for ((controlId, placement) in placements) {
+                val safeX = if (placement.centerX.isFinite()) placement.centerX.coerceIn(0f, 1f) else 0.5f
+                val safeY = if (placement.centerY.isFinite()) placement.centerY.coerceIn(0f, 1f) else 0.5f
+                val safeScale = if (placement.scale.isFinite()) placement.scale.coerceIn(0.5f, 2f) else 1f
+                val safeAlpha = if (placement.alpha.isFinite()) {
+                    if (placement.visible) placement.alpha.coerceIn(0.15f, 1f) else placement.alpha.coerceIn(0f, 1f)
+                } else 1f
                 val obj = JSONObject()
-                obj.put("nx", placement.centerX.coerceIn(0f, 1f).toDouble())
-                obj.put("ny", placement.centerY.coerceIn(0f, 1f).toDouble())
-                obj.put("s", placement.scale.coerceIn(0.60f, 1.50f).toDouble())
-                obj.put("a", placement.alpha.coerceIn(0f, 1f).toDouble())
+                obj.put("nx", safeX.toDouble())
+                obj.put("ny", safeY.toDouble())
+                obj.put("s", safeScale.toDouble())
+                obj.put("a", safeAlpha.toDouble())
                 obj.put("v", placement.visible)
                 entries.put(controlId.name, obj)
             }
@@ -791,8 +1001,8 @@ class AppPreferences(private val context: Context) {
                     result[controlId] = CustomControlPlacement(
                         centerX = nx.coerceIn(0f, 1f),
                         centerY = ny.coerceIn(0f, 1f),
-                        scale = scale.coerceIn(0.60f, 1.50f),
-                        alpha = alpha.coerceIn(0f, 1f),
+                        scale = scale.coerceIn(0.5f, 2f),
+                        alpha = if (visible) alpha.coerceIn(0.15f, 1f) else alpha.coerceIn(0f, 1f),
                         visible = visible,
                     )
                 }

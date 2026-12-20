@@ -57,6 +57,7 @@ import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.penguinds.emu.R
 import com.penguinds.emu.NativeBridge
+import com.penguinds.emu.NativeEmulatorBridge
 import com.penguinds.emu.PerformanceSnapshot
 import com.penguinds.emu.data.AudioInterpolationMode
 import com.penguinds.emu.data.AudioBitDepthMode
@@ -136,8 +137,8 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val biosStatus by viewModel.biosStatus.collectAsStateWithLifecycle()
-    var showLicenseDialog by remember { mutableStateOf(false) }
-    var showNoticesDialog by remember { mutableStateOf(false) }
+    var showLicenseDialog by rememberSaveable { mutableStateOf(false) }
+    var showNoticesDialog by rememberSaveable { mutableStateOf(false) }
 
     val romDirPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
@@ -198,6 +199,10 @@ fun SettingsScreen(
                     snackbarHostState.showSnackbar(context.getString(R.string.settings_bios_read_failed))
                 SettingsMessage.KeyMappingsReset ->
                     snackbarHostState.showSnackbar(context.getString(R.string.settings_input_keys_reset_done))
+                SettingsMessage.LowEndPresetApplied ->
+                    snackbarHostState.showSnackbar(context.getString(R.string.settings_video_low_end_preset_applied))
+                SettingsMessage.TouchLayoutRecentered ->
+                    snackbarHostState.showSnackbar(context.getString(R.string.settings_input_layout_recenter_done))
             }
         }
     }
@@ -249,15 +254,22 @@ fun SettingsScreen(
         onSetUseJit = viewModel::setUseJit,
         onSetSyncRtc = viewModel::setSyncRtc,
         onSetThreadedRender = viewModel::setThreadedRender,
+        onSetEdgeMarkingEnabled = viewModel::setEdgeMarkingEnabled,
         onSetFrameSkipMode = viewModel::setFrameSkipMode,
         onSetMaxConsecutiveFrameSkips = viewModel::setMaxConsecutiveFrameSkips,
+        onSetSafeFrameSkip = viewModel::setSafeFrameSkip,
+        onApplyLowEndPreset = viewModel::applyLowEndPreset,
         onSetVideoFilter = viewModel::setVideoFilter,
         onSetShowFpsCounter = viewModel::setShowFpsCounter,
         onSetFpsPosition = viewModel::setFpsPosition,
         onSetScreenArrangement = viewModel::setScreenArrangement,
         onSetKeepMainScreenTop = viewModel::setKeepMainScreenTop,
         onSetAudioVolume = viewModel::setAudioVolume,
-        onPreviewAudioVolume = { NativeBridge.setAudioVolume(it.roundToInt()) },
+        onPreviewAudioVolume = {
+            if (NativeEmulatorBridge.isAvailable) {
+                NativeBridge.setAudioVolume(it.roundToInt().coerceIn(0, 100))
+            }
+        },
         onSetAudioEnabled = viewModel::setAudioEnabled,
         onSetAudioLatency = viewModel::setAudioLatency,
         onSetAudioInterpolation = viewModel::setAudioInterpolation,
@@ -363,6 +375,9 @@ fun SettingsScreenContent(
     onOpenUrl: (String) -> Unit = {},
     onSetFrameSkipMode: (FrameSkipMode) -> Unit = {},
     onSetMaxConsecutiveFrameSkips: (Int) -> Unit = {},
+    onSetEdgeMarkingEnabled: (Boolean) -> Unit = {},
+    onSetSafeFrameSkip: (Boolean) -> Unit = {},
+    onApplyLowEndPreset: () -> Unit = {},
 ) {
     var selectedPane by rememberSaveable { mutableStateOf(initialPane) }
 
@@ -496,6 +511,9 @@ fun SettingsScreenContent(
                                 onSetFpsPosition = onSetFpsPosition,
                                 onSetScreenArrangement = onSetScreenArrangement,
                                 onSetKeepMainScreenTop = onSetKeepMainScreenTop,
+                                onSetEdgeMarkingEnabled = onSetEdgeMarkingEnabled,
+                                onSetSafeFrameSkip = onSetSafeFrameSkip,
+                                onApplyLowEndPreset = onApplyLowEndPreset,
                                 contentPadding = rightPadding,
                             )
                             SettingsPane.AUDIO -> AudioSettingsPane(
@@ -658,11 +676,13 @@ fun GeneralSettingsPane(
     onSetReceiveUpdates: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    var showThemeDialog by remember { mutableStateOf(false) }
-    var showLanguageDialog by remember { mutableStateOf(false) }
+    var showThemeDialog by rememberSaveable { mutableStateOf(false) }
+    var showLanguageDialog by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
     val appVersion = remember(context) {
-        context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
+        runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
+        }.getOrDefault("")
     }
     val applicationLocales = AppCompatDelegate.getApplicationLocales()
     val deviceLanguageTag = if (LocaleListCompat.getDefault().get(0)?.language == "es") "es" else "en"
@@ -837,7 +857,7 @@ fun RomsSettingsPane(
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier,
 ) {
-    var showClearCacheConfirm by remember { mutableStateOf(false) }
+    var showClearCacheConfirm by rememberSaveable { mutableStateOf(false) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -1049,8 +1069,18 @@ fun VideoSettingsScreen(
     viewModel: SettingsViewModel,
     onNavigateBack: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(Unit) {
+        viewModel.messages.collect { msg ->
+            if (msg == SettingsMessage.LowEndPresetApplied) {
+                snackbarHostState.showSnackbar(context.getString(R.string.settings_video_low_end_preset_applied))
+            }
+        }
+    }
     SettingsScaffold(
         title = stringResource(id = R.string.settings_cat_video),
+        snackbarHostState = snackbarHostState,
         onNavigateBack = onNavigateBack,
     ) { innerPadding ->
         VideoSettingsPane(
@@ -1065,6 +1095,9 @@ fun VideoSettingsScreen(
             onSetFpsPosition = viewModel::setFpsPosition,
             onSetScreenArrangement = viewModel::setScreenArrangement,
             onSetKeepMainScreenTop = viewModel::setKeepMainScreenTop,
+            onSetEdgeMarkingEnabled = viewModel::setEdgeMarkingEnabled,
+            onSetSafeFrameSkip = viewModel::setSafeFrameSkip,
+            onApplyLowEndPreset = viewModel::applyLowEndPreset,
             contentPadding = settingsContentPadding(innerPadding),
             modifier = Modifier.consumeWindowInsets(innerPadding),
         )
@@ -1087,19 +1120,36 @@ fun VideoSettingsPane(
     onSetMaxConsecutiveFrameSkips: (Int) -> Unit = {},
     onSetScreenArrangement: (ScreenArrangement) -> Unit = {},
     onSetKeepMainScreenTop: (Boolean) -> Unit = {},
+    onSetEdgeMarkingEnabled: (Boolean) -> Unit = {},
+    onSetSafeFrameSkip: (Boolean) -> Unit = {},
+    onApplyLowEndPreset: () -> Unit = {},
 ) {
-    var showFilterDialog by remember { mutableStateOf(false) }
-    var showFpsPosDialog by remember { mutableStateOf(false) }
-    var showFrameSkipModeDialog by remember { mutableStateOf(false) }
-    var showFrameSkipLimitDialog by remember { mutableStateOf(false) }
-    var showArrangementDialog by remember { mutableStateOf(false) }
-    var showFastForwardSpeedDialog by remember { mutableStateOf(false) }
+    var showFilterDialog by rememberSaveable { mutableStateOf(false) }
+    var showFpsPosDialog by rememberSaveable { mutableStateOf(false) }
+    var showFrameSkipModeDialog by rememberSaveable { mutableStateOf(false) }
+    var showFrameSkipLimitDialog by rememberSaveable { mutableStateOf(false) }
+    var showArrangementDialog by rememberSaveable { mutableStateOf(false) }
+    var showFastForwardSpeedDialog by rememberSaveable { mutableStateOf(false) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.lg),
     ) {
+        item {
+            PenguinDSMaxWidthContainer {
+                PenguinDSCard {
+                    SettingsClickItem(
+                        title = stringResource(id = R.string.settings_video_low_end_preset_title),
+                        subtitle = stringResource(id = R.string.settings_video_low_end_preset_sub),
+                        iconPainter = painterResource(id = R.drawable.ic_speed),
+                        showDivider = false,
+                        onClick = onApplyLowEndPreset,
+                    )
+                }
+            }
+        }
+
         item {
             PenguinDSMaxWidthContainer {
                 PenguinDSCard {
@@ -1225,6 +1275,21 @@ fun VideoSettingsPane(
                         iconPainter = painterResource(id = R.drawable.ic_layers),
                         enabled = config.frameSkipMode != FrameSkipMode.NONE,
                         onClick = { showFrameSkipLimitDialog = true },
+                    )
+                    SettingsSwitchItem(
+                        title = stringResource(id = R.string.settings_video_safe_frame_skip_title),
+                        subtitle = stringResource(id = R.string.settings_video_safe_frame_skip_sub),
+                        iconPainter = painterResource(id = R.drawable.ic_speed),
+                        checked = config.safeFrameSkip,
+                        enabled = config.frameSkipMode != FrameSkipMode.NONE,
+                        onCheckedChange = onSetSafeFrameSkip,
+                    )
+                    SettingsSwitchItem(
+                        title = stringResource(id = R.string.settings_video_edge_marking_title),
+                        subtitle = stringResource(id = R.string.settings_video_edge_marking_sub),
+                        iconPainter = painterResource(id = R.drawable.ic_display),
+                        checked = config.edgeMarkingEnabled,
+                        onCheckedChange = onSetEdgeMarkingEnabled,
                     )
                     val filterLabel = when (config.videoFilter) {
                         VideoFilterMode.NEAREST -> stringResource(id = R.string.settings_video_filter_nearest)
@@ -1369,7 +1434,11 @@ fun AudioSettingsScreen(
         AudioSettingsPane(
             config = config,
             onSetAudioVolume = viewModel::setAudioVolume,
-            onPreviewAudioVolume = { NativeBridge.setAudioVolume(it.roundToInt()) },
+            onPreviewAudioVolume = {
+                if (NativeEmulatorBridge.isAvailable) {
+                    NativeBridge.setAudioVolume(it.roundToInt().coerceIn(0, 100))
+                }
+            },
             onSetAudioEnabled = viewModel::setAudioEnabled,
             onSetAudioLatency = viewModel::setAudioLatency,
             onSetAudioInterpolation = viewModel::setAudioInterpolation,
@@ -1408,10 +1477,10 @@ fun AudioSettingsPane(
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier,
 ) {
-    var showLatencyDialog by remember { mutableStateOf(false) }
-    var showInterpDialog by remember { mutableStateOf(false) }
-    var showBitDepthDialog by remember { mutableStateOf(false) }
-    var showMicDialog by remember { mutableStateOf(false) }
+    var showLatencyDialog by rememberSaveable { mutableStateOf(false) }
+    var showInterpDialog by rememberSaveable { mutableStateOf(false) }
+    var showBitDepthDialog by rememberSaveable { mutableStateOf(false) }
+    var showMicDialog by rememberSaveable { mutableStateOf(false) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),

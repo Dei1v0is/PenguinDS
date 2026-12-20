@@ -37,6 +37,8 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,6 +63,8 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
+import androidx.lifecycle.repeatOnLifecycle
 import android.util.Log
 import android.view.WindowManager
 import com.penguinds.emu.EmulatorBridge
@@ -80,10 +84,12 @@ import com.penguinds.emu.data.SavestateSlotInfo
 import com.penguinds.emu.data.PenguinDSConfig
 import com.penguinds.emu.data.VideoFilterMode
 import com.penguinds.emu.ui.emulator.layout.ControlId
+import com.penguinds.emu.ui.settings.EngineSettingsSnapshot
 import com.penguinds.emu.ui.theme.PenguinDSChipShape
 import com.penguinds.emu.ui.theme.PenguinDSPrimaryButton
 import com.penguinds.emu.ui.theme.PenguinDSSpacing
 import com.penguinds.emu.ui.theme.PenguinDSTheme
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -106,11 +112,14 @@ private fun FpsCounterOverlay(
     isActive: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val lifecycleState by lifecycleOwner.lifecycle.currentStateAsState()
+    val shouldPoll = isActive && lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
     var emuFps by remember { mutableFloatStateOf(0f) }
 
-    // Mantiene el sondeo local para evitar recomponer toda la pantalla al actualizar FPS.
-    LaunchedEffect(bridge, isActive) {
-        if (isActive) {
+    // Mantiene el sondeo local y pausado fuera de primer plano para no cargar CPU en gama baja.
+    LaunchedEffect(bridge, shouldPoll) {
+        if (shouldPoll) {
             while (true) {
                 emuFps = bridge.getEmuFps()
                 delay(500)
@@ -147,6 +156,7 @@ fun EmulatorScreen(
     onShowFpsChange: (Boolean) -> Unit,
     onFpsPositionChange: (FpsCounterPosition) -> Unit,
     onExit: () -> Unit,
+    onRecenterControls: (() -> Unit)? = null,
     bridge: EmulatorBridge = NativeEmulatorBridge,
 ) {
     val context = LocalContext.current
@@ -172,6 +182,9 @@ fun EmulatorScreen(
         }
     }
 
+    val currentConfig by rememberUpdatedState(config)
+    val currentBiosManager by rememberUpdatedState(biosManager)
+    val currentBridge by rememberUpdatedState(bridge)
     val saveCoordinator = remember(context) { SaveCoordinator(context) }
     val savestateRepo = remember(context) { SavestateRepository(context) }
     val gameKey = remember(romUriString, romFileName) {
@@ -187,34 +200,39 @@ fun EmulatorScreen(
     var exiting by remember(romUriString) { mutableStateOf(false) }
     var fastForward by remember(romUriString) { mutableStateOf(false) }
     var swapScreens by remember(romUriString) { mutableStateOf(false) }
-    var pauseOverlay by remember { mutableStateOf(PauseOverlayState.NONE) }
+    var pauseOverlay by rememberSaveable(romUriString) { mutableStateOf(PauseOverlayState.NONE) }
     var slots by remember { mutableStateOf<List<SavestateSlotInfo>>(emptyList()) }
+    var slotOperationInProgress by remember { mutableStateOf(false) }
     var pendingResumeSlot by remember { mutableStateOf<Int?>(null) }
     var activeSaveBinding by remember(romUriString) {
         mutableStateOf<SaveCoordinator.ActiveSaveBinding?>(null)
     }
+    val cleanupDone = remember(romUriString) { AtomicBoolean(false) }
+    val latestStarted by rememberUpdatedState(started)
+    val latestExiting by rememberUpdatedState(exiting)
+    val latestBinding by rememberUpdatedState(activeSaveBinding)
     val gameLayout = remember {
         GameLayout(context).apply {
             setGameActive(true)
         }
     }
 
+    val presentationState = remember { mutableStateOf<ExternalDisplayPresentation?>(null) }
     DisposableEffect(context, started) {
         val activity = context as? Activity
         if (activity == null || !started) {
             onDispose { }
         } else {
             val displayManager = activity.getSystemService(DisplayManager::class.java)
-            var presentation: ExternalDisplayPresentation? = null
             fun updatePresentation() {
-                val display = displayManager.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
-                    .firstOrNull()
-                if (presentation?.display?.displayId == display?.displayId) return
-                presentation?.dismiss()
-                presentation = null
+                val display = displayManager?.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
+                    ?.firstOrNull()
+                if (presentationState.value?.display?.displayId == display?.displayId) return
+                presentationState.value?.dismiss()
+                presentationState.value = null
                 if (display != null) {
                     try {
-                        presentation = ExternalDisplayPresentation(activity, display).also { it.show() }
+                        presentationState.value = ExternalDisplayPresentation(activity, display).also { it.show() }
                     } catch (error: WindowManager.InvalidDisplayException) {
                         Log.w("PenguinDS", "Unable to show emulator on external display", error)
                     }
@@ -226,33 +244,44 @@ fun EmulatorScreen(
                 override fun onDisplayRemoved(displayId: Int) = updatePresentation()
                 override fun onDisplayChanged(displayId: Int) = updatePresentation()
             }
-            displayManager.registerDisplayListener(listener, Handler(Looper.getMainLooper()))
+            displayManager?.registerDisplayListener(listener, Handler(Looper.getMainLooper()))
             updatePresentation()
-            val frameJob = scope.launch {
-                while (true) {
-                    val pixels = withContext(Dispatchers.IO) { bridge.captureScreenshot() }
-                    pixels?.let { presentation?.updateFrame(it) }
-                    delay(250)
-                }
-            }
             onDispose {
-                frameJob.cancel()
-                displayManager.unregisterDisplayListener(listener)
-                presentation?.dismiss()
+                displayManager?.unregisterDisplayListener(listener)
+                presentationState.value?.dismiss()
+                presentationState.value = null
             }
         }
+    }
+
+    LaunchedEffect(lifecycleOwner, started, pauseOverlay) {
+        if (!started || pauseOverlay != PauseOverlayState.NONE) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                val activePresentation = presentationState.value
+                if (activePresentation != null) {
+                    val pixels = withContext(Dispatchers.IO) { currentBridge.captureScreenshot() }
+                    pixels?.let { activePresentation.updateFrame(it) }
+                }
+                delay(250)
+            }
+        }
+    }
+
+    fun requestGameFocus() {
+        runCatching { focusRequester.requestFocus() }
     }
 
     fun flushSaveAsync(binding: SaveCoordinator.ActiveSaveBinding?) {
         if (!started) return
         scope.launch(Dispatchers.IO) {
-            bridge.flushSave()
+            currentBridge.flushSave()
             saveCoordinator.syncBackToSaf(binding)
         }
     }
 
     fun openPauseMenu() {
-        if (!started || isLoading || loadError != null) return
+        if (!started || isLoading || loadError != null || exiting) return
         if (fastForward) {
             fastForward = false
             bridge.setFastForward(false)
@@ -266,39 +295,47 @@ fun EmulatorScreen(
 
     fun resumeEmulation() {
         gameLayout.releaseAllInputs()
+        slots = emptyList()
         pauseOverlay = PauseOverlayState.NONE
-        if (started) {
+        if (started && !exiting) {
             bridge.resume()
-            focusRequester.requestFocus()
+            requestGameFocus()
         }
     }
 
     fun declineResumeState() {
         pendingResumeSlot = null
+        slots = emptyList()
         pauseOverlay = PauseOverlayState.NONE
-        if (started) bridge.resume()
-        focusRequester.requestFocus()
+        if (started && !exiting) bridge.resume()
+        requestGameFocus()
     }
 
     fun restoreResumeState() {
+        if (slotOperationInProgress) return
         val slot = pendingResumeSlot ?: return declineResumeState()
         pendingResumeSlot = null
+        slotOperationInProgress = true
         scope.launch {
-            val restored = savestateRepo.loadFromSlot(
-                slot = slot,
-                gameKey = gameKey,
-                customSavestateTreeUri = config.savestateDirectoryUri,
-                bridge = bridge,
-            )
-            pauseOverlay = PauseOverlayState.NONE
-            bridge.resume()
-            focusRequester.requestFocus()
-            snackbarHostState.showSnackbar(
-                context.getString(
-                    if (restored) R.string.resume_state_restored else R.string.resume_state_failed,
-                    slot,
-                ),
-            )
+            try {
+                val restored = savestateRepo.loadFromSlot(
+                    slot = slot,
+                    gameKey = gameKey,
+                    customSavestateTreeUri = currentConfig.savestateDirectoryUri,
+                    bridge = currentBridge,
+                )
+                pauseOverlay = PauseOverlayState.NONE
+                if (started && !exiting) currentBridge.resume()
+                requestGameFocus()
+                snackbarHostState.showSnackbar(
+                    context.getString(
+                        if (restored) R.string.resume_state_restored else R.string.resume_state_failed,
+                        slot,
+                    ),
+                )
+            } finally {
+                slotOperationInProgress = false
+            }
         }
     }
 
@@ -327,14 +364,18 @@ fun EmulatorScreen(
         if (exiting) return
         exiting = true
         gameLayout.releaseAllInputs()
+        slots = emptyList()
         pauseOverlay = PauseOverlayState.NONE
-        if (started) {
+        val shouldFlush = started && cleanupDone.compareAndSet(false, true)
+        if (shouldFlush) {
             bridge.pause()
             bridge.flushSave()
         }
         val binding = activeSaveBinding
         scope.launch(Dispatchers.IO) {
-            saveCoordinator.syncBackToSaf(binding)
+            if (shouldFlush) {
+                saveCoordinator.syncBackToSaf(binding)
+            }
             withContext(Dispatchers.Main) {
                 onExit()
             }
@@ -344,8 +385,8 @@ fun EmulatorScreen(
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        if (granted) {
-            bridge.applySettings(config, biosManager)
+        if (granted && currentBridge.isAvailable) {
+            currentBridge.applySettings(currentConfig, currentBiosManager)
         }
     }
 
@@ -363,6 +404,7 @@ fun EmulatorScreen(
                 PauseOverlayState.MAIN_MENU -> resumeEmulation()
                 PauseOverlayState.SAVE_SLOTS,
                 PauseOverlayState.LOAD_SLOTS,
+                -> if (!slotOperationInProgress) pauseOverlay = PauseOverlayState.MAIN_MENU
                 PauseOverlayState.QUICK_SETTINGS,
                 PauseOverlayState.RESET_CONFIRM,
                 -> pauseOverlay = PauseOverlayState.MAIN_MENU
@@ -400,8 +442,30 @@ fun EmulatorScreen(
         }
     }
 
-    // Aplicar ajustes de entrada, intercambio de pantallas y core en vivo
-    LaunchedEffect(config, swapScreens) {
+    // Aplicar ajustes de layout/controles (sin reiniciar audio ni llamar JNI del core por cambios visuales).
+    LaunchedEffect(
+        config.touchLayout,
+        config.touchOpacity,
+        config.touchButtonScale,
+        config.touchComponentScalesPortrait,
+        config.touchComponentScalesLandscape,
+        config.touchHiddenControls,
+        config.disableMenuButton,
+        config.hapticFeedback,
+        config.leftHandedMode,
+        config.hideControlsWithGamepad,
+        config.customPlacementsPortrait,
+        config.customPlacementsLandscape,
+        config.screenArrangement,
+        config.screenRotation,
+        config.screenSizing,
+        config.screenGapPx,
+        config.integerScreenScale,
+        config.topScreenAspect,
+        config.bottomScreenAspect,
+        config.controlsScreenMode,
+        swapScreens,
+    ) {
         gameLayout.applyInputSettings(
             layout = config.touchLayout,
             opacity = config.touchOpacity,
@@ -425,7 +489,14 @@ fun EmulatorScreen(
             bottomAspect = config.bottomScreenAspect,
             controlsMode = config.controlsScreenMode,
         )
-        if (config.micSource == MicSourceMode.DEVICE_MIC) {
+        gameLayout.requestRender()
+    }
+
+    // Aplicar ajustes del core/audio únicamente cuando cambian valores relevantes del motor.
+    val engineSettingsKey = remember(config) { EngineSettingsSnapshot.from(config) }
+    LaunchedEffect(started, engineSettingsKey) {
+        if (!started) return@LaunchedEffect
+        if (currentConfig.micSource == MicSourceMode.DEVICE_MIC) {
             val granted = ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.RECORD_AUDIO,
@@ -434,7 +505,7 @@ fun EmulatorScreen(
                 micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
             }
         }
-        bridge.applySettings(config, biosManager)
+        currentBridge.applySettings(currentConfig, currentBiosManager)
         gameLayout.requestRender()
     }
 
@@ -444,27 +515,29 @@ fun EmulatorScreen(
     }
 
     // Volcado forzado al pausar y al pasar la app a segundo plano
-    DisposableEffect(lifecycleOwner, started, activeSaveBinding) {
+    DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> {
                     gameLayout.onPause()
-                    if (started) {
-                        bridge.pause()
-                        flushSaveAsync(activeSaveBinding)
+                    if (latestStarted && !latestExiting) {
+                        currentBridge.pause()
+                        flushSaveAsync(latestBinding)
                     }
                 }
 
                 Lifecycle.Event.ON_STOP -> {
-                    if (started) {
-                        flushSaveAsync(activeSaveBinding)
+                    if (latestStarted && !latestExiting) {
+                        flushSaveAsync(latestBinding)
                     }
                 }
 
                 Lifecycle.Event.ON_RESUME -> {
                     gameLayout.onResume()
-                    if (started && pauseOverlay == PauseOverlayState.NONE) {
-                        bridge.resume()
+                    if (latestStarted && !latestExiting && !isLoading && loadError == null &&
+                        pauseOverlay == PauseOverlayState.NONE
+                    ) {
+                        currentBridge.resume()
                     }
                 }
 
@@ -477,15 +550,15 @@ fun EmulatorScreen(
         }
     }
 
-    // Volcado forzado final al salir de la pantalla
+    // Volcado forzado final al salir de la pantalla (usa valores actualizados, evita cierres obsoletos).
     DisposableEffect(Unit) {
         onDispose {
-            if (started && !exiting) {
-                bridge.pause()
-                bridge.flushSave()
-                saveCoordinator.syncBackToSaf(activeSaveBinding)
+            if (latestStarted && !latestExiting && cleanupDone.compareAndSet(false, true)) {
+                currentBridge.pause()
+                currentBridge.flushSave()
+                saveCoordinator.syncBackToSaf(latestBinding)
             }
-            bridge.stopAndRelease()
+            currentBridge.stopAndRelease()
         }
     }
 
@@ -495,9 +568,12 @@ fun EmulatorScreen(
         started = false
         fastForward = false
         swapScreens = false
+        slots = emptyList()
         pauseOverlay = PauseOverlayState.NONE
-        focusRequester.requestFocus()
+        cleanupDone.set(false)
+        requestGameFocus()
 
+        val launchConfig = currentConfig
         val result = withContext(Dispatchers.IO) {
             val uri = romUriString.toUri()
             var extractedRom: java.io.File? = null
@@ -519,16 +595,16 @@ fun EmulatorScreen(
                 try {
                     val binding = saveCoordinator.prepareSaveBinding(
                         romFileName = launchFileName,
-                        config = config,
+                        config = launchConfig,
                         romUriString = romUriString,
                     )
-                    bridge.init(
+                    currentBridge.init(
                         dataDir = context.getDir("PenguinDS", android.content.Context.MODE_PRIVATE).absolutePath,
-                        useJit = config.useJit,
-                        firmwareUsername = config.firmwareUsername,
+                        useJit = launchConfig.useJit,
+                        firmwareUsername = launchConfig.firmwareUsername,
                     )
-                    bridge.applySettings(config, biosManager)
-                    val err = bridge.loadRom(
+                    currentBridge.applySettings(launchConfig, currentBiosManager)
+                    val err = currentBridge.loadRom(
                         pfd.detachFd(),
                         launchFileName,
                         binding.localPath,
@@ -550,7 +626,7 @@ fun EmulatorScreen(
             } catch (error: java.io.IOException) {
                 null to context.getString(R.string.error_open_file)
             } finally {
-                extractedRom?.delete()
+                extractedRom?.let { RomArchiveResolver.releaseExtraction(it) }
             }
         }
 
@@ -803,43 +879,56 @@ fun EmulatorScreen(
             SavestateSlotsDialog(
                 mode = SavestateDialogMode.SAVE,
                 slots = slots,
+                busy = slotOperationInProgress,
                 onSelectSlot = { slot ->
+                    if (slotOperationInProgress) return@SavestateSlotsDialog
+                    slotOperationInProgress = true
                     scope.launch {
-                        val ok = savestateRepo.saveToSlot(
-                            slot = slot,
-                            gameKey = gameKey,
-                            customSavestateTreeUri = config.savestateDirectoryUri,
-                            bridge = bridge,
-                        )
-                        if (ok) {
-                            slots = savestateRepo.loadSlots(gameKey, config.savestateDirectoryUri)
-                            pauseOverlay = PauseOverlayState.MAIN_MENU
-                            snackbarHostState.showSnackbar(
-                                context.getString(R.string.savestate_saved_msg, slot),
+                        try {
+                            val ok = savestateRepo.saveToSlot(
+                                slot = slot,
+                                gameKey = gameKey,
+                                customSavestateTreeUri = currentConfig.savestateDirectoryUri,
+                                bridge = currentBridge,
                             )
-                        } else {
-                            snackbarHostState.showSnackbar(context.getString(R.string.savestate_error_msg))
+                            if (ok) {
+                                slots = savestateRepo.loadSlots(gameKey, currentConfig.savestateDirectoryUri)
+                                pauseOverlay = PauseOverlayState.MAIN_MENU
+                                snackbarHostState.showSnackbar(
+                                    context.getString(R.string.savestate_saved_msg, slot),
+                                )
+                            } else {
+                                snackbarHostState.showSnackbar(context.getString(R.string.savestate_error_msg))
+                            }
+                        } finally {
+                            slotOperationInProgress = false
                         }
                     }
                 },
                 onDeleteSlot = { slot ->
+                    if (slotOperationInProgress) return@SavestateSlotsDialog
+                    slotOperationInProgress = true
                     scope.launch {
-                        val ok = savestateRepo.deleteSlot(
-                            slot = slot,
-                            gameKey = gameKey,
-                            customSavestateTreeUri = config.savestateDirectoryUri,
-                        )
-                        slots = savestateRepo.loadSlots(gameKey, config.savestateDirectoryUri)
-                        snackbarHostState.showSnackbar(
-                            if (ok) {
-                                context.getString(R.string.savestate_deleted_msg, slot)
-                            } else {
-                                context.getString(R.string.savestate_error_msg)
-                            },
-                        )
+                        try {
+                            val ok = savestateRepo.deleteSlot(
+                                slot = slot,
+                                gameKey = gameKey,
+                                customSavestateTreeUri = currentConfig.savestateDirectoryUri,
+                            )
+                            slots = savestateRepo.loadSlots(gameKey, currentConfig.savestateDirectoryUri)
+                            snackbarHostState.showSnackbar(
+                                if (ok) {
+                                    context.getString(R.string.savestate_deleted_msg, slot)
+                                } else {
+                                    context.getString(R.string.savestate_error_msg)
+                                },
+                            )
+                        } finally {
+                            slotOperationInProgress = false
+                        }
                     }
                 },
-                onDismiss = { pauseOverlay = PauseOverlayState.MAIN_MENU },
+                onDismiss = { if (!slotOperationInProgress) pauseOverlay = PauseOverlayState.MAIN_MENU },
                 confirmOverwrite = config.confirmSavestateOverwrite,
             )
         }
@@ -848,42 +937,55 @@ fun EmulatorScreen(
             SavestateSlotsDialog(
                 mode = SavestateDialogMode.LOAD,
                 slots = slots,
+                busy = slotOperationInProgress,
                 onSelectSlot = { slot ->
+                    if (slotOperationInProgress) return@SavestateSlotsDialog
+                    slotOperationInProgress = true
                     scope.launch {
-                        val ok = savestateRepo.loadFromSlot(
-                            slot = slot,
-                            gameKey = gameKey,
-                            customSavestateTreeUri = config.savestateDirectoryUri,
-                            bridge = bridge,
-                        )
-                        if (ok) {
-                            resumeEmulation()
-                            snackbarHostState.showSnackbar(
-                                context.getString(R.string.savestate_loaded_msg, slot),
+                        try {
+                            val ok = savestateRepo.loadFromSlot(
+                                slot = slot,
+                                gameKey = gameKey,
+                                customSavestateTreeUri = currentConfig.savestateDirectoryUri,
+                                bridge = currentBridge,
                             )
-                        } else {
-                            snackbarHostState.showSnackbar(context.getString(R.string.savestate_error_msg))
+                            if (ok) {
+                                resumeEmulation()
+                                snackbarHostState.showSnackbar(
+                                    context.getString(R.string.savestate_loaded_msg, slot),
+                                )
+                            } else {
+                                snackbarHostState.showSnackbar(context.getString(R.string.savestate_error_msg))
+                            }
+                        } finally {
+                            slotOperationInProgress = false
                         }
                     }
                 },
                 onDeleteSlot = { slot ->
+                    if (slotOperationInProgress) return@SavestateSlotsDialog
+                    slotOperationInProgress = true
                     scope.launch {
-                        val ok = savestateRepo.deleteSlot(
-                            slot = slot,
-                            gameKey = gameKey,
-                            customSavestateTreeUri = config.savestateDirectoryUri,
-                        )
-                        slots = savestateRepo.loadSlots(gameKey, config.savestateDirectoryUri)
-                        snackbarHostState.showSnackbar(
-                            if (ok) {
-                                context.getString(R.string.savestate_deleted_msg, slot)
-                            } else {
-                                context.getString(R.string.savestate_error_msg)
-                            },
-                        )
+                        try {
+                            val ok = savestateRepo.deleteSlot(
+                                slot = slot,
+                                gameKey = gameKey,
+                                customSavestateTreeUri = currentConfig.savestateDirectoryUri,
+                            )
+                            slots = savestateRepo.loadSlots(gameKey, currentConfig.savestateDirectoryUri)
+                            snackbarHostState.showSnackbar(
+                                if (ok) {
+                                    context.getString(R.string.savestate_deleted_msg, slot)
+                                } else {
+                                    context.getString(R.string.savestate_error_msg)
+                                },
+                            )
+                        } finally {
+                            slotOperationInProgress = false
+                        }
                     }
                 },
-                onDismiss = { pauseOverlay = PauseOverlayState.MAIN_MENU },
+                onDismiss = { if (!slotOperationInProgress) pauseOverlay = PauseOverlayState.MAIN_MENU },
                 confirmLoad = config.confirmSavestateLoad,
             )
         }
@@ -905,6 +1007,19 @@ fun EmulatorScreen(
                 onFilterChange = onVideoFilterChange,
                 onShowFpsChange = onShowFpsChange,
                 onFpsPositionChange = onFpsPositionChange,
+                onRecenterControls = if (onRecenterControls != null) {
+                    {
+                        onRecenterControls()
+                        gameLayout.forceRecomputeLayout()
+                        scope.launch {
+                            snackbarHostState.showSnackbar(
+                                context.getString(R.string.settings_input_layout_recenter_done),
+                            )
+                        }
+                    }
+                } else {
+                    null
+                },
                 onDismiss = { pauseOverlay = PauseOverlayState.MAIN_MENU },
             )
         }

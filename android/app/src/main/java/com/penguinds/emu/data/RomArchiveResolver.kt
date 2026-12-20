@@ -22,12 +22,21 @@ internal class RomArchiveException(
 internal data class ExtractedRom(
     val file: File,
     val fileName: String,
-)
+) : java.io.Closeable {
+    override fun close() {
+        RomArchiveResolver.releaseExtraction(file)
+    }
+}
 
 internal object RomArchiveResolver {
     private const val MAX_ROM_BYTES = 512L * 1024 * 1024
     private const val MAX_ARCHIVE_EXPANDED_BYTES = 1024L * 1024 * 1024
     private const val MAX_ENTRIES = 4096
+
+    // Los ROM extraidos siguen activos hasta que el llamador los libera (o hasta que
+    // desaparecen). La limpieza nunca debe borrar un archivo que aun se esta usando.
+    private val activeFiles = HashSet<File>()
+    private val activeLock = Any()
 
     fun extractSingleNds(input: InputStream, cacheDirectory: File): ExtractedRom {
         var extractedFile: File? = null
@@ -36,6 +45,7 @@ internal object RomArchiveResolver {
             if (!cacheDirectory.isDirectory && !cacheDirectory.mkdirs()) {
                 throw IOException("Unable to create ROM extraction cache")
             }
+            cleanupOrphanedExtractions(cacheDirectory)
 
             ZipInputStream(BufferedInputStream(input)).use { zip ->
                 var entryCount = 0
@@ -53,7 +63,7 @@ internal object RomArchiveResolver {
                     }
 
                     val target = if (isRom) {
-                        File.createTempFile("rom-", ".nds", cacheDirectory).also {
+                        createExtractionFile(cacheDirectory).also {
                             extractedFile = it
                             extractedName = entry.name.substringAfterLast('/').substringAfterLast('\\')
                         }
@@ -86,11 +96,42 @@ internal object RomArchiveResolver {
             val file = extractedFile ?: throw RomArchiveException(RomArchiveFailure.NO_NDS_ROM)
             return ExtractedRom(file, extractedName ?: file.name)
         } catch (error: RomArchiveException) {
-            extractedFile?.delete()
+            extractedFile?.let { releaseExtraction(it) }
             throw error
         } catch (error: IOException) {
-            extractedFile?.delete()
+            extractedFile?.let { releaseExtraction(it) }
             throw RomArchiveException(RomArchiveFailure.INVALID_ARCHIVE, error)
+        }
+    }
+
+    internal fun releaseExtraction(file: File) {
+        synchronized(activeLock) {
+            activeFiles.remove(file.absoluteFile)
+        }
+        file.delete()
+    }
+
+    private fun createExtractionFile(cacheDirectory: File): File = synchronized(activeLock) {
+        File.createTempFile("rom-", ".nds", cacheDirectory).also {
+            activeFiles.add(it.absoluteFile)
+        }
+    }
+
+    private fun cleanupOrphanedExtractions(cacheDirectory: File) {
+        synchronized(activeLock) {
+            val iterator = activeFiles.iterator()
+            while (iterator.hasNext()) {
+                if (!iterator.next().exists()) iterator.remove()
+            }
+            val orphans = cacheDirectory.listFiles { file ->
+                file.isFile &&
+                    file.name.startsWith("rom-") &&
+                    file.name.endsWith(".nds", ignoreCase = true)
+            } ?: return
+            // Best-effort cleanup; never toca extracciones activas.
+            orphans.forEach { orphan ->
+                if (orphan.absoluteFile !in activeFiles) orphan.delete()
+            }
         }
     }
 }

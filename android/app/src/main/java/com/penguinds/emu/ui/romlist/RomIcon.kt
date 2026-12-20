@@ -1,6 +1,5 @@
 package com.penguinds.emu.ui.romlist
 
-import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -8,7 +7,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -20,10 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asAndroidBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -45,26 +40,6 @@ fun RomIcon(
     var bitmap by remember(iconCacheKey) {
         mutableStateOf(getMemoryIcon(iconCacheKey))
     }
-    val density = LocalDensity.current.density
-    val exactIconBitmap = remember(bitmap, density) {
-        val source = bitmap
-        if (source == null) null else {
-            val targetPx = ((64f * density) / 32f).let { nearest ->
-                (kotlin.math.round(nearest).toInt() * 32).coerceAtLeast(32)
-            }
-            val androidBitmap = source.asAndroidBitmap()
-            if (androidBitmap.width == targetPx && androidBitmap.height == targetPx) {
-                source
-            } else {
-                Bitmap.createScaledBitmap(
-                    androidBitmap,
-                    targetPx,
-                    targetPx,
-                    false,
-                ).asImageBitmap()
-            }
-        }
-    }
 
     LaunchedEffect(iconCacheKey) {
         if (bitmap == null && iconCacheKey != null) {
@@ -80,10 +55,11 @@ fun RomIcon(
             .border(1.dp, PenguinDSTheme.colors.gameIconBorder, PenguinDSButtonShape),
         contentAlignment = Alignment.Center,
     ) {
+        // FilterQuality.None realiza el escalado nearest-neighbor en GPU sin crear bitmaps intermedios en el hilo UI.
         val loaded = bitmap
-        if (exactIconBitmap != null) {
+        if (loaded != null) {
             Image(
-                bitmap = exactIconBitmap,
+                bitmap = loaded,
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Fit,
                 filterQuality = FilterQuality.None,

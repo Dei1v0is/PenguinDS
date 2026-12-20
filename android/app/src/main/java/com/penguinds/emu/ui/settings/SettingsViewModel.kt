@@ -46,9 +46,70 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+/**
+ * Subconjunto de ajustes que realmente afectan al core/audio nativo.
+ * Evita llamadas JNI y reinicios de audio cuando solo cambian ajustes de UI (tema, opacidad, layout, etc.).
+ */
+data class EngineSettingsSnapshot(
+    val useJit: Boolean,
+    val threadedRender: Boolean,
+    val edgeMarkingEnabled: Boolean,
+    val keepMainScreenTop: Boolean,
+    val includeSavestateSram: Boolean,
+    val frameSkipMode: FrameSkipMode,
+    val maxConsecutiveFrameSkips: Int,
+    val safeFrameSkip: Boolean,
+    val fastForwardMultiplier: Int,
+    val audioEnabled: Boolean,
+    val audioInterpolation: AudioInterpolationMode,
+    val audioBitDepth: AudioBitDepthMode,
+    val audioVolume: Int,
+    val audioLatency: AudioLatencyMode,
+    val micSource: MicSourceMode,
+    val syncRtc: Boolean,
+    val firmwareUsername: String,
+    val firmwareLanguage: FirmwareLanguage,
+    val firmwareBirthdayMonth: Int,
+    val firmwareBirthdayDay: Int,
+    val firmwareFavoriteColor: Int,
+    val useCustomBios: Boolean,
+    val videoFilter: VideoFilterMode,
+) {
+    companion object {
+        fun from(config: PenguinDSConfig): EngineSettingsSnapshot = EngineSettingsSnapshot(
+            useJit = config.useJit,
+            threadedRender = config.threadedRender,
+            edgeMarkingEnabled = config.edgeMarkingEnabled,
+            keepMainScreenTop = config.keepMainScreenTop,
+            includeSavestateSram = config.includeSavestateSram,
+            frameSkipMode = config.frameSkipMode,
+            maxConsecutiveFrameSkips = config.maxConsecutiveFrameSkips,
+            safeFrameSkip = config.safeFrameSkip,
+            fastForwardMultiplier = config.fastForwardMultiplier,
+            audioEnabled = config.audioEnabled,
+            audioInterpolation = config.audioInterpolation,
+            audioBitDepth = config.audioBitDepth,
+            audioVolume = config.audioVolume,
+            audioLatency = config.audioLatency,
+            micSource = config.micSource,
+            syncRtc = config.syncRtc,
+            firmwareUsername = config.firmwareUsername,
+            firmwareLanguage = config.firmwareLanguage,
+            firmwareBirthdayMonth = config.firmwareBirthdayMonth,
+            firmwareBirthdayDay = config.firmwareBirthdayDay,
+            firmwareFavoriteColor = config.firmwareFavoriteColor,
+            useCustomBios = config.useCustomBios,
+            videoFilter = config.videoFilter,
+        )
+    }
+}
 
 sealed interface SettingsMessage {
     data object IconCacheCleared : SettingsMessage
@@ -56,6 +117,8 @@ sealed interface SettingsMessage {
     data class BiosInvalidSize(val actualBytes: Long, val expectedSizes: Set<Long>) : SettingsMessage
     data object BiosImportFailed : SettingsMessage
     data object KeyMappingsReset : SettingsMessage
+    data object LowEndPresetApplied : SettingsMessage
+    data object TouchLayoutRecentered : SettingsMessage
 }
 
 class SettingsViewModel(
@@ -101,12 +164,22 @@ class SettingsViewModel(
         }
         viewModelScope.launch {
             preferences.migrateLegacySettings()
-            preferences.config.collect { latest ->
-                if (bridge.isAvailable) {
-                    bridge.applySettings(latest, biosManager)
-                }
-                _isConfigLoaded.value = true
+            preferences.applyLowEndDefaultsIfNeeded()
+            combine(
+                preferences.config.map { it to EngineSettingsSnapshot.from(it) },
+                _biosStatus,
+            ) { (latestConfig, engineKey), bios ->
+                Triple(engineKey, bios, latestConfig)
             }
+                .distinctUntilChanged { old, new ->
+                    old.first == new.first && old.second == new.second
+                }
+                .collect { (_, _, latest) ->
+                    if (bridge.isAvailable) {
+                        bridge.applySettings(latest, biosManager)
+                    }
+                    _isConfigLoaded.value = true
+                }
         }
     }
 
@@ -242,12 +315,25 @@ class SettingsViewModel(
         preferences.setThreadedRender(enabled)
     }
 
+    fun setEdgeMarkingEnabled(enabled: Boolean) = launchUpdate {
+        preferences.setEdgeMarkingEnabled(enabled)
+    }
+
     fun setFrameSkipMode(mode: FrameSkipMode) = launchUpdate {
         preferences.setFrameSkipMode(mode)
     }
 
     fun setMaxConsecutiveFrameSkips(count: Int) = launchUpdate {
         preferences.setMaxConsecutiveFrameSkips(count)
+    }
+
+    fun setSafeFrameSkip(enabled: Boolean) = launchUpdate {
+        preferences.setSafeFrameSkip(enabled)
+    }
+
+    fun applyLowEndPreset() = launchUpdate {
+        preferences.applyLowEndPreset()
+        _messages.emit(SettingsMessage.LowEndPresetApplied)
     }
 
     fun setVideoFilter(filter: VideoFilterMode) = launchUpdate {
@@ -365,20 +451,43 @@ class SettingsViewModel(
         preferences.setTouchLayoutProfiles(profiles, activeId)
     }
 
+    fun updateTouchLayoutProfiles(
+        transform: (profiles: List<TouchLayoutProfile>, activeId: String) -> Pair<List<TouchLayoutProfile>, String>,
+    ) = launchUpdate {
+        preferences.updateTouchLayoutProfiles(transform)
+    }
+
     suspend fun saveTouchLayoutProfilesAndAwait(profiles: List<TouchLayoutProfile>, activeId: String) =
         withContext(Dispatchers.IO) {
-            val defaultProfile = profiles.firstOrNull { it.id == TouchLayoutProfile.DEFAULT_ID }
-                ?: TouchLayoutProfile.default()
-            val normalizedProfiles = (listOf(defaultProfile) + profiles.filter {
-                it.id != TouchLayoutProfile.DEFAULT_ID
-            }).distinctBy { it.id }
-            val selectedId = activeId.takeIf { id -> normalizedProfiles.any { it.id == id } }
-                ?: TouchLayoutProfile.DEFAULT_ID
-            preferences.setTouchLayoutProfiles(normalizedProfiles, selectedId)
+            preferences.setTouchLayoutProfiles(profiles, activeId)
         }
+
+    suspend fun updateTouchLayoutProfilesAndAwait(
+        transform: (profiles: List<TouchLayoutProfile>, activeId: String) -> Pair<List<TouchLayoutProfile>, String>,
+    ) = withContext(Dispatchers.IO) {
+        preferences.updateTouchLayoutProfiles(transform)
+    }
+
+    fun recenterActiveTouchLayout() = launchUpdate {
+        preferences.recenterActiveTouchLayout()
+        _messages.emit(SettingsMessage.TouchLayoutRecentered)
+    }
+
+    fun resetActiveTouchLayoutToDefaults() = launchUpdate {
+        preferences.resetActiveTouchLayoutToDefaults()
+    }
 
     fun setKeyMapping(buttonMask: Int, keyCode: Int) = launchUpdate {
         preferences.setKeyMapping(buttonMask, keyCode)
+    }
+
+    fun clearKeyMapping(buttonMask: Int) = launchUpdate {
+        val defaultKey = if (buttonMask == PenguinDSConfig.FAST_FORWARD_ACTION) {
+            android.view.KeyEvent.KEYCODE_UNKNOWN
+        } else {
+            PenguinDSConfig.DefaultKeyMappings[buttonMask] ?: android.view.KeyEvent.KEYCODE_UNKNOWN
+        }
+        preferences.setKeyMapping(buttonMask, defaultKey)
     }
 
     fun resetKeyMappings() = launchUpdate {
