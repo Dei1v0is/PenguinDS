@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,6 +25,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -38,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
@@ -51,6 +55,7 @@ import androidx.core.net.toUri
 import com.penguinds.emu.R
 import com.penguinds.emu.ui.theme.PenguinDSBadge
 import com.penguinds.emu.ui.theme.PenguinDSBadgeTone
+import com.penguinds.emu.ui.theme.PenguinDSButtonShape
 import com.penguinds.emu.ui.theme.PenguinDSCard
 import com.penguinds.emu.ui.theme.PenguinDSCardShape
 import com.penguinds.emu.ui.theme.PenguinDSDimens
@@ -136,6 +141,7 @@ fun AboutContent(
     }
     val sourceRepoUrl = stringResource(id = R.string.penguinds_source_url).trim()
     val noticesUrl = stringResource(id = R.string.penguinds_notices_url).trim()
+    val kofiUrl = stringResource(id = R.string.penguinds_kofi_url).trim()
     val archBadges = stringResource(id = R.string.about_arch_badge)
         .split("·")
         .map { it.trim() }
@@ -272,6 +278,60 @@ fun AboutContent(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                        }
+                    }
+                }
+
+                if (kofiUrl.isNotEmpty()) {
+                    val kofiColor = Color(0xFFFF5E5B)
+                    PenguinDSCard {
+                        PenguinDSListRow(
+                            title = stringResource(id = R.string.about_support_section),
+                            subtitle = stringResource(id = R.string.about_support_subtitle),
+                            iconPainter = painterResource(id = R.drawable.ic_kofi),
+                            iconContainerColor = kofiColor,
+                            iconTint = Color.White,
+                            showDivider = true,
+                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(PenguinDSSpacing.lg),
+                            verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.md),
+                        ) {
+                            Text(
+                                text = stringResource(id = R.string.about_support_description),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Button(
+                                onClick = { onOpenUrl(kofiUrl) },
+                                shape = PenguinDSButtonShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = kofiColor,
+                                    contentColor = Color.White,
+                                ),
+                                contentPadding = PaddingValues(
+                                    horizontal = PenguinDSSpacing.lg,
+                                    vertical = PenguinDSSpacing.md,
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = PenguinDSDimens.MinTouchTarget),
+                            ) {
+                                Icon(
+                                    painter = painterResource(id = R.drawable.ic_kofi),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(PenguinDSDimens.ButtonIconSize),
+                                )
+                                Spacer(modifier = Modifier.width(PenguinDSSpacing.sm))
+                                Text(
+                                    text = stringResource(id = R.string.about_kofi_button),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 }

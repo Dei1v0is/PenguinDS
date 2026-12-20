@@ -386,7 +386,7 @@
     <string name="about_title">About PenguinDS</string>
     <string name="about_subtitle">License, source code and notices</string>
     <string name="about_version">Version %1$s</string>
-    <string name="about_arch_badge">ARM64 · JIT · SoftRenderer</string>
+    <string name="about_arch_badge">ARM64 · ARM32 · JIT · NEON · SoftRenderer</string>
     <string name="about_description">PenguinDS is a Nintendo DS emulator for Android, designed to be simple, fast and lightweight on low-end devices.</string>
     <string name="about_engine_note">Its emulation engine is derived from melonDS, a free and open-source project, and is distributed under the GNU GPL v3 or later. We thank the melonDS authors and contributors for their work.</string>
     <string name="about_disclaimer">PenguinDS is an independent project: it is not affiliated with or endorsed by melonDS or Nintendo. It does not include Nintendo ROMs, BIOS or firmware; you need your own games.</string>
@@ -398,6 +398,11 @@
     <string name="about_document_error">Could not open the document.</string>
     <string name="penguinds_source_url" translatable="false">https://github.com/Dei1v0is/PenguinDS</string>
     <string name="penguinds_notices_url" translatable="false">https://github.com/Dei1v0is/PenguinDS/blob/main/THIRD_PARTY_NOTICES.md</string>
+    <string name="penguinds_kofi_url" translatable="false">https://ko-fi.com/dei1v0is</string>
+    <string name="about_support_section">Support the project</string>
+    <string name="about_support_subtitle">Voluntary donation on Ko-fi</string>
+    <string name="about_support_description">PenguinDS is free and open source. If you find it useful and want to support continued development, you can buy me a coffee on Ko-fi.</string>
+    <string name="about_kofi_button">Support on Ko-fi</string>
     <string name="license_title">GNU GPLv3 License</string>
 
     <!-- Accessibility -->
