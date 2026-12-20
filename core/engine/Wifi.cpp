@@ -1540,19 +1540,26 @@ void Wifi::MPClientReplyRX(int client)
     txrate = reply[8];
 
     // TODO: what are the maximum crop values?
+    const int rawlen = framelen;
     u16 framectl = *(u16*)&reply[12];
     if (framectl & (1<<14))
-    {
         framelen -= (IOPORT(W_RXLenCrop) >> 7) & 0x1FE;
-        if (framelen > 24) memmove(&RXBuffer[12+24], &RXBuffer[12+28], framelen);
-    }
     else
         framelen -= (IOPORT(W_RXLenCrop) << 1) & 0x1FE;
 
     if (framelen < 0) framelen = 0;
+    if (12 + framelen > 1024) framelen = 1024 - 12;
 
     // TODO rework RX system so we don't need this (by reading directly into MPClientReplies)
-    memcpy(RXBuffer, reply, 12+framelen);
+    if ((framectl & (1<<14)) && framelen > 24 && (12 + 28 + (framelen - 24)) <= 1024 && (12 + 28 + (framelen - 24)) <= (12 + rawlen))
+    {
+        memcpy(RXBuffer, reply, 12 + 24);
+        memcpy(&RXBuffer[12 + 24], &reply[12 + 28], framelen - 24);
+    }
+    else
+    {
+        memcpy(RXBuffer, reply, 12 + framelen);
+    }
 
     *(u16*)&RXBuffer[6] = txrate;
     *(u16*)&RXBuffer[8] = framelen;
@@ -1635,7 +1642,8 @@ bool Wifi::CheckRX(int type) // 0=regular 1=MP replies 2=MP host frames
         if (framectl & (1<<14))
         {
             framelen -= (IOPORT(W_RXLenCrop) >> 7) & 0x1FE;
-            if (framelen > 24) memmove(&RXBuffer[12+24], &RXBuffer[12+28], framelen);
+            if (framelen > 24 && (12 + 28 + (framelen - 24)) <= rxlen && rxlen <= 2048)
+                memmove(&RXBuffer[12+24], &RXBuffer[12+28], framelen - 24);
         }
         else
             framelen -= (IOPORT(W_RXLenCrop) << 1) & 0x1FE;

@@ -68,6 +68,10 @@ import com.penguinds.emu.data.FastForwardSpeed
 import com.penguinds.emu.data.FrameSkipMode
 import com.penguinds.emu.data.FpsCounterPosition
 import com.penguinds.emu.data.MicSourceMode
+import com.penguinds.emu.data.MultiplayerError
+import com.penguinds.emu.data.MultiplayerLatencyPreset
+import com.penguinds.emu.data.MultiplayerMode
+import com.penguinds.emu.data.MultiplayerStatus
 import com.penguinds.emu.data.PenguinDSConfig
 import com.penguinds.emu.data.ScreenArrangement
 import com.penguinds.emu.data.ThemeMode
@@ -97,6 +101,7 @@ enum class SettingsCategory {
     SYSTEM,
     VIDEO,
     AUDIO,
+    MULTIPLAYER,
     INPUT,
 }
 
@@ -107,6 +112,7 @@ enum class SettingsPane {
     SYSTEM,
     VIDEO,
     AUDIO,
+    MULTIPLAYER,
     INPUT,
     ABOUT,
 }
@@ -118,6 +124,7 @@ private fun SettingsPane.toCategory(): SettingsCategory = when (this) {
     SettingsPane.SYSTEM -> SettingsCategory.SYSTEM
     SettingsPane.VIDEO -> SettingsCategory.VIDEO
     SettingsPane.AUDIO -> SettingsCategory.AUDIO
+    SettingsPane.MULTIPLAYER -> SettingsCategory.MULTIPLAYER
     SettingsPane.INPUT -> SettingsCategory.INPUT
     SettingsPane.ABOUT -> SettingsCategory.GENERAL
 }
@@ -137,6 +144,7 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val biosStatus by viewModel.biosStatus.collectAsStateWithLifecycle()
+    val mpStatus by viewModel.mpStatus.collectAsStateWithLifecycle()
     var showLicenseDialog by rememberSaveable { mutableStateOf(false) }
     var showNoticesDialog by rememberSaveable { mutableStateOf(false) }
 
@@ -203,6 +211,26 @@ fun SettingsScreen(
                     snackbarHostState.showSnackbar(context.getString(R.string.settings_video_low_end_preset_applied))
                 SettingsMessage.TouchLayoutRecentered ->
                     snackbarHostState.showSnackbar(context.getString(R.string.settings_input_layout_recenter_done))
+                SettingsMessage.MpRoomHosted ->
+                    snackbarHostState.showSnackbar(context.getString(R.string.mp_room_hosted_msg))
+                SettingsMessage.MpRoomJoined ->
+                    snackbarHostState.showSnackbar(context.getString(R.string.mp_room_joined_msg))
+                SettingsMessage.MpRoomLeft ->
+                    snackbarHostState.showSnackbar(context.getString(R.string.mp_room_left_msg))
+                is SettingsMessage.MpErrorOccurred -> {
+                    val res = when (msg.error) {
+                        MultiplayerError.NO_WIFI -> R.string.mp_error_no_wifi
+                        MultiplayerError.INVALID_IP -> R.string.mp_error_invalid_ip
+                        MultiplayerError.INVALID_PORT -> R.string.mp_error_invalid_port
+                        MultiplayerError.ROOM_FULL -> R.string.mp_error_room_full
+                        MultiplayerError.TIMEOUT -> R.string.mp_error_timeout
+                        MultiplayerError.VERSION_MISMATCH -> R.string.mp_error_version_mismatch
+                        MultiplayerError.HOST_DISCONNECTED -> R.string.mp_error_host_disconnected
+                        MultiplayerError.BIND_FAILED -> R.string.mp_error_bind_failed
+                        else -> R.string.mp_error_generic
+                    }
+                    snackbarHostState.showSnackbar(context.getString(res))
+                }
             }
         }
     }
@@ -300,6 +328,18 @@ fun SettingsScreen(
         onSetDisableMenuButton = viewModel::setDisableMenuButton,
         onOpenControlLayout = onOpenControlLayout,
         onOpenKeyMapping = onOpenKeyMapping,
+        mpStatus = mpStatus,
+        onSetMpPlayerName = viewModel::setMpPlayerName,
+        onSetMpMode = viewModel::setMpMode,
+        onSetMpMaxPlayers = viewModel::setMpMaxPlayers,
+        onSetMpPort = viewModel::setMpPort,
+        onSetMpLatencyPreset = viewModel::setMpLatencyPreset,
+        onStartMpDiscovery = viewModel::startMpDiscovery,
+        onStopMpDiscovery = viewModel::stopMpDiscovery,
+        onRefreshMpStatus = viewModel::refreshMpStatus,
+        onHostMpRoom = viewModel::hostMpRoom,
+        onJoinMpRoom = viewModel::joinMpRoom,
+        onLeaveMpSession = viewModel::leaveMpSession,
         onViewLicense = { showLicenseDialog = true },
         onViewNotices = { showNoticesDialog = true },
         onOpenUrl = { url ->
@@ -386,6 +426,18 @@ fun SettingsScreenContent(
     onSetLowBandwidthRgb565: (Boolean) -> Unit = {},
     onSetAdaptivePerformance: (Boolean) -> Unit = {},
     onSetFastForwardFrameSkip: (Boolean) -> Unit = {},
+    mpStatus: MultiplayerStatus = MultiplayerStatus(),
+    onSetMpPlayerName: (String) -> Unit = {},
+    onSetMpMode: (MultiplayerMode) -> Unit = {},
+    onSetMpMaxPlayers: (Int) -> Unit = {},
+    onSetMpPort: (Int) -> Unit = {},
+    onSetMpLatencyPreset: (MultiplayerLatencyPreset) -> Unit = {},
+    onStartMpDiscovery: () -> Unit = {},
+    onStopMpDiscovery: () -> Unit = {},
+    onRefreshMpStatus: () -> Unit = {},
+    onHostMpRoom: (String, Int, Int, MultiplayerMode, MultiplayerLatencyPreset) -> Unit = { _, _, _, _, _ -> },
+    onJoinMpRoom: (String, String, Int, MultiplayerMode, MultiplayerLatencyPreset) -> Unit = { _, _, _, _, _ -> },
+    onLeaveMpSession: () -> Unit = {},
 ) {
     var selectedPane by rememberSaveable { mutableStateOf(initialPane) }
 
@@ -539,6 +591,29 @@ fun SettingsScreenContent(
                                 onSelectMicSource = onSelectMicSource,
                                 contentPadding = rightPadding,
                             )
+                            SettingsPane.MULTIPLAYER -> {
+                                androidx.compose.runtime.DisposableEffect(Unit) {
+                                    onRefreshMpStatus()
+                                    onStartMpDiscovery()
+                                    onDispose { onStopMpDiscovery() }
+                                }
+                                MultiplayerSettingsPane(
+                                    config = config,
+                                    status = mpStatus,
+                                    onSetPlayerName = onSetMpPlayerName,
+                                    onSetMode = onSetMpMode,
+                                    onSetMaxPlayers = onSetMpMaxPlayers,
+                                    onSetPort = onSetMpPort,
+                                    onSetLatencyPreset = onSetMpLatencyPreset,
+                                    onStartDiscovery = onStartMpDiscovery,
+                                    onStopDiscovery = onStopMpDiscovery,
+                                    onRefresh = onRefreshMpStatus,
+                                    onHostRoom = onHostMpRoom,
+                                    onJoinRoom = onJoinMpRoom,
+                                    onLeaveSession = onLeaveMpSession,
+                                    contentPadding = rightPadding,
+                                )
+                            }
                             SettingsPane.INPUT -> InputSettingsPane(
                                 config = config,
                                 onSetLeftHanded = onSetLeftHandedMode,
@@ -619,8 +694,16 @@ fun SettingsListContent(
                         subtitle = stringResource(id = R.string.settings_cat_audio_sub),
                         iconPainter = painterResource(id = R.drawable.ic_volume_up),
                         selected = selectedPane == SettingsPane.AUDIO,
-                        showDivider = false,
+                        showDivider = true,
                         onClick = { onSelectPane(SettingsPane.AUDIO) },
+                    )
+                    SettingsCategoryRow(
+                        title = stringResource(id = R.string.settings_cat_multiplayer),
+                        subtitle = stringResource(id = R.string.settings_cat_multiplayer_sub),
+                        iconPainter = painterResource(id = R.drawable.ic_wifi_mp),
+                        selected = selectedPane == SettingsPane.MULTIPLAYER,
+                        showDivider = false,
+                        onClick = { onSelectPane(SettingsPane.MULTIPLAYER) },
                     )
                 }
             }
@@ -1143,6 +1226,18 @@ fun VideoSettingsPane(
     onSetLowBandwidthRgb565: (Boolean) -> Unit = {},
     onSetAdaptivePerformance: (Boolean) -> Unit = {},
     onSetFastForwardFrameSkip: (Boolean) -> Unit = {},
+    mpStatus: MultiplayerStatus = MultiplayerStatus(),
+    onSetMpPlayerName: (String) -> Unit = {},
+    onSetMpMode: (MultiplayerMode) -> Unit = {},
+    onSetMpMaxPlayers: (Int) -> Unit = {},
+    onSetMpPort: (Int) -> Unit = {},
+    onSetMpLatencyPreset: (MultiplayerLatencyPreset) -> Unit = {},
+    onStartMpDiscovery: () -> Unit = {},
+    onStopMpDiscovery: () -> Unit = {},
+    onRefreshMpStatus: () -> Unit = {},
+    onHostMpRoom: (String, Int, Int, MultiplayerMode, MultiplayerLatencyPreset) -> Unit = { _, _, _, _, _ -> },
+    onJoinMpRoom: (String, String, Int, MultiplayerMode, MultiplayerLatencyPreset) -> Unit = { _, _, _, _, _ -> },
+    onLeaveMpSession: () -> Unit = {},
 ) {
     var showFilterDialog by rememberSaveable { mutableStateOf(false) }
     var showFpsPosDialog by rememberSaveable { mutableStateOf(false) }

@@ -25,6 +25,7 @@ import com.penguinds.emu.ui.settings.ControlLayoutSettingsScreen
 import com.penguinds.emu.ui.settings.GeneralSettingsScreen
 import com.penguinds.emu.ui.settings.InputSettingsScreen
 import com.penguinds.emu.ui.settings.KeyMappingSettingsScreen
+import com.penguinds.emu.ui.settings.MultiplayerSettingsScreen
 import com.penguinds.emu.ui.settings.RomsSettingsScreen
 import com.penguinds.emu.ui.settings.SavesSettingsScreen
 import com.penguinds.emu.ui.settings.SettingsCategory
@@ -44,6 +45,7 @@ object PenguinDSRoutes {
     const val SETTINGS_SYSTEM = "settings/system"
     const val SETTINGS_VIDEO = "settings/video"
     const val SETTINGS_AUDIO = "settings/audio"
+    const val SETTINGS_MULTIPLAYER = "settings/multiplayer"
     const val SETTINGS_INPUT = "settings/input"
     const val SETTINGS_CONTROL_LAYOUT = "settings/input/layout"
     const val SETTINGS_KEY_MAPPING = "settings/input/mapping"
@@ -70,6 +72,7 @@ object PenguinDSRoutes {
         SettingsCategory.SYSTEM -> SETTINGS_SYSTEM
         SettingsCategory.VIDEO -> SETTINGS_VIDEO
         SettingsCategory.AUDIO -> SETTINGS_AUDIO
+        SettingsCategory.MULTIPLAYER -> SETTINGS_MULTIPLAYER
         SettingsCategory.INPUT -> SETTINGS_INPUT
     }
 
@@ -196,6 +199,14 @@ fun PenguinDSNavGraph(
 
         composable(PenguinDSRoutes.SETTINGS_AUDIO) {
             AudioSettingsScreen(
+                config = config,
+                viewModel = settingsViewModel,
+                onNavigateBack = { navController.popBackStack() },
+            )
+        }
+
+        composable(PenguinDSRoutes.SETTINGS_MULTIPLAYER) {
+            MultiplayerSettingsScreen(
                 config = config,
                 viewModel = settingsViewModel,
                 onNavigateBack = { navController.popBackStack() },

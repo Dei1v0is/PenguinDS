@@ -26,8 +26,8 @@ android {
         applicationId = "com.penguinds.app"
         minSdk = 26          // Android 8.0+: cubre casi toda la gama baja actual
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.1.3"
+        versionCode = 5
+        versionName = "0.1.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {

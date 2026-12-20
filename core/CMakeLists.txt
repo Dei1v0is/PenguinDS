@@ -94,6 +94,7 @@ add_subdirectory("${MELONDS_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/engine" EXCLUDE_F
 # --- Nuestra libreria -------------------------------------------------------
 add_library(penguinds_core STATIC
     src/Emulator.cpp
+    src/LanMultiplayer.cpp
     src/Platform.cpp
 )
 target_include_directories(penguinds_core PUBLIC include)

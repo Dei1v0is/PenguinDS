@@ -1,6 +1,7 @@
 // PenguinDS - capa propia sobre el nucleo de melonDS (GPLv3).
 // Modificado por PenguinDS (2026-12-15): SoftRenderer, pantalla principal arriba y SRAM opcional en estados.
 #include "penguinds/Emulator.h"
+#include "penguinds/LanMultiplayer.h"
 #include "FastCoreAffinity.h"
 
 #include <algorithm>
@@ -531,6 +532,12 @@ bool Emulator::InitConsole(std::string& error) {
             }
             ud.UpdateChecksum();
         }
+        // Asignar direccion MAC DS unica por dispositivo (evita colisiones en multijugador local).
+        uint8_t uniqueMac[6]{};
+        LanMultiplayer::Instance().GetLocalMac(uniqueMac);
+        auto& fwHeader = args.Firmware.GetHeader();
+        std::copy(uniqueMac, uniqueMac + 6, fwHeader.MacAddr.begin());
+        fwHeader.UpdateChecksum();
     }
 
     melonDS::JITArgs jitArgs;
@@ -652,8 +659,22 @@ bool Emulator::LoadRom(RomBuffer data, uint32_t size,
     cartArgs.SRAM = std::move(sram);
     cartArgs.SRAMLength = sramLen;
 
+    // Extraer game code (4 bytes en offset 0x0C..0x0F de la cabecera NDS) antes de mover el buffer.
+    std::string gameCode;
+    if (data && size >= 0x10) {
+        const auto* rawBytes = data.get();
+        char rawCode[5]{};
+        for (int i = 0; i < 4; ++i) {
+            const unsigned char ch = rawBytes[0x0C + i];
+            rawCode[i] = (ch >= 0x20 && ch < 0x7F) ? static_cast<char>(ch) : ' ';
+        }
+        gameCode = rawCode;
+        while (!gameCode.empty() && gameCode.back() == ' ') gameCode.pop_back();
+    }
+
     auto cart = melonDS::NDSCart::ParseROM(std::move(data), size, this, std::move(cartArgs));
     if (!cart) { error = "ROM invalida o no soportada"; return false; }
+    LanMultiplayer::Instance().SetLocalGameInfo(gameCode, romName);
 
     bool syncRtc = false;
     {
@@ -1014,7 +1035,8 @@ bool Emulator::ShouldSkipFrame() {
         maxSkips = 3;
     }
     const bool safeSkip = frameSkipSafe_.load(std::memory_order_relaxed);
-    const bool fastForward = fastForward_.load(std::memory_order_acquire);
+    const bool mpActive = LanMultiplayer::IsSessionActiveFast();
+    const bool fastForward = !mpActive && fastForward_.load(std::memory_order_acquire);
     const int mult = fastForwardMultiplier_.load(std::memory_order_relaxed);
     const bool isTrueFastForward = fastForward && (mult == 0 || mult > 100);
     const int64_t targetFrameNs = (fastForward && mult > 0)
@@ -1143,7 +1165,8 @@ void Emulator::RunOneFrame() {
         audioTargetFrames,
         audioTrimThresholdFrames);
 
-    const bool fastForwardNow = fastForward_.load(std::memory_order_acquire);
+    const bool mpActive = LanMultiplayer::IsSessionActiveFast();
+    const bool fastForwardNow = !mpActive && fastForward_.load(std::memory_order_acquire);
     const int multNow = fastForwardMultiplier_.load(std::memory_order_relaxed);
     const bool isTrueFastForward = fastForwardNow && (multNow == 0 || multNow > 100);
     if (fastForwardNow != runFastForward_) {
@@ -1254,7 +1277,8 @@ void Emulator::RunOneFrame() {
 }
 
 void Emulator::PaceFrame() {
-    const bool fastForward = fastForward_.load(std::memory_order_acquire);
+    const bool fastForward = !LanMultiplayer::IsSessionActiveFast() &&
+        fastForward_.load(std::memory_order_acquire);
     if (fastForward != pacingFastForward_) {
         // Al entrar o salir del avance rapido se reinicia el reloj de ritmo: evita
         // arrastrar deuda del modo anterior (acelerones al salir, esperas al entrar).

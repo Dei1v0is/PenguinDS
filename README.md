@@ -72,9 +72,10 @@ Descarga el **APK universal** (compatible con `arm64-v8a` y `armeabi-v7a`) desde
 - `SoftRenderer` 2D/3D con **ARM NEON**, caché LRU de texturas decodificadas con invalidación `O(1)` por bloques VRAM, pool por clases de tamaño, renderizado 3D en hilo aparte y bandas paralelas automáticas en equipos con `>=4` núcleos rápidos.
 - Presentación **OpenGL ES 3.0** con triple buffer sin bloqueos, empaquetado `RGB565` con NEON, precarga y caché persistente en disco para ambos shaders (`RGBA8` y `RGB565`) e invalidación automática al cambiar la versión o el driver GPU.
 
-### Audio
+### Audio y multijugador local
 - Salida **Oboe** (AAudio / OpenSL ES) a frecuencia nativa del dispositivo con sincronización dinámica mediante `blip_buf` (sin bloqueos ni clics en micro-underruns).
 - Micrófono configurable: silencio, ruido blanco o micrófono real del dispositivo.
+- **Multijugador local LAN (Wi-Fi)** para **2 a 16 jugadores** (sin dependencias externas, POSIX UDP de baja latencia): descubrimiento automático broadcast/multicast en la misma red Wi-Fi, unión manual por IPv4, MAC DS única por dispositivo, validación de región/juego, monitoreo de RTT y modos Automático / Multitarjeta / Descarga DS.
 
 ### Interfaz y controles
 - UI **Material 3** en **Jetpack Compose** (tema claro, oscuro y sistema; español e inglés).
@@ -103,7 +104,9 @@ PenguinDS/
 ├── core/                              # Núcleo C++17 portable (sin dependencias de Android)
 │   ├── engine/                        # Motor derivado de melonDS (GPLv3+) con su LICENSE original
 │   ├── include/penguinds/Emulator.h   # API pública: ROMs, RTC, savestates, entrada, audio y mic
+│   ├── include/penguinds/LanMultiplayer.h # Motor LAN UDP local (2–16 jugadores)
 │   ├── src/Emulator.cpp               # Hilo de emulación, pacing, frame-skip, gobernador y audio
+│   ├── src/LanMultiplayer.cpp         # Descubrimiento, sesiones, heartbeat y colas MP sin malloc
 │   ├── src/Platform.cpp               # Implementación de melonDS::Platform y núcleos rápidos
 │   └── tests/headless_main.cpp        # Runner headless para pruebas en PC (Linux/WSL)
 ├── app_icon.svg                       # Ícono vectorial de PenguinDS
