@@ -467,6 +467,10 @@ int MP_SendAck(u8* data, int len, u64 timestamp, void*) {
 int MP_RecvHostPacket(u8* data, u64* timestamp, void*) {
     return penguinds::LanMultiplayer::Instance().RecvHostPacket(data, timestamp);
 }
+u8 MP_GetRxRssi(void*) {
+    return penguinds::LanMultiplayer::Instance().GetRxRssi();
+}
+
 u16 MP_RecvReplies(u8* data, u64 timestamp, u16 aidmask, void*) {
     return penguinds::LanMultiplayer::Instance().RecvReplies(data, timestamp, aidmask);
 }

@@ -37,6 +37,7 @@ import com.penguinds.emu.R
 import com.penguinds.emu.data.DiscoveredRoom
 import com.penguinds.emu.data.MultiplayerError
 import com.penguinds.emu.data.MultiplayerLatencyPreset
+import com.penguinds.emu.data.MultiplayerLinkQuality
 import com.penguinds.emu.data.MultiplayerMode
 import com.penguinds.emu.data.MultiplayerPlayer
 import com.penguinds.emu.data.MultiplayerStatus
@@ -172,6 +173,75 @@ fun MultiplayerSettingsPane(
                             .padding(PenguinDSSpacing.lg),
                         verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
                     ) {
+                        if (status.wifiConnected) {
+                            val linkQuality = MultiplayerValidation.combinedLinkQuality(
+                                status.wifiRssiDbm,
+                                status.players,
+                            )
+                            val linkTone = when (linkQuality) {
+                                MultiplayerLinkQuality.GOOD -> PenguinDSBadgeTone.SUCCESS
+                                MultiplayerLinkQuality.FAIR -> PenguinDSBadgeTone.WARNING
+                                MultiplayerLinkQuality.WEAK -> PenguinDSBadgeTone.ERROR
+                                MultiplayerLinkQuality.UNKNOWN -> PenguinDSBadgeTone.NEUTRAL
+                            }
+                            val worstLatency = MultiplayerValidation.worstPeerLatency(status.players)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.xs),
+                                verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.xs),
+                            ) {
+                                if (status.wifiBandLabel.isNotEmpty()) {
+                                    PenguinDSBadge(
+                                        text = status.wifiBandLabel,
+                                        tone = PenguinDSBadgeTone.NEUTRAL,
+                                    )
+                                }
+                                if (status.wifiRssiDbm in -126..-1) {
+                                    PenguinDSBadge(
+                                        text = "${status.wifiRssiDbm} dBm",
+                                        tone = linkTone,
+                                    )
+                                } else if (worstLatency != null && worstLatency.first >= 0) {
+                                    // Hotspot/AP sin RSSI: usar telemetria real de los pares.
+                                    PenguinDSBadge(
+                                        text = "RTT ${worstLatency.first} ms",
+                                        tone = linkTone,
+                                    )
+                                }
+                                if (status.wifiLinkSpeedMbps > 0) {
+                                    PenguinDSBadge(
+                                        text = "${status.wifiLinkSpeedMbps} Mbps",
+                                        tone = PenguinDSBadgeTone.NEUTRAL,
+                                    )
+                                }
+                                if (status.wifiIsHotspot) {
+                                    PenguinDSBadge(
+                                        text = stringResource(id = R.string.mp_wifi_hotspot_badge),
+                                        tone = PenguinDSBadgeTone.BRAND,
+                                    )
+                                } else if (!status.wifiHasInternet) {
+                                    PenguinDSBadge(
+                                        text = stringResource(id = R.string.mp_wifi_local_only_badge),
+                                        tone = PenguinDSBadgeTone.BRAND,
+                                    )
+                                }
+                            }
+                            if (!status.wifiHasInternet && !status.wifiIsHotspot) {
+                                Text(
+                                    text = stringResource(id = R.string.mp_wifi_local_only_hint),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (MultiplayerValidation.isWeakSignal(status.wifiRssiDbm) ||
+                                linkQuality == MultiplayerLinkQuality.WEAK
+                            ) {
+                                Text(
+                                    text = stringResource(id = R.string.mp_wifi_weak_signal_warning),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                        }
                         if (effectiveMac.isNotEmpty()) {
                             Text(
                                 text = stringResource(id = R.string.mp_local_mac, effectiveMac),
@@ -590,10 +660,19 @@ private fun PlayerRow(
                 modifier = Modifier.weight(1f),
             )
             if (player.rttMs >= 0 && !player.isLocal) {
+                val rttLabel = if (player.jitterMs >= 0) {
+                    "${player.rttMs} ms (±${player.jitterMs})"
+                } else {
+                    "${player.rttMs} ms"
+                }
                 Text(
-                    text = "${player.rttMs} ms",
+                    text = rttLabel,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (MultiplayerValidation.isHighLatency(player.rttMs, player.jitterMs)) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                 )
             }
         }

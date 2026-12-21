@@ -542,4 +542,8 @@
     <string name="mp_error_host_disconnected">The host closed the room or connection was lost.</string>
     <string name="mp_error_bind_failed">Could not bind the UDP port (it may be in use).</string>
     <string name="mp_error_generic">Could not complete multiplayer operation.</string>
+    <string name="mp_wifi_local_only_badge">Local Wi-Fi</string>
+    <string name="mp_wifi_hotspot_badge">Hotspot</string>
+    <string name="mp_wifi_local_only_hint">This Wi-Fi has no internet access, which is fine: local multiplayer works directly over the router.</string>
+    <string name="mp_wifi_weak_signal_warning">Weak Wi-Fi signal detected. Move closer to the router, switch to 2.4 GHz, or use a mobile hotspot for lower jitter.</string>
 </resources>

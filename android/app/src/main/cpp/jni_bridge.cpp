@@ -801,6 +801,14 @@ Java_com_penguinds_emu_NativeBridge_mpSetBroadcastAddress(
 }
 
 JNIEXPORT void JNICALL
+Java_com_penguinds_emu_NativeBridge_mpSetNetworkInfo(
+    JNIEnv* env, jobject, jstring localIp, jstring broadcastIp, jlong networkHandle
+) {
+    penguinds::LanMultiplayer::Instance().SetNetworkInfo(
+        ToStd(env, localIp), ToStd(env, broadcastIp), static_cast<int64_t>(networkHandle));
+}
+
+JNIEXPORT void JNICALL
 Java_com_penguinds_emu_NativeBridge_mpSetLocalGame(
     JNIEnv* env, jobject, jstring gameCode, jstring romTitle
 ) {

@@ -1473,7 +1473,8 @@ void Wifi::FinishRX()
         IncrementRXAddr(headeraddr);
         *(u16*)&RAM[headeraddr] = *(u16*)&RXBuffer[8]; // frame length
         IncrementRXAddr(headeraddr);
-        *(u16*)&RAM[headeraddr] = 0x4080; // RSSI
+        // PenguinDS: RSSI dinamico segun la calidad real del enlace LAN (0x80 = ideal = valor historico).
+        *(u16*)&RAM[headeraddr] = 0x4000 | Platform::MP_GetRxRssi(NDS.UserData); // RSSI
 
         // signal successful reception
 
@@ -1686,7 +1687,7 @@ bool Wifi::CheckRX(int type) // 0=regular 1=MP replies 2=MP host frames
             IsMP = true;
             IsMPClient = true;
             USTimestamp = timestamp;
-            NextSync = RXTimestamp + (framelen * (txrate==0x14 ? 4:8));
+            NextSync = USTimestamp + (framelen * (txrate==0x14 ? 4:8));
         }
 
         RXTimestamp = 0;
@@ -1709,6 +1710,11 @@ bool Wifi::CheckRX(int type) // 0=regular 1=MP replies 2=MP host frames
 
         RXTimestamp = timestamp;
         if (RXTimestamp < USTimestamp) RXTimestamp = USTimestamp;
+        // Reloj MP del cliente: si el host va por delante, saltar hacia delante (comportamiento de melonDS).
+        // Tolerar >32 ms obligaba a un cliente rezagado a EMULAR esos ms antes de procesar el CMD, de modo
+        // que su respuesta salia 0-32 ms tarde (> timeout del host) y el host marcaba MPClientFail.
+        // Solo se conserva una tolerancia minima (1 ms) para no perturbar offsets diminutos.
+        else if (RXTimestamp > USTimestamp + 1024) USTimestamp = RXTimestamp;
         NextSync = RXTimestamp + (framelen * (txrate==0x14 ? 4:8));
 
         if (MACEqual(&RXBuffer[12 + 4], MPCmdMAC))
@@ -1722,7 +1728,8 @@ bool Wifi::CheckRX(int type) // 0=regular 1=MP replies 2=MP host frames
         else if (MACEqual(&RXBuffer[12 + 4], MPAckMAC))
         {
             u32 runahead = *(u32*)&RXBuffer[0];
-
+            // Cap runahead moderately over Wi-Fi LAN so a late ACK never deafens the client for ~100 ms.
+            if (runahead > 4096) runahead = 4096;
             NextSync += runahead;
         }
     }
@@ -1778,8 +1785,11 @@ void Wifi::USTimer(u32 param)
 
         if (USTimestamp >= NextSync)
         {
-            // TODO: not do this every tick if it fails to receive a frame!
-            CheckRX(2);
+            if (!CheckRX(2))
+            {
+                // Back off polling to 64 us when no host packet is queued (lock-free fast path).
+                NextSync = USTimestamp + 64;
+            }
         }
     }
 

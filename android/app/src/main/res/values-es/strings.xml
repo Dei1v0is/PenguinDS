@@ -541,4 +541,8 @@
     <string name="mp_error_host_disconnected">El anfitrión cerró la sala o se perdió la conexión.</string>
     <string name="mp_error_bind_failed">No se pudo abrir el puerto UDP (puede estar en uso).</string>
     <string name="mp_error_generic">No se pudo completar la operación de multijugador.</string>
+    <string name="mp_wifi_local_only_badge">Wi-Fi local</string>
+    <string name="mp_wifi_hotspot_badge">Zona Wi-Fi</string>
+    <string name="mp_wifi_local_only_hint">Esta red Wi-Fi no tiene internet, pero no hace falta: el multijugador local funciona directamente por el router.</string>
+    <string name="mp_wifi_weak_signal_warning">Señal Wi-Fi débil. Acércate al router, usa la banda de 2.4 GHz o crea una zona Wi-Fi (Hotspot) para reducir el jitter.</string>
 </resources>

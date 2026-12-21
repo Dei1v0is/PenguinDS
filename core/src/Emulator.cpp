@@ -1200,9 +1200,15 @@ void Emulator::RunOneFrame() {
     nds_->GPU.GetRenderer().SetNextFrameSkipped(nextFrameSkip);
     ApplyPendingRuntimeSettings();
     ApplyInput();
+    if (mpActive) {
+        LanMultiplayer::Instance().OnFrameStart(
+            static_cast<int64_t>(autoSkipWorkEstimateNs_[skipFrame ? 1 : 0]));
+    }
     const int64_t runStartNs = NowNs();
     nds_->RunFrame();
-    perfRunNs_ += NowNs() - runStartNs;
+    const int64_t runEndNs = NowNs();
+    const int64_t mpWaitNs = mpActive ? LanMultiplayer::Instance().ConsumeFrameWaitNs() : 0;
+    perfRunNs_ += std::max<int64_t>(0, (runEndNs - runStartNs) - mpWaitNs);
 
     // Sincronizacion de audio sin bloquear el hilo de emulacion: se ajusta ligeramente la
     // velocidad de remuestreo del SPU segun el nivel del buffer (buffer lleno -> se producen
@@ -1234,14 +1240,15 @@ void Emulator::RunOneFrame() {
     }
 
     const auto finishFrame = [&]() {
-        const int64_t workNsInt = NowNs() - frameStartNs;
-        const double workNs = static_cast<double>(workNsInt);
+        const int64_t rawWorkNsInt = NowNs() - frameStartNs;
+        const int64_t cpuWorkNsInt = std::max<int64_t>(0, rawWorkNsInt - mpWaitNs);
+        const double workNs = static_cast<double>(cpuWorkNsInt);
         double& estimate = autoSkipWorkEstimateNs_[skipFrame ? 1 : 0];
         estimate = estimate <= 0.0
             ? workNs
             : estimate + (workNs - estimate) * kAutoSkipWorkSmoothing;
         currentFrameSkipped_ = nextFrameSkip;
-        UpdateAdaptiveGovernor(workNsInt, fastForwardNow);
+        UpdateAdaptiveGovernor(cpuWorkNsInt, fastForwardNow);
     };
 
     if (skipFrame) {
@@ -1277,7 +1284,8 @@ void Emulator::RunOneFrame() {
 }
 
 void Emulator::PaceFrame() {
-    const bool fastForward = !LanMultiplayer::IsSessionActiveFast() &&
+    const bool mpActive = LanMultiplayer::IsSessionActiveFast();
+    const bool fastForward = !mpActive &&
         fastForward_.load(std::memory_order_acquire);
     if (fastForward != pacingFastForward_) {
         // Al entrar o salir del avance rapido se reinicia el reloj de ritmo: evita
@@ -1307,8 +1315,13 @@ void Emulator::PaceFrame() {
     }
 
     // Ritmo propio del hilo de emulacion a 59.8261 Hz: nunca espera ni se bloquea por el audio.
+    // En MP no se adelanta el despertar por la llegada de CMD: el CMD queda en la cola no
+    // bloqueante y CheckRX(2) lo consume en el siguiente frame, preservando el pacing exacto.
     nextFrameNs_ += kFrameNs;
     const int64_t now = NowNs();
+    if (mpActive) {
+        LanMultiplayer::Instance().NotePacing(nextFrameNs_ - now);
+    }
     if (nextFrameNs_ > now) {
         const steady_clock::time_point deadline =
             steady_clock::time_point(nanoseconds(nextFrameNs_));

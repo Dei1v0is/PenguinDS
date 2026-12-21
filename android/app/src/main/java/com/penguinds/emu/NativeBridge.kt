@@ -146,6 +146,7 @@ object NativeBridge {
     ): Int
     external fun mpLeaveSession()
     external fun mpSetBroadcastAddress(broadcastIp: String)
+    external fun mpSetNetworkInfo(localIp: String, broadcastIp: String, networkHandle: Long)
     external fun mpSetLocalGame(gameCode: String, romTitle: String)
     external fun mpSetMacSeed(seed: Int)
     external fun mpIsSessionActive(): Boolean

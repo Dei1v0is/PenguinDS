@@ -126,4 +126,90 @@ class MultiplayerModelsTest {
         assertTrue(defaultDerived.startsWith("00:09:BF:"))
         assertFalse(defaultDerived == "00:09:BF:11:22:33")
     }
+
+    @Test
+    fun networkDiagnosticsClassifyBandSignalAndLatency() {
+        assertEquals("2.4 GHz", MultiplayerValidation.bandLabelFromFrequency(2437))
+        assertEquals("5 GHz", MultiplayerValidation.bandLabelFromFrequency(5240))
+        assertEquals("6 GHz", MultiplayerValidation.bandLabelFromFrequency(6115))
+        assertEquals("", MultiplayerValidation.bandLabelFromFrequency(0))
+
+        assertTrue(MultiplayerValidation.isWeakSignal(-80))
+        assertTrue(MultiplayerValidation.isWeakSignal(-73))
+        assertFalse(MultiplayerValidation.isWeakSignal(-65))
+        assertFalse(MultiplayerValidation.isWeakSignal(0))
+
+        assertTrue(MultiplayerValidation.isHighLatency(25, 2))
+        assertTrue(MultiplayerValidation.isHighLatency(5, 18))
+        assertFalse(MultiplayerValidation.isHighLatency(6, 4))
+
+        val json = """
+            {
+              "inSession": true,
+              "players": [
+                {"id": 1, "isHost": false, "isLocal": false, "wifiActive": true, "mode": 1, "rttMs": 8, "jitterMs": 3, "name": "P2", "ip": "192.168.0.2", "mac": "00:09:BF:AA:BB:CC", "gameCode": "AMCP"}
+              ]
+            }
+        """.trimIndent()
+        val parsed = MultiplayerStatus.fromNativeJson(
+            json = json,
+            wifiConnected = true,
+            localIp = "192.168.0.10",
+            broadcastIp = "192.168.0.255",
+            wifiHasInternet = false,
+            wifiIsHotspot = false,
+            wifiFrequencyMhz = 5240,
+            wifiRssiDbm = -78,
+            wifiLinkSpeedMbps = 117,
+        )
+        assertEquals("5 GHz", parsed.wifiBandLabel)
+        assertFalse(parsed.wifiHasInternet)
+        assertEquals(-78, parsed.wifiRssiDbm)
+        assertEquals(3, parsed.players.first().jitterMs)
+    }
+
+    @Test
+    fun linkQualityUsesRssiAndPeerTelemetryFallbackForHotspot() {
+        val local = MultiplayerPlayer(
+            id = 0, name = "Host", ip = "192.168.43.1", mac = "", gameCode = "AMCE",
+            isHost = true, isLocal = true, wifiActive = true, mode = MultiplayerMode.AUTO,
+            rttMs = 0, jitterMs = 0,
+        )
+        val remote = local.copy(
+            id = 1, name = "P2", isHost = false, isLocal = false, rttMs = 8, jitterMs = 3,
+        )
+        assertEquals(Pair(8, 3), MultiplayerValidation.worstPeerLatency(listOf(local, remote)))
+        assertEquals(MultiplayerLinkQuality.GOOD, MultiplayerValidation.latencyQuality(8, 3))
+        assertEquals(MultiplayerLinkQuality.FAIR, MultiplayerValidation.latencyQuality(12, 7))
+        assertEquals(MultiplayerLinkQuality.WEAK, MultiplayerValidation.latencyQuality(25, 3))
+        assertEquals(MultiplayerLinkQuality.WEAK, MultiplayerValidation.latencyQuality(6, 18))
+        assertEquals(MultiplayerLinkQuality.UNKNOWN, MultiplayerValidation.latencyQuality(-1, -1))
+
+        // Hotspot: RSSI 0 no debe dejar el indicador muerto si hay telemetria de pares.
+        assertEquals(
+            MultiplayerLinkQuality.GOOD,
+            MultiplayerValidation.combinedLinkQuality(0, listOf(local, remote)),
+        )
+        assertEquals(
+            MultiplayerLinkQuality.WEAK,
+            MultiplayerValidation.combinedLinkQuality(0, listOf(local, remote.copy(rttMs = 35))),
+        )
+        // Wi-Fi normal: se queda con la peor calidad entre RSSI y latencia.
+        assertEquals(
+            MultiplayerLinkQuality.WEAK,
+            MultiplayerValidation.combinedLinkQuality(-84, listOf(local, remote)),
+        )
+        assertEquals(
+            MultiplayerLinkQuality.WEAK,
+            MultiplayerValidation.combinedLinkQuality(-55, listOf(local, remote.copy(jitterMs = 20))),
+        )
+        assertEquals(
+            MultiplayerLinkQuality.GOOD,
+            MultiplayerValidation.combinedLinkQuality(-55, listOf(local, remote)),
+        )
+        assertEquals(
+            MultiplayerLinkQuality.UNKNOWN,
+            MultiplayerValidation.combinedLinkQuality(0, emptyList()),
+        )
+    }
 }

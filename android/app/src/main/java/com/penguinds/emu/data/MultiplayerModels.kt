@@ -60,6 +60,13 @@ enum class RegionCompatibility {
     DIFFERENT_GAME,
 }
 
+enum class MultiplayerLinkQuality {
+    UNKNOWN,
+    GOOD,
+    FAIR,
+    WEAK,
+}
+
 @Immutable
 data class MultiplayerPlayer(
     val id: Int,
@@ -72,6 +79,7 @@ data class MultiplayerPlayer(
     val wifiActive: Boolean,
     val mode: MultiplayerMode,
     val rttMs: Int,
+    val jitterMs: Int = -1,
 )
 
 @Immutable
@@ -102,6 +110,12 @@ data class MultiplayerStatus(
     val localIp: String = "",
     val broadcastIp: String = "",
     val wifiConnected: Boolean = false,
+    val wifiHasInternet: Boolean = true,
+    val wifiIsHotspot: Boolean = false,
+    val wifiFrequencyMhz: Int = 0,
+    val wifiBandLabel: String = "",
+    val wifiRssiDbm: Int = 0,
+    val wifiLinkSpeedMbps: Int = 0,
     val lastError: MultiplayerError = MultiplayerError.NONE,
     val txPackets: Long = 0L,
     val rxPackets: Long = 0L,
@@ -131,10 +145,22 @@ data class MultiplayerStatus(
             wifiConnected: Boolean = false,
             localIp: String = "",
             broadcastIp: String = "",
+            wifiHasInternet: Boolean = true,
+            wifiIsHotspot: Boolean = false,
+            wifiFrequencyMhz: Int = 0,
+            wifiRssiDbm: Int = 0,
+            wifiLinkSpeedMbps: Int = 0,
         ): MultiplayerStatus {
+            val bandLabel = MultiplayerValidation.bandLabelFromFrequency(wifiFrequencyMhz)
             if (json.isBlank()) {
                 return MultiplayerStatus(
                     wifiConnected = wifiConnected,
+                    wifiHasInternet = wifiHasInternet,
+                    wifiIsHotspot = wifiIsHotspot,
+                    wifiFrequencyMhz = wifiFrequencyMhz,
+                    wifiBandLabel = bandLabel,
+                    wifiRssiDbm = wifiRssiDbm,
+                    wifiLinkSpeedMbps = wifiLinkSpeedMbps,
                     localIp = localIp,
                     broadcastIp = broadcastIp,
                 )
@@ -158,6 +184,7 @@ data class MultiplayerStatus(
                                     wifiActive = p.optBoolean("wifiActive", false),
                                     mode = MultiplayerMode.fromNative(p.optInt("mode", 0)),
                                     rttMs = p.optInt("rttMs", -1),
+                                    jitterMs = p.optInt("jitterMs", -1),
                                 ),
                             )
                         }
@@ -198,6 +225,12 @@ data class MultiplayerStatus(
                     localIp = localIp,
                     broadcastIp = broadcastIp,
                     wifiConnected = wifiConnected,
+                    wifiHasInternet = wifiHasInternet,
+                    wifiIsHotspot = wifiIsHotspot,
+                    wifiFrequencyMhz = wifiFrequencyMhz,
+                    wifiBandLabel = bandLabel,
+                    wifiRssiDbm = wifiRssiDbm,
+                    wifiLinkSpeedMbps = wifiLinkSpeedMbps,
                     lastError = MultiplayerError.fromNative(obj.optInt("lastError", 0)),
                     txPackets = obj.optLong("txPackets", 0L),
                     rxPackets = obj.optLong("rxPackets", 0L),
@@ -208,6 +241,12 @@ data class MultiplayerStatus(
             }.getOrElse {
                 MultiplayerStatus(
                     wifiConnected = wifiConnected,
+                    wifiHasInternet = wifiHasInternet,
+                    wifiIsHotspot = wifiIsHotspot,
+                    wifiFrequencyMhz = wifiFrequencyMhz,
+                    wifiBandLabel = bandLabel,
+                    wifiRssiDbm = wifiRssiDbm,
+                    wifiLinkSpeedMbps = wifiLinkSpeedMbps,
                     localIp = localIp,
                     broadcastIp = broadcastIp,
                 )
@@ -282,5 +321,64 @@ object MultiplayerValidation {
         val b4 = (s ushr 8) and 0xFF
         val b5 = s and 0xFF
         return String.format(java.util.Locale.ROOT, "00:09:BF:%02X:%02X:%02X", b3, b4, b5)
+    }
+
+    fun bandLabelFromFrequency(frequencyMhz: Int): String = when (frequencyMhz) {
+        in 2400..2500 -> "2.4 GHz"
+        in 4900..5900 -> "5 GHz"
+        in 5925..7125 -> "6 GHz"
+        else -> ""
+    }
+
+    fun isWeakSignal(rssiDbm: Int): Boolean = rssiDbm in -126..-73
+
+    fun isHighLatency(rttMs: Int, jitterMs: Int): Boolean = rttMs >= 20 || jitterMs >= 15
+
+    // Peor RTT/jitter entre los pares remotos de la sala (los locales no cuentan).
+    fun worstPeerLatency(players: List<MultiplayerPlayer>): Pair<Int, Int>? {
+        var rtt = -1
+        var jitter = -1
+        for (p in players) {
+            if (p.isLocal) continue
+            if (p.rttMs < 0 && p.jitterMs < 0) continue
+            if (p.rttMs > rtt) rtt = p.rttMs
+            if (p.jitterMs > jitter) jitter = p.jitterMs
+        }
+        return if (rtt >= 0 || jitter >= 0) Pair(rtt, jitter) else null
+    }
+
+    fun rssiQuality(rssiDbm: Int): MultiplayerLinkQuality = when {
+        rssiDbm !in -126..-1 -> MultiplayerLinkQuality.UNKNOWN
+        rssiDbm <= -80 -> MultiplayerLinkQuality.WEAK
+        rssiDbm <= -70 -> MultiplayerLinkQuality.FAIR
+        else -> MultiplayerLinkQuality.GOOD
+    }
+
+    fun latencyQuality(rttMs: Int, jitterMs: Int): MultiplayerLinkQuality {
+        if (rttMs < 0 && jitterMs < 0) return MultiplayerLinkQuality.UNKNOWN
+        return when {
+            isHighLatency(rttMs.coerceAtLeast(0), jitterMs.coerceAtLeast(0)) ->
+                MultiplayerLinkQuality.WEAK
+            rttMs >= 10 || jitterMs >= 6 -> MultiplayerLinkQuality.FAIR
+            else -> MultiplayerLinkQuality.GOOD
+        }
+    }
+
+    fun combinedLinkQuality(
+        rssiDbm: Int,
+        players: List<MultiplayerPlayer>,
+    ): MultiplayerLinkQuality {
+        val rssiQ = rssiQuality(rssiDbm)
+        val latency = worstPeerLatency(players) ?: return rssiQ
+        val latencyQ = latencyQuality(latency.first, latency.second)
+        val rank = { q: MultiplayerLinkQuality ->
+            when (q) {
+                MultiplayerLinkQuality.UNKNOWN -> 0
+                MultiplayerLinkQuality.GOOD -> 1
+                MultiplayerLinkQuality.FAIR -> 2
+                MultiplayerLinkQuality.WEAK -> 3
+            }
+        }
+        return if (rank(latencyQ) > rank(rssiQ)) latencyQ else rssiQ
     }
 }
