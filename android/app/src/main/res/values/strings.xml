@@ -481,6 +481,6 @@
 
     <!-- Local multiplayer (frontend option) -->
     <string name="settings_cat_multiplayer">Multiplayer</string>
-    <string name="settings_cat_multiplayer_sub">Local Wi-Fi play (up to 16 players)</string>
+    <string name="settings_cat_multiplayer_sub">Local play (up to 16 players)</string>
     <string name="settings_multiplayer_unavailable">Local multiplayer is not available in this version.</string>
 </resources>

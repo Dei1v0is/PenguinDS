@@ -1,8 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Opcional: solo se solicita en tiempo de ejecución si el usuario elige Micrófono del dispositivo -->
-    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Micrófono opcional: solo se solicita en tiempo de ejecución si el usuario lo activa -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-feature
         android:name="android.hardware.microphone"

@@ -480,6 +480,6 @@
 
     <!-- Multijugador local (opción de interfaz) -->
     <string name="settings_cat_multiplayer">Multijugador</string>
-    <string name="settings_cat_multiplayer_sub">Juegos locales por Wi-Fi (hasta 16 jugadores)</string>
+    <string name="settings_cat_multiplayer_sub">Juegos locales (hasta 16 jugadores)</string>
     <string name="settings_multiplayer_unavailable">El multijugador local no está disponible en esta versión.</string>
 </resources>

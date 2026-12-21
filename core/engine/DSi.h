@@ -187,7 +187,6 @@ public:
     u8 GPIO_Dir;
     u8 GPIO_IEdgeSel;
     u8 GPIO_IE;
-    u8 GPIO_WiFi;
 
     void SetDSPHLE(bool hle);
 

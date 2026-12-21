@@ -33,7 +33,6 @@
 #include "SPU.h"
 #include "SPI.h"
 #include "RTC.h"
-#include "Wifi.h"
 #include "AREngine.h"
 #include "Platform.h"
 #include "FreeBIOS.h"
@@ -42,7 +41,6 @@
 
 #include "DSi.h"
 #include "DSi_SPI_TSC.h"
-#include "DSi_NWifi.h"
 #include "DSi_Camera.h"
 #include "DSi_DSP.h"
 #include "ARMJIT.h"
@@ -75,7 +73,7 @@ const s32 kIterationCycleMargin = 8;
 //
 // ARM7 only gets nonseq penalty when accessing mainRAM (7c as for ARM9)
 //
-// timings for GBA slot and wifi are set up at runtime
+// timings for the GBA slot are set up at runtime
 
 thread_local NDS* NDS::Current = nullptr;
 
@@ -103,7 +101,6 @@ NDS::NDS(NDSArgs&& args, int type, void* userdata) noexcept :
     GPU(*this, std::move(args.Renderer)),
     SPI(*this, std::move(args.Firmware)),
     RTC(*this),
-    Wifi(*this),
     NDSCartSlot(*this, 0, nullptr),
     GBACartSlot(*this, nullptr),
     AREngine(*this),
@@ -265,7 +262,7 @@ void NDS::InitTimings()
     SetARM7RegionTimings(0x04000, 0x04800, Mem7_IO,      32, 1, 1); // IO
     SetARM7RegionTimings(0x06000, 0x07000, Mem7_VRAM,    16, 1, 1); // ARM7 VRAM
 
-    // handled later: GBA slot, wifi
+    // handled later: GBA slot
 }
 
 bool NDS::NeedsDirectBoot() const
@@ -411,7 +408,6 @@ void NDS::SetupDirectBoot(const std::string& romname)
 
     PowerControl7 = 0x0001;
     SPU.SetPowerCnt(PowerControl7 & 0x0001);
-    Wifi.SetPowerCnt(PowerControl7 & 0x0002);
 
     // checkme
     RCnt = 0x8000;
@@ -422,8 +418,6 @@ void NDS::SetupDirectBoot(const std::string& romname)
     NDSCartSlot.WriteSPICnt(1, 0x8000, 0xFFFF);
 
     SPU.SetBias(0x200);
-
-    SetWifiWaitCnt(0x0030);
 }
 
 void NDS::Reset()
@@ -487,8 +481,7 @@ void NDS::Reset()
     PowerControl9 = 0x0000;
     PowerControl7 = 0x0000;
 
-    WifiWaitCnt = 0xFFFF; // temp
-    SetWifiWaitCnt(0);
+    ReservedWaitCnt = 0;
 
     ARM7BIOSProt = 0;
 
@@ -538,7 +531,6 @@ void NDS::Reset()
     Mic.Reset();
     SPI.Reset();
     RTC.Reset();
-    Wifi.Reset();
 }
 
 void NDS::Start()
@@ -648,7 +640,7 @@ bool NDS::DoSavestate(Savestate* file)
 
     file->VarArray(ExMemCnt, 2*sizeof(u16));
 
-    file->Var16(&WifiWaitCnt);
+    file->Var16(&ReservedWaitCnt);
 
     file->VarArray(IME, 2*sizeof(u32));
     file->VarArray(IE, 2*sizeof(u32));
@@ -725,8 +717,6 @@ bool NDS::DoSavestate(Savestate* file)
 
         InitTimings();
         SetGBASlotTimings();
-
-        UpdateWifiTimings();
     }
 
     for (int i = 0; i < 8; i++)
@@ -743,7 +733,6 @@ bool NDS::DoSavestate(Savestate* file)
     Mic.DoSavestate(file);
     SPI.DoSavestate(file);
     RTC.DoSavestate(file);
-    Wifi.DoSavestate(file);
 
     DoSavestateExtra(file); // Handles DSi state if applicable
 
@@ -752,7 +741,6 @@ bool NDS::DoSavestate(Savestate* file)
         GPU.SetPowerCnt(PowerControl9);
 
         SPU.SetPowerCnt(PowerControl7 & 0x0001);
-        Wifi.SetPowerCnt(PowerControl7 & 0x0002);
 
 #ifdef JIT_ENABLED
         JIT.Reset();
@@ -1305,31 +1293,6 @@ void NDS::MapSharedWRAM(u8 val)
     }
 }
 
-
-void NDS::UpdateWifiTimings()
-{
-    if (PowerControl7 & 0x0002)
-    {
-        const int ntimings[4] = {10, 8, 6, 18};
-        u16 val = WifiWaitCnt;
-
-        SetARM7RegionTimings(0x04800, 0x04808, Mem7_Wifi0, 16, ntimings[val & 0x3], (val & 0x4) ? 4 : 6);
-        SetARM7RegionTimings(0x04808, 0x04810, Mem7_Wifi1, 16, ntimings[(val>>3) & 0x3], (val & 0x20) ? 4 : 10);
-    }
-    else
-    {
-        SetARM7RegionTimings(0x04800, 0x04808, Mem7_Wifi0, 32, 1, 1);
-        SetARM7RegionTimings(0x04808, 0x04810, Mem7_Wifi1, 32, 1, 1);
-    }
-}
-
-void NDS::SetWifiWaitCnt(u16 val)
-{
-    if (WifiWaitCnt == val) return;
-
-    WifiWaitCnt = val;
-    UpdateWifiTimings();
-}
 
 void NDS::SetGBASlotTimings()
 {
@@ -2358,13 +2321,7 @@ u8 NDS::ARM7Read8(u32 addr)
         return NDS::ARM7IORead8(addr);
 
     case 0x04800000:
-        if (addr < 0x04810000)
-        {
-            if (!(PowerControl7 & (1<<1))) return 0;
-            if (addr & 0x1) return Wifi.Read(addr-1) >> 8;
-            return Wifi.Read(addr) & 0xFF;
-        }
-        break;
+        return 0;
 
     case 0x06000000:
     case 0x06800000:
@@ -2425,12 +2382,7 @@ u16 NDS::ARM7Read16(u32 addr)
         return NDS::ARM7IORead16(addr);
 
     case 0x04800000:
-        if (addr < 0x04810000)
-        {
-            if (!(PowerControl7 & (1<<1))) return 0;
-            return Wifi.Read(addr);
-        }
-        break;
+        return 0;
 
     case 0x06000000:
     case 0x06800000:
@@ -2491,12 +2443,7 @@ u32 NDS::ARM7Read32(u32 addr)
         return NDS::ARM7IORead32(addr);
 
     case 0x04800000:
-        if (addr < 0x04810000)
-        {
-            if (!(PowerControl7 & (1<<1))) return 0;
-            return Wifi.Read(addr) | (Wifi.Read(addr+2) << 16);
-        }
-        break;
+        return 0;
 
     case 0x06000000:
     case 0x06800000:
@@ -2554,6 +2501,9 @@ void NDS::ARM7Write8(u32 addr, u8 val)
 
     case 0x04000000:
         NDS::ARM7IOWrite8(addr, val);
+        return;
+
+    case 0x04800000:
         return;
 
     case 0x06000000:
@@ -2616,13 +2566,7 @@ void NDS::ARM7Write16(u32 addr, u16 val)
         return;
 
     case 0x04800000:
-        if (addr < 0x04810000)
-        {
-            if (!(PowerControl7 & (1<<1))) return;
-            Wifi.Write(addr, val);
-            return;
-        }
-        break;
+        return;
 
     case 0x06000000:
     case 0x06800000:
@@ -2686,14 +2630,7 @@ void NDS::ARM7Write32(u32 addr, u32 val)
         return;
 
     case 0x04800000:
-        if (addr < 0x04810000)
-        {
-            if (!(PowerControl7 & (1<<1))) return;
-            Wifi.Write(addr, val & 0xFFFF);
-            Wifi.Write(addr+2, val >> 16);
-            return;
-        }
-        break;
+        return;
 
     case 0x06000000:
     case 0x06800000:
@@ -3713,9 +3650,7 @@ u16 NDS::ARM7IORead16(u32 addr)
     case 0x040001C2: return SPI.ReadData();
 
     case 0x04000204: return ExMemCnt[1];
-    case 0x04000206:
-        if (!(PowerControl7 & (1<<1))) return 0;
-        return WifiWaitCnt;
+    case 0x04000206: return 0;
 
     case 0x04000208: return IME[1];
     case 0x04000210: return IE[1] & 0xFFFF;
@@ -4023,8 +3958,6 @@ void NDS::ARM7IOWrite16(u32 addr, u16 val)
         return;
 
     case 0x04000206:
-        if (!(PowerControl7 & (1<<1))) return;
-        SetWifiWaitCnt(val);
         return;
 
     case 0x04000208: IME[1] = val & 0x1; UpdateIRQ(1); return;
@@ -4040,13 +3973,8 @@ void NDS::ARM7IOWrite16(u32 addr, u16 val)
         return;
 
     case 0x04000304:
-        {
-            u16 change = PowerControl7 ^ val;
-            PowerControl7 = val & 0x0003;
-            SPU.SetPowerCnt(val & 0x0001);
-            Wifi.SetPowerCnt(val & 0x0002);
-            if (change & 0x0002) UpdateWifiTimings();
-        }
+        PowerControl7 = val & 0x0003;
+        SPU.SetPowerCnt(val & 0x0001);
         return;
 
     case 0x04000308:
@@ -4164,13 +4092,8 @@ void NDS::ARM7IOWrite32(u32 addr, u32 val)
     case 0x04000214: IF[1] &= ~val; UpdateIRQ(1); return;
 
     case 0x04000304:
-        {
-            u16 change = PowerControl7 ^ val;
-            PowerControl7 = val & 0x0003;
-            SPU.SetPowerCnt(val & 0x0001);
-            Wifi.SetPowerCnt(val & 0x0002);
-            if (change & 0x0002) UpdateWifiTimings();
-        }
+        PowerControl7 = val & 0x0003;
+        SPU.SetPowerCnt(val & 0x0001);
         return;
 
     case 0x04000308:

@@ -374,8 +374,6 @@ u32 DMA::UnitTimings9_32(bool burststart)
     }
 }
 
-// TODO: the ARM7 ones don't take into account that the two wifi regions have different timings
-
 u32 DMA::UnitTimings7_16(bool burststart)
 {
     u32 src_id = CurSrcAddr >> 15;
@@ -401,7 +399,7 @@ u32 DMA::UnitTimings7_16(bool burststart)
             {
                 MRAMBurstCount = 0;
 
-                if (dst_rgn == Mem7_GBAROM || dst_rgn == Mem7_Wifi0 || dst_rgn == Mem7_Wifi1)
+                if (dst_rgn == Mem7_GBAROM)
                 {
                     if (dst_s == 4)
                         MRAMBurstTable = DMATiming::MRAMRead16Bursts[1];
@@ -430,7 +428,7 @@ u32 DMA::UnitTimings7_16(bool burststart)
             {
                 MRAMBurstCount = 0;
 
-                if (src_rgn == Mem7_GBAROM || src_rgn == Mem7_Wifi0 || src_rgn == Mem7_Wifi1)
+                if (src_rgn == Mem7_GBAROM)
                 {
                     if (src_s == 4)
                         MRAMBurstTable = DMATiming::MRAMWrite16Bursts[1];
@@ -487,7 +485,7 @@ u32 DMA::UnitTimings7_32(bool burststart)
             {
                 MRAMBurstCount = 0;
 
-                if (dst_rgn == Mem7_GBAROM || dst_rgn == Mem7_Wifi0 || dst_rgn == Mem7_Wifi1)
+                if (dst_rgn == Mem7_GBAROM)
                 {
                     if (dst_s == 8)
                         MRAMBurstTable = DMATiming::MRAMRead32Bursts[2];
@@ -518,7 +516,7 @@ u32 DMA::UnitTimings7_32(bool burststart)
             {
                 MRAMBurstCount = 0;
 
-                if (src_rgn == Mem7_GBAROM || src_rgn == Mem7_Wifi0 || src_rgn == Mem7_Wifi1)
+                if (src_rgn == Mem7_GBAROM)
                 {
                     if (src_s == 8)
                         MRAMBurstTable = DMATiming::MRAMWrite32Bursts[2];

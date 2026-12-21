@@ -136,7 +136,7 @@ void DSi_NDMA::WriteCnt(u32 val)
 
         // TODO: unsupported start modes:
         // * timers (00-03)
-        // * NDS-wifi?? (ARM7 07, likely not working)
+        // * ARM7 slot 07 (unimplemented)
 
         if (StartMode <= 0x03 || (StartMode >= 0x0C && StartMode <= 0x0F) ||
             (StartMode >= 0x20 && StartMode <= 0x23) || StartMode == 0x27 || (StartMode >= 0x2D && StartMode <= 0x2F))

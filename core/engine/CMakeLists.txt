@@ -25,7 +25,6 @@ add_library(core STATIC
     DSi_I2S.cpp
     DSi_NAND.cpp
     DSi_NDMA.cpp
-    DSi_NWifi.cpp
     DSi_SD.cpp
     DSi_SPI_TSC.cpp
     FATIO.cpp
@@ -57,8 +56,6 @@ add_library(core STATIC
     types.h
     Utils.cpp
     Utils.h
-    Wifi.cpp
-    WifiAP.cpp
 
     DSP_HLE/UcodeBase.cpp
     DSP_HLE/AACUcode.cpp
@@ -190,7 +187,7 @@ if (ENABLE_JIT)
 endif()
 
 if (WIN32)
-    target_link_libraries(core PRIVATE ole32 comctl32 wsock32 ws2_32)
+    target_link_libraries(core PRIVATE ole32 comctl32)
 
     if (NOT MINGW)
         find_path(DIRENT_INCLUDE_DIRS "dirent.h")

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -171,13 +172,13 @@ fun AboutContent(
                                 modifier = Modifier
                                     .size(PenguinDSDimens.TopBarContentHeight)
                                     .clip(PenguinDSCardShape)
-                                    .background(PenguinDSTheme.colors.brandBlue),
+                                    .background(Color.White),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Image(
                                     painter = painterResource(id = R.drawable.ic_launcher_foreground),
                                     contentDescription = stringResource(id = R.string.app_name),
-                                    modifier = Modifier.size(PenguinDSDimens.TopBarContentHeight),
+                                    modifier = Modifier.requiredSize(PenguinDSDimens.TopBarContentHeight * 1.5f),
                                 )
                             }
                             Spacer(modifier = Modifier.width(PenguinDSSpacing.lg))

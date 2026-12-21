@@ -631,7 +631,7 @@ fun SettingsListContent(
                     SettingsCategoryRow(
                         title = stringResource(id = R.string.settings_cat_multiplayer),
                         subtitle = stringResource(id = R.string.settings_cat_multiplayer_sub),
-                        iconPainter = painterResource(id = R.drawable.ic_wifi_mp),
+                        iconPainter = painterResource(id = R.drawable.ic_multiplayer_mp),
                         selected = selectedPane == SettingsPane.MULTIPLAYER,
                         showDivider = false,
                         onClick = { onSelectPane(SettingsPane.MULTIPLAYER) },
