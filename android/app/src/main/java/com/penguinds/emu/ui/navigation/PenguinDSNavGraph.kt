@@ -207,8 +207,6 @@ fun PenguinDSNavGraph(
 
         composable(PenguinDSRoutes.SETTINGS_MULTIPLAYER) {
             MultiplayerSettingsScreen(
-                config = config,
-                viewModel = settingsViewModel,
                 onNavigateBack = { navController.popBackStack() },
             )
         }

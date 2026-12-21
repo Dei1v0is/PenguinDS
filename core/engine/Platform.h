@@ -306,9 +306,6 @@ int MP_SendAck(u8* data, int len, u64 timestamp, void* userdata);
 int MP_RecvHostPacket(u8* data, u64* timestamp, void* userdata);
 u16 MP_RecvReplies(u8* data, u64 timestamp, u16 aidmask, void* userdata);
 
-/// PenguinDS: RSSI (byte bajo) para el header RX del Wi-Fi emulado. 0x80 = enlace ideal.
-u8 MP_GetRxRssi(void* userdata);
-
 
 // network comm interface
 // packet type: Ethernet (802.3)

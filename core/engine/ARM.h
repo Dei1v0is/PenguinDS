@@ -26,10 +26,6 @@
 #include "MemRegion.h"
 #include "MemConstants.h"
 
-#ifdef GDBSTUB_ENABLED
-#include "debug/GdbStub.h"
-#endif
-
 namespace melonDS
 {
 inline u32 ROR(u32 x, u32 n)
@@ -46,13 +42,11 @@ enum
 enum class CPUExecuteMode : u32
 {
     Interpreter,
-    InterpreterGDB,
 #ifdef JIT_ENABLED
     JIT
 #endif
 };
 
-struct GDBArgs;
 class ARMJIT;
 class GPU;
 class ARMJIT_Memory;
@@ -60,15 +54,10 @@ class NDS;
 class Savestate;
 
 class ARM
-#ifdef GDBSTUB_ENABLED
-    : public Gdb::StubCallbacks
-#endif
 {
 public:
-    ARM(u32 num, bool jit, std::optional<GDBArgs> gdb, NDS& nds);
+    ARM(u32 num, NDS& nds);
     virtual ~ARM(); // destroy shit
-
-    void SetGdbArgs(std::optional<GDBArgs> gdb);
 
     virtual void Reset();
 
@@ -169,8 +158,6 @@ public:
     virtual void AddCycles_CDI() = 0;
     virtual void AddCycles_CD() = 0;
 
-    void CheckGdbIncoming();
-
     u32 Num;
 
     s32 Cycles;
@@ -211,9 +198,6 @@ public:
 #endif
 
     static const u32 ConditionTable[16];
-#ifdef GDBSTUB_ENABLED
-    Gdb::GdbStub GdbStub;
-#endif
 
     melonDS::NDS& NDS;
 protected:
@@ -223,36 +207,12 @@ protected:
     virtual void BusWrite8(u32 addr, u8 val) = 0;
     virtual void BusWrite16(u32 addr, u16 val) = 0;
     virtual void BusWrite32(u32 addr, u32 val) = 0;
-
-#ifdef GDBSTUB_ENABLED
-    bool IsSingleStep;
-    bool BreakReq;
-    bool BreakOnStartup;
-    u16 Port;
-
-public:
-    int GetCPU() const override { return Num ? 7 : 9; }
-
-    u32 ReadReg(Gdb::Register reg) override;
-    void WriteReg(Gdb::Register reg, u32 v) override;
-    u32 ReadMem(u32 addr, int size) override;
-    void WriteMem(u32 addr, int size, u32 v) override;
-
-    void ResetGdb() override;
-    int RemoteCmd(const u8* cmd, size_t len) override;
-
-protected:
-#endif
-
-    void GdbCheckA();
-    void GdbCheckB();
-    void GdbCheckC();
 };
 
 class ARMv5 : public ARM
 {
 public:
-    ARMv5(melonDS::NDS& nds, std::optional<GDBArgs> gdb, bool jit);
+    ARMv5(melonDS::NDS& nds);
     ~ARMv5();
 
     void Reset() override;
@@ -386,11 +346,6 @@ public:
 
     bool (*GetMemRegion)(u32 addr, bool write, MemRegion* region);
 
-#ifdef GDBSTUB_ENABLED
-    u32 ReadMem(u32 addr, int size) override;
-    void WriteMem(u32 addr, int size, u32 v) override;
-#endif
-
 protected:
     u8 BusRead8(u32 addr) override;
     u16 BusRead16(u32 addr) override;
@@ -403,7 +358,7 @@ protected:
 class ARMv4 : public ARM
 {
 public:
-    ARMv4(melonDS::NDS& nds, std::optional<GDBArgs> gdb, bool jit);
+    ARMv4(melonDS::NDS& nds);
 
     void FillPipeline() override;
 

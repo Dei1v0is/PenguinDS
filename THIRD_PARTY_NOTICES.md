@@ -34,10 +34,6 @@ The melonDS source tree bundles third-party libraries that keep their own licens
 | SHA-1 (Steve Reid) | `sha1/` | Public domain |
 | Dolphin Emulator CPU helpers | `dolphin/` | GPL-2.0-or-later |
 | Blip_Buffer | `blip-buf/` | LGPL-2.1-or-later |
-| libslirp | `net/libslirp/` | BSD-3-Clause; some files MIT (SPDX headers) |
-| libpcap headers | `net/pcap/` | BSD-style; see the license text in each header |
-
-`core/engine/net/` is imported but not compiled by the Android or PC builds; melonDS uses it only for optional LAN/netplay/WFC support. `core/engine/debug/` is also imported but not compiled because `ENABLE_GDBSTUB=OFF`.
 
 ## melonDS Android and melonDS Android Lib
 

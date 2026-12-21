@@ -333,15 +333,6 @@ data class PenguinDSConfig(
     val activeTouchLayoutId: String = TouchLayoutProfile.DEFAULT_ID,
     val keyMappings: Map<Int, Int> = DefaultKeyMappings,
     val gameProfiles: Map<String, GameProfile> = emptyMap(),
-
-    // Multijugador local (LAN Wi-Fi)
-    val mpPlayerName: String = "",
-    val mpMode: MultiplayerMode = MultiplayerMode.AUTO,
-    val mpMaxPlayers: Int = 4,
-    val mpPort: Int = MultiplayerStatus.DEFAULT_PORT,
-    val mpLatencyPreset: MultiplayerLatencyPreset = MultiplayerLatencyPreset.BALANCED,
-    val mpLastHostIp: String = "",
-    val mpMacSeed: Int = 0,
 ) {
     fun withGameProfile(profile: GameProfile?): PenguinDSConfig {
         if (profile == null || profile.isEmpty()) return this

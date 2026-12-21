@@ -1,7 +1,6 @@
 // PenguinDS - capa propia sobre el nucleo de melonDS (GPLv3).
 // Modificado por PenguinDS (2026-12-15): SoftRenderer, pantalla principal arriba y SRAM opcional en estados.
 #include "penguinds/Emulator.h"
-#include "penguinds/LanMultiplayer.h"
 #include "FastCoreAffinity.h"
 
 #include <algorithm>
@@ -479,7 +478,6 @@ bool Emulator::InitConsole(std::string& error) {
     args.BitDepth = static_cast<melonDS::AudioBitDepth>(std::clamp(localCfg.audioBitDepth, 0, 2));
     args.Interpolation = ToAudioInterpolation(localCfg.audioInterpolation);
     args.OutputSampleRate = localCfg.audioSampleRate;
-    args.GDB = std::nullopt;
     args.Renderer = nullptr;
 
     // BIOS opcional aportada por el usuario
@@ -532,12 +530,6 @@ bool Emulator::InitConsole(std::string& error) {
             }
             ud.UpdateChecksum();
         }
-        // Asignar direccion MAC DS unica por dispositivo (evita colisiones en multijugador local).
-        uint8_t uniqueMac[6]{};
-        LanMultiplayer::Instance().GetLocalMac(uniqueMac);
-        auto& fwHeader = args.Firmware.GetHeader();
-        std::copy(uniqueMac, uniqueMac + 6, fwHeader.MacAddr.begin());
-        fwHeader.UpdateChecksum();
     }
 
     melonDS::JITArgs jitArgs;
@@ -659,22 +651,8 @@ bool Emulator::LoadRom(RomBuffer data, uint32_t size,
     cartArgs.SRAM = std::move(sram);
     cartArgs.SRAMLength = sramLen;
 
-    // Extraer game code (4 bytes en offset 0x0C..0x0F de la cabecera NDS) antes de mover el buffer.
-    std::string gameCode;
-    if (data && size >= 0x10) {
-        const auto* rawBytes = data.get();
-        char rawCode[5]{};
-        for (int i = 0; i < 4; ++i) {
-            const unsigned char ch = rawBytes[0x0C + i];
-            rawCode[i] = (ch >= 0x20 && ch < 0x7F) ? static_cast<char>(ch) : ' ';
-        }
-        gameCode = rawCode;
-        while (!gameCode.empty() && gameCode.back() == ' ') gameCode.pop_back();
-    }
-
     auto cart = melonDS::NDSCart::ParseROM(std::move(data), size, this, std::move(cartArgs));
     if (!cart) { error = "ROM invalida o no soportada"; return false; }
-    LanMultiplayer::Instance().SetLocalGameInfo(gameCode, romName);
 
     bool syncRtc = false;
     {
@@ -1035,8 +1013,7 @@ bool Emulator::ShouldSkipFrame() {
         maxSkips = 3;
     }
     const bool safeSkip = frameSkipSafe_.load(std::memory_order_relaxed);
-    const bool mpActive = LanMultiplayer::IsSessionActiveFast();
-    const bool fastForward = !mpActive && fastForward_.load(std::memory_order_acquire);
+    const bool fastForward = fastForward_.load(std::memory_order_acquire);
     const int mult = fastForwardMultiplier_.load(std::memory_order_relaxed);
     const bool isTrueFastForward = fastForward && (mult == 0 || mult > 100);
     const int64_t targetFrameNs = (fastForward && mult > 0)
@@ -1165,8 +1142,7 @@ void Emulator::RunOneFrame() {
         audioTargetFrames,
         audioTrimThresholdFrames);
 
-    const bool mpActive = LanMultiplayer::IsSessionActiveFast();
-    const bool fastForwardNow = !mpActive && fastForward_.load(std::memory_order_acquire);
+    const bool fastForwardNow = fastForward_.load(std::memory_order_acquire);
     const int multNow = fastForwardMultiplier_.load(std::memory_order_relaxed);
     const bool isTrueFastForward = fastForwardNow && (multNow == 0 || multNow > 100);
     if (fastForwardNow != runFastForward_) {
@@ -1200,15 +1176,9 @@ void Emulator::RunOneFrame() {
     nds_->GPU.GetRenderer().SetNextFrameSkipped(nextFrameSkip);
     ApplyPendingRuntimeSettings();
     ApplyInput();
-    if (mpActive) {
-        LanMultiplayer::Instance().OnFrameStart(
-            static_cast<int64_t>(autoSkipWorkEstimateNs_[skipFrame ? 1 : 0]));
-    }
     const int64_t runStartNs = NowNs();
     nds_->RunFrame();
-    const int64_t runEndNs = NowNs();
-    const int64_t mpWaitNs = mpActive ? LanMultiplayer::Instance().ConsumeFrameWaitNs() : 0;
-    perfRunNs_ += std::max<int64_t>(0, (runEndNs - runStartNs) - mpWaitNs);
+    perfRunNs_ += NowNs() - runStartNs;
 
     // Sincronizacion de audio sin bloquear el hilo de emulacion: se ajusta ligeramente la
     // velocidad de remuestreo del SPU segun el nivel del buffer (buffer lleno -> se producen
@@ -1240,15 +1210,14 @@ void Emulator::RunOneFrame() {
     }
 
     const auto finishFrame = [&]() {
-        const int64_t rawWorkNsInt = NowNs() - frameStartNs;
-        const int64_t cpuWorkNsInt = std::max<int64_t>(0, rawWorkNsInt - mpWaitNs);
-        const double workNs = static_cast<double>(cpuWorkNsInt);
+        const int64_t workNsInt = NowNs() - frameStartNs;
+        const double workNs = static_cast<double>(workNsInt);
         double& estimate = autoSkipWorkEstimateNs_[skipFrame ? 1 : 0];
         estimate = estimate <= 0.0
             ? workNs
             : estimate + (workNs - estimate) * kAutoSkipWorkSmoothing;
         currentFrameSkipped_ = nextFrameSkip;
-        UpdateAdaptiveGovernor(cpuWorkNsInt, fastForwardNow);
+        UpdateAdaptiveGovernor(workNsInt, fastForwardNow);
     };
 
     if (skipFrame) {
@@ -1284,9 +1253,7 @@ void Emulator::RunOneFrame() {
 }
 
 void Emulator::PaceFrame() {
-    const bool mpActive = LanMultiplayer::IsSessionActiveFast();
-    const bool fastForward = !mpActive &&
-        fastForward_.load(std::memory_order_acquire);
+    const bool fastForward = fastForward_.load(std::memory_order_acquire);
     if (fastForward != pacingFastForward_) {
         // Al entrar o salir del avance rapido se reinicia el reloj de ritmo: evita
         // arrastrar deuda del modo anterior (acelerones al salir, esperas al entrar).
@@ -1315,13 +1282,8 @@ void Emulator::PaceFrame() {
     }
 
     // Ritmo propio del hilo de emulacion a 59.8261 Hz: nunca espera ni se bloquea por el audio.
-    // En MP no se adelanta el despertar por la llegada de CMD: el CMD queda en la cola no
-    // bloqueante y CheckRX(2) lo consume en el siguiente frame, preservando el pacing exacto.
     nextFrameNs_ += kFrameNs;
     const int64_t now = NowNs();
-    if (mpActive) {
-        LanMultiplayer::Instance().NotePacing(nextFrameNs_ - now);
-    }
     if (nextFrameNs_ > now) {
         const steady_clock::time_point deadline =
             steady_clock::time_point(nanoseconds(nextFrameNs_));

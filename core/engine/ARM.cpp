@@ -34,44 +34,6 @@ namespace melonDS
 using Platform::Log;
 using Platform::LogLevel;
 
-#ifdef GDBSTUB_ENABLED
-void ARM::GdbCheckA()
-{
-    if (!IsSingleStep && !BreakReq)
-    { // check if eg. break signal is incoming etc.
-        Gdb::StubState st = GdbStub.Enter(false, Gdb::TgtStatus::NoEvent, ~(u32)0u, BreakOnStartup);
-        BreakOnStartup = false;
-        IsSingleStep = st == Gdb::StubState::Step;
-        BreakReq = st == Gdb::StubState::Attach || st == Gdb::StubState::Break;
-    }
-}
-void ARM::GdbCheckB()
-{
-    if (IsSingleStep || BreakReq)
-    { // use else here or we single-step the same insn twice in gdb
-        u32 pc_real = R[15] - ((CPSR & 0x20) ? 2 : 4);
-        Gdb::StubState st = GdbStub.Enter(true, Gdb::TgtStatus::SingleStep, pc_real);
-        IsSingleStep = st == Gdb::StubState::Step;
-        BreakReq = st == Gdb::StubState::Attach || st == Gdb::StubState::Break;
-    }
-}
-void ARM::GdbCheckC()
-{
-    u32 pc_real = R[15] - ((CPSR & 0x20) ? 2 : 4);
-    Gdb::StubState st = GdbStub.CheckBkpt(pc_real, true, true);
-    if (st != Gdb::StubState::CheckNoHit)
-    {
-        IsSingleStep = st == Gdb::StubState::Step;
-        BreakReq = st == Gdb::StubState::Attach || st == Gdb::StubState::Break;
-    }
-    else GdbCheckB();
-}
-#else
-void ARM::GdbCheckA() {}
-void ARM::GdbCheckB() {}
-void ARM::GdbCheckC() {}
-#endif
-
 
 // instruction timing notes
 //
@@ -107,15 +69,10 @@ const u32 ARM::ConditionTable[16] =
     0x0000  // NE
 };
 
-ARM::ARM(u32 num, bool jit, std::optional<GDBArgs> gdb, melonDS::NDS& nds) :
-#ifdef GDBSTUB_ENABLED
-    GdbStub(this),
-    BreakOnStartup(false),
-#endif
+ARM::ARM(u32 num, melonDS::NDS& nds) :
     Num(num), // well uh
     NDS(nds)
 {
-    SetGdbArgs(jit ? std::nullopt : gdb);
 }
 
 ARM::~ARM()
@@ -123,14 +80,14 @@ ARM::~ARM()
     // dorp
 }
 
-ARMv5::ARMv5(melonDS::NDS& nds, std::optional<GDBArgs> gdb, bool jit) : ARM(0, jit, gdb, nds)
+ARMv5::ARMv5(melonDS::NDS& nds) : ARM(0, nds)
 {
     DTCM = NDS.JIT.Memory.GetARM9DTCM();
 
     PU_Map = PU_PrivMap;
 }
 
-ARMv4::ARMv4(melonDS::NDS& nds, std::optional<GDBArgs> gdb, bool jit) : ARM(1, jit, gdb, nds)
+ARMv4::ARMv4(melonDS::NDS& nds) : ARM(1, nds)
 {
     //
 }
@@ -138,20 +95,6 @@ ARMv4::ARMv4(melonDS::NDS& nds, std::optional<GDBArgs> gdb, bool jit) : ARM(1, j
 ARMv5::~ARMv5()
 {
     // DTCM is owned by Memory, not going to delete it
-}
-
-void ARM::SetGdbArgs(std::optional<GDBArgs> gdb)
-{
-#ifdef GDBSTUB_ENABLED
-    GdbStub.Close();
-    if (gdb)
-    {
-        int port = Num ? gdb->PortARM7 : gdb->PortARM9;
-        GdbStub.Init(port);
-        BreakOnStartup = Num ? gdb->ARM7BreakOnStartup : gdb->ARM9BreakOnStartup;
-    }
-    IsSingleStep = false;
-#endif
 }
 
 void ARM::Reset()
@@ -190,11 +133,6 @@ void ARM::Reset()
     FastBlockLookup = NULL;
     FastBlockLookupStart = 0;
     FastBlockLookupSize = 0;
-#endif
-
-#ifdef GDBSTUB_ENABLED
-    IsSingleStep = false;
-    BreakReq = false;
 #endif
 
     // zorp
@@ -584,17 +522,9 @@ void ARMv5::DataAbort()
     JumpTo(ExceptionBase + 0x10);
 }
 
-void ARM::CheckGdbIncoming()
-{
-    GdbCheckA();
-}
-
 template <CPUExecuteMode mode>
 void ARMv5::Execute()
 {
-    if constexpr (mode == CPUExecuteMode::InterpreterGDB)
-        GdbCheckB();
-
     if (Halted)
     {
         if (Halted == 2)
@@ -741,8 +671,6 @@ void ARMv5::Execute()
             {
                 if (CPSR & 0x20) // THUMB
                 {
-                    GdbCheckC();
-
                     // prefetch
                     R[15] += 2;
                     CurInstr = NextInstr[0];
@@ -756,8 +684,6 @@ void ARMv5::Execute()
                 }
                 else
                 {
-                    GdbCheckC();
-
                     // prefetch
                     R[15] += 4;
                     CurInstr = NextInstr[0];
@@ -799,7 +725,6 @@ arm9_done:
         Halted = 0;
 }
 template void ARMv5::Execute<CPUExecuteMode::Interpreter>();
-template void ARMv5::Execute<CPUExecuteMode::InterpreterGDB>();
 #ifdef JIT_ENABLED
 template void ARMv5::Execute<CPUExecuteMode::JIT>();
 #endif
@@ -807,9 +732,6 @@ template void ARMv5::Execute<CPUExecuteMode::JIT>();
 template <CPUExecuteMode mode>
 void ARMv4::Execute()
 {
-    if constexpr (mode == CPUExecuteMode::InterpreterGDB)
-        GdbCheckB();
-
     if (Halted)
     {
         if (Halted == 2)
@@ -950,8 +872,6 @@ void ARMv4::Execute()
             {
                 if (CPSR & 0x20) // THUMB
                 {
-                    GdbCheckC();
-
                     // prefetch
                     R[15] += 2;
                     CurInstr = NextInstr[0];
@@ -964,8 +884,6 @@ void ARMv4::Execute()
                 }
                 else
                 {
-                    GdbCheckC();
-
                     // prefetch
                     R[15] += 4;
                     CurInstr = NextInstr[0];
@@ -1012,7 +930,6 @@ arm7_done:
 }
 
 template void ARMv4::Execute<CPUExecuteMode::Interpreter>();
-template void ARMv4::Execute<CPUExecuteMode::InterpreterGDB>();
 #ifdef JIT_ENABLED
 template void ARMv4::Execute<CPUExecuteMode::JIT>();
 #endif
@@ -1057,213 +974,6 @@ void ARMv4::FillPipeline()
     }
 }
 
-#ifdef GDBSTUB_ENABLED
-u32 ARM::ReadReg(Gdb::Register reg)
-{
-    using Gdb::Register;
-    int r = static_cast<int>(reg);
-
-    if (reg < Register::pc) return R[r];
-    else if (reg == Register::pc)
-    {
-        return R[r] - ((CPSR & 0x20) ? 2 : 4);
-    }
-    else if (reg == Register::cpsr) return CPSR;
-    else if (reg == Register::sp_usr || reg == Register::lr_usr)
-    {
-        r -= static_cast<int>(Register::sp_usr);
-        if (ModeIs(0x10) || ModeIs(0x1f))
-        {
-            return R[13 + r];
-        }
-        else switch (CPSR & 0x1f)
-        {
-        case 0x11: return R_FIQ[5 + r];
-        case 0x12: return R_IRQ[0 + r];
-        case 0x13: return R_SVC[0 + r];
-        case 0x17: return R_ABT[0 + r];
-        case 0x1b: return R_UND[0 + r];
-        }
-    }
-    else if (reg >= Register::r8_fiq && reg <= Register::lr_fiq)
-    {
-        r -= static_cast<int>(Register::r8_fiq);
-        return ModeIs(0x11) ? R[ 8 + r] : R_FIQ[r];
-    }
-    else if (reg == Register::sp_irq || reg == Register::lr_irq)
-    {
-        r -= static_cast<int>(Register::sp_irq);
-        return ModeIs(0x12) ? R[13 + r] : R_IRQ[r];
-    }
-    else if (reg == Register::sp_svc || reg == Register::lr_svc)
-    {
-        r -= static_cast<int>(Register::sp_svc);
-        return ModeIs(0x13) ? R[13 + r] : R_SVC[r];
-    }
-    else if (reg == Register::sp_abt || reg == Register::lr_abt)
-    {
-        r -= static_cast<int>(Register::sp_abt);
-        return ModeIs(0x17) ? R[13 + r] : R_ABT[r];
-    }
-    else if (reg == Register::sp_und || reg == Register::lr_und)
-    {
-        r -= static_cast<int>(Register::sp_und);
-        return ModeIs(0x1b) ? R[13 + r] : R_UND[r];
-    }
-    else if (reg == Register::spsr_fiq) return ModeIs(0x11) ? CPSR : R_FIQ[7];
-    else if (reg == Register::spsr_irq) return ModeIs(0x12) ? CPSR : R_IRQ[2];
-    else if (reg == Register::spsr_svc) return ModeIs(0x13) ? CPSR : R_SVC[2];
-    else if (reg == Register::spsr_abt) return ModeIs(0x17) ? CPSR : R_ABT[2];
-    else if (reg == Register::spsr_und) return ModeIs(0x1b) ? CPSR : R_UND[2];
-
-    Log(LogLevel::Warn, "GDB reg read: unknown reg no %d\n", r);
-    return 0xdeadbeef;
-}
-void ARM::WriteReg(Gdb::Register reg, u32 v)
-{
-    using Gdb::Register;
-    int r = static_cast<int>(reg);
-
-    if (reg < Register::pc) R[r] = v;
-    else if (reg == Register::pc) JumpTo(v);
-    else if (reg == Register::cpsr) CPSR = v;
-    else if (reg == Register::sp_usr || reg == Register::lr_usr)
-    {
-        r -= static_cast<int>(Register::sp_usr);
-        if (ModeIs(0x10) || ModeIs(0x1f))
-        {
-            R[13 + r] = v;
-        }
-        else switch (CPSR & 0x1f)
-        {
-        case 0x11: R_FIQ[5 + r] = v; break;
-        case 0x12: R_IRQ[0 + r] = v; break;
-        case 0x13: R_SVC[0 + r] = v; break;
-        case 0x17: R_ABT[0 + r] = v; break;
-        case 0x1b: R_UND[0 + r] = v; break;
-        }
-    }
-    else if (reg >= Register::r8_fiq && reg <= Register::lr_fiq)
-    {
-        r -= static_cast<int>(Register::r8_fiq);
-        *(ModeIs(0x11) ? &R[ 8 + r] : &R_FIQ[r]) = v;
-    }
-    else if (reg == Register::sp_irq || reg == Register::lr_irq)
-    {
-        r -= static_cast<int>(Register::sp_irq);
-        *(ModeIs(0x12) ? &R[13 + r] : &R_IRQ[r]) = v;
-    }
-    else if (reg == Register::sp_svc || reg == Register::lr_svc)
-    {
-        r -= static_cast<int>(Register::sp_svc);
-        *(ModeIs(0x13) ? &R[13 + r] : &R_SVC[r]) = v;
-    }
-    else if (reg == Register::sp_abt || reg == Register::lr_abt)
-    {
-        r -= static_cast<int>(Register::sp_abt);
-        *(ModeIs(0x17) ? &R[13 + r] : &R_ABT[r]) = v;
-    }
-    else if (reg == Register::sp_und || reg == Register::lr_und)
-    {
-        r -= static_cast<int>(Register::sp_und);
-        *(ModeIs(0x1b) ? &R[13 + r] : &R_UND[r]) = v;
-    }
-    else if (reg == Register::spsr_fiq)
-    {
-        *(ModeIs(0x11) ? &CPSR : &R_FIQ[7]) = v;
-    }
-    else if (reg == Register::spsr_irq)
-    {
-        *(ModeIs(0x12) ? &CPSR : &R_IRQ[2]) = v;
-    }
-    else if (reg == Register::spsr_svc)
-    {
-        *(ModeIs(0x13) ? &CPSR : &R_SVC[2]) = v;
-    }
-    else if (reg == Register::spsr_abt)
-    {
-        *(ModeIs(0x17) ? &CPSR : &R_ABT[2]) = v;
-    }
-    else if (reg == Register::spsr_und)
-    {
-        *(ModeIs(0x1b) ? &CPSR : &R_UND[2]) = v;
-    }
-    else Log(LogLevel::Warn, "GDB reg write: unknown reg no %d (write 0x%08x)\n", r, v);
-}
-u32 ARM::ReadMem(u32 addr, int size)
-{
-    if (size == 8) return BusRead8(addr);
-    else if (size == 16) return BusRead16(addr);
-    else if (size == 32) return BusRead32(addr);
-    else return 0xfeedface;
-}
-void ARM::WriteMem(u32 addr, int size, u32 v)
-{
-    if (size == 8) BusWrite8(addr, (u8)v);
-    else if (size == 16) BusWrite16(addr, (u16)v);
-    else if (size == 32) BusWrite32(addr, v);
-}
-
-void ARM::ResetGdb()
-{
-    NDS.Reset();
-    NDS.GPU.StartFrame(); // need this to properly kick off the scheduler & frame output
-}
-int ARM::RemoteCmd(const u8* cmd, size_t len)
-{
-    (void)len;
-
-    Log(LogLevel::Info, "[ARMGDB] Rcmd: \"%s\"\n", cmd);
-    if (!strcmp((const char*)cmd, "reset") || !strcmp((const char*)cmd, "r"))
-    {
-        Reset();
-        return 0;
-    }
-
-    return 1; // not implemented (yet)
-}
-
-void ARMv5::WriteMem(u32 addr, int size, u32 v)
-{
-    if (addr < ITCMSize)
-    {
-        if (size == 8) *(u8*)&ITCM[addr & (ITCMPhysicalSize - 1)] = (u8)v;
-        else if (size == 16) *(u16*)&ITCM[addr & (ITCMPhysicalSize - 1)] = (u16)v;
-        else if (size == 32) *(u32*)&ITCM[addr & (ITCMPhysicalSize - 1)] = (u32)v;
-        else {}
-        return;
-    }
-    else if ((addr & DTCMMask) == DTCMBase)
-    {
-        if (size == 8) *(u8*)&DTCM[addr & (DTCMPhysicalSize - 1)] = (u8)v;
-        else if (size == 16) *(u16*)&DTCM[addr & (DTCMPhysicalSize - 1)] = (u16)v;
-        else if (size == 32) *(u32*)&DTCM[addr & (DTCMPhysicalSize - 1)] = (u32)v;
-        else {}
-        return;
-    }
-
-    ARM::WriteMem(addr, size, v);
-}
-u32 ARMv5::ReadMem(u32 addr, int size)
-{
-    if (addr < ITCMSize)
-    {
-        if (size == 8) return *(u8*)&ITCM[addr & (ITCMPhysicalSize - 1)];
-        else if (size == 16) return *(u16*)&ITCM[addr & (ITCMPhysicalSize - 1)];
-        else if (size == 32) return *(u32*)&ITCM[addr & (ITCMPhysicalSize - 1)];
-        else return 0xfeedface;
-    }
-    else if ((addr & DTCMMask) == DTCMBase)
-    {
-        if (size == 8) return *(u8*)&DTCM[addr & (DTCMPhysicalSize - 1)];
-        else if (size == 16) return *(u16*)&DTCM[addr & (DTCMPhysicalSize - 1)];
-        else if (size == 32) return *(u32*)&DTCM[addr & (DTCMPhysicalSize - 1)];
-        else return 0xfeedface;
-    }
-
-    return ARM::ReadMem(addr, size);
-}
-#endif
 
 void ARMv4::DataRead8(u32 addr, u32* val)
 {

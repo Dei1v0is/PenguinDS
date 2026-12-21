@@ -22,7 +22,6 @@
 #include "gl_renderer.h"
 #include "ScreenLayout.h"
 #include "penguinds/Emulator.h"
-#include "penguinds/LanMultiplayer.h"
 
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "PenguinDS", __VA_ARGS__)
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  "PenguinDS", __VA_ARGS__)
@@ -751,85 +750,8 @@ Java_com_penguinds_emu_NativeBridge_touch(JNIEnv*, jobject, jint x, jint y, jboo
 
 JNIEXPORT void JNICALL
 Java_com_penguinds_emu_NativeBridge_setFastForward(JNIEnv*, jobject, jboolean on) {
-    const bool allowFf = (on == JNI_TRUE) && !penguinds::LanMultiplayer::IsSessionActiveFast();
-    if (g_emu) g_emu->SetFastForward(allowFf);
-    if (g_audio) g_audio->SetFastForward(allowFf);
-}
-
-JNIEXPORT jboolean JNICALL
-Java_com_penguinds_emu_NativeBridge_mpStartDiscovery(
-    JNIEnv* env, jobject, jint port, jstring broadcastIp
-) {
-    const bool ok = penguinds::LanMultiplayer::Instance().StartDiscovery(port, ToStd(env, broadcastIp));
-    return ok ? JNI_TRUE : JNI_FALSE;
-}
-
-JNIEXPORT void JNICALL
-Java_com_penguinds_emu_NativeBridge_mpStopDiscovery(JNIEnv*, jobject) {
-    penguinds::LanMultiplayer::Instance().StopDiscovery();
-}
-
-JNIEXPORT jboolean JNICALL
-Java_com_penguinds_emu_NativeBridge_mpHostRoom(
-    JNIEnv* env, jobject, jstring playerName, jint maxPlayers, jint port,
-    jint mode, jint recvTimeoutMs, jstring broadcastIp
-) {
-    const bool ok = penguinds::LanMultiplayer::Instance().HostRoom(
-        ToStd(env, playerName), maxPlayers, port, mode, recvTimeoutMs, ToStd(env, broadcastIp));
-    return ok ? JNI_TRUE : JNI_FALSE;
-}
-
-JNIEXPORT jint JNICALL
-Java_com_penguinds_emu_NativeBridge_mpJoinRoom(
-    JNIEnv* env, jobject, jstring playerName, jstring hostIp, jint port,
-    jint mode, jint recvTimeoutMs
-) {
-    return static_cast<jint>(penguinds::LanMultiplayer::Instance().JoinRoom(
-        ToStd(env, playerName), ToStd(env, hostIp), port, mode, recvTimeoutMs));
-}
-
-JNIEXPORT void JNICALL
-Java_com_penguinds_emu_NativeBridge_mpLeaveSession(JNIEnv*, jobject) {
-    penguinds::LanMultiplayer::Instance().LeaveSession();
-}
-
-JNIEXPORT void JNICALL
-Java_com_penguinds_emu_NativeBridge_mpSetBroadcastAddress(
-    JNIEnv* env, jobject, jstring broadcastIp
-) {
-    penguinds::LanMultiplayer::Instance().SetBroadcastAddress(ToStd(env, broadcastIp));
-}
-
-JNIEXPORT void JNICALL
-Java_com_penguinds_emu_NativeBridge_mpSetNetworkInfo(
-    JNIEnv* env, jobject, jstring localIp, jstring broadcastIp, jlong networkHandle
-) {
-    penguinds::LanMultiplayer::Instance().SetNetworkInfo(
-        ToStd(env, localIp), ToStd(env, broadcastIp), static_cast<int64_t>(networkHandle));
-}
-
-JNIEXPORT void JNICALL
-Java_com_penguinds_emu_NativeBridge_mpSetLocalGame(
-    JNIEnv* env, jobject, jstring gameCode, jstring romTitle
-) {
-    penguinds::LanMultiplayer::Instance().SetLocalGameInfo(
-        ToStd(env, gameCode), ToStd(env, romTitle));
-}
-
-JNIEXPORT void JNICALL
-Java_com_penguinds_emu_NativeBridge_mpSetMacSeed(JNIEnv*, jobject, jint seed) {
-    penguinds::LanMultiplayer::Instance().SetMacSeed(static_cast<uint32_t>(seed));
-}
-
-JNIEXPORT jboolean JNICALL
-Java_com_penguinds_emu_NativeBridge_mpIsSessionActive(JNIEnv*, jobject) {
-    return penguinds::LanMultiplayer::IsSessionActiveFast() ? JNI_TRUE : JNI_FALSE;
-}
-
-JNIEXPORT jstring JNICALL
-Java_com_penguinds_emu_NativeBridge_mpGetStatusJson(JNIEnv* env, jobject) {
-    const std::string json = penguinds::LanMultiplayer::Instance().GetStatusJson();
-    return env->NewStringUTF(json.c_str());
+    if (g_emu) g_emu->SetFastForward(on);
+    if (g_audio) g_audio->SetFastForward(on == JNI_TRUE);
 }
 
 JNIEXPORT void JNICALL
@@ -852,7 +774,6 @@ Java_com_penguinds_emu_NativeBridge_destroy(JNIEnv* env, jobject) {
     }
     if (g_mic) g_mic->Stop();
     g_glRenderer.ResetFrames();
-    penguinds::LanMultiplayer::Instance().SetLocalGameInfo("", "");
     g_emu.reset();
     g_audio.reset();
     g_mic.reset();

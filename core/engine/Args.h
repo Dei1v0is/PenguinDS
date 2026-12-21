@@ -73,14 +73,6 @@ using ARM9BIOSImage = std::array<u8, ARM9BIOSSize>;
 using ARM7BIOSImage = std::array<u8, ARM7BIOSSize>;
 using DSiBIOSImage = std::array<u8, DSiBIOSSize>;
 
-struct GDBArgs
-{
-    u16 PortARM7 = 0;
-    u16 PortARM9 = 0;
-    bool ARM7BreakOnStartup = false;
-    bool ARM9BreakOnStartup = false;
-};
-
 /// Arguments to pass into the NDS constructor.
 /// New fields here should have default values if possible.
 struct NDSArgs
@@ -107,11 +99,6 @@ struct NDSArgs
     AudioBitDepth BitDepth = AudioBitDepth::Auto;
     AudioInterpolation Interpolation = AudioInterpolation::None;
     double OutputSampleRate = 48000.f;
-
-    /// How the GDB stub should be handled.
-    /// Defaults to disabled.
-    /// Ignored in builds that don't have the GDB stub included.
-    std::optional<GDBArgs> GDB = std::nullopt;
 
     /// The 3D renderer to initialize the DS with.
     /// Defaults to the software renderer.

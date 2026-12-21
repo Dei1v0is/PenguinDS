@@ -107,11 +107,8 @@ NDS::NDS(NDSArgs&& args, int type, void* userdata) noexcept :
     NDSCartSlot(*this, 0, nullptr),
     GBACartSlot(*this, nullptr),
     AREngine(*this),
-    ARM9(*this, args.GDB, args.JIT.has_value()),
-    ARM7(*this, args.GDB, args.JIT.has_value()),
-#ifdef GDBSTUB_ENABLED
-    EnableGDBStub(args.GDB.has_value()),
-#endif
+    ARM9(*this),
+    ARM7(*this),
 #ifdef JIT_ENABLED
     EnableJIT(args.JIT.has_value()),
 #endif
@@ -231,15 +228,6 @@ void NDS::SetJITArgs(std::optional<JITArgs> args) noexcept
     }
 
     EnableJIT = args.has_value();
-}
-#endif
-
-#ifdef GDBSTUB_ENABLED
-void NDS::SetGdbArgs(std::optional<GDBArgs> args) noexcept
-{
-    ARM9.SetGdbArgs(args);
-    ARM7.SetGdbArgs(args);
-    EnableGDBStub = args.has_value();
 }
 #endif
 
@@ -962,12 +950,6 @@ u32 NDS::RunFrame()
         }
         else
         {
-            if (cpuMode == CPUExecuteMode::InterpreterGDB)
-            {
-                ARM9.CheckGdbIncoming();
-                ARM7.CheckGdbIncoming();
-            }
-
             if (!(CPUStop & CPUStop_Wakeup))
             {
                 GPU.StartFrame();
@@ -1077,12 +1059,6 @@ u32 NDS::RunFrame()
     if (EnableJIT)
         return RunFrame<CPUExecuteMode::JIT>();
     else
-#endif
-#ifdef GDBSTUB_ENABLED
-    if (EnableGDBStub)
-    {
-        return RunFrame<CPUExecuteMode::InterpreterGDB>();
-    } else
 #endif
     {
         return RunFrame<CPUExecuteMode::Interpreter>();

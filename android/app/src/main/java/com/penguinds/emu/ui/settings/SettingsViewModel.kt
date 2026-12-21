@@ -22,11 +22,6 @@ import com.penguinds.emu.data.FirmwareLanguage
 import com.penguinds.emu.data.FrameSkipMode
 import com.penguinds.emu.data.FpsCounterPosition
 import com.penguinds.emu.data.MicSourceMode
-import com.penguinds.emu.data.MultiplayerError
-import com.penguinds.emu.data.MultiplayerLatencyPreset
-import com.penguinds.emu.data.MultiplayerManager
-import com.penguinds.emu.data.MultiplayerMode
-import com.penguinds.emu.data.MultiplayerStatus
 import com.penguinds.emu.data.RomCache
 import com.penguinds.emu.data.RendererCapabilityProbe
 import com.penguinds.emu.data.SaveCoordinator
@@ -132,10 +127,6 @@ sealed interface SettingsMessage {
     data object KeyMappingsReset : SettingsMessage
     data object LowEndPresetApplied : SettingsMessage
     data object TouchLayoutRecentered : SettingsMessage
-    data object MpRoomHosted : SettingsMessage
-    data object MpRoomJoined : SettingsMessage
-    data object MpRoomLeft : SettingsMessage
-    data class MpErrorOccurred(val error: MultiplayerError) : SettingsMessage
 }
 
 class SettingsViewModel(
@@ -149,8 +140,6 @@ class SettingsViewModel(
     val biosManager = BiosManager(application)
     private val romCache = RomCache(application)
     private val saveCoordinator = SaveCoordinator(application)
-    private val multiplayerManager = MultiplayerManager(application)
-    val mpStatus: StateFlow<MultiplayerStatus> = multiplayerManager.status
     val config: StateFlow<PenguinDSConfig> = preferences.config
         .stateIn(
             scope = viewModelScope,
@@ -193,9 +182,6 @@ class SettingsViewModel(
         viewModelScope.launch {
             preferences.migrateLegacySettings()
             preferences.applyLowEndDefaultsIfNeeded()
-            val macSeed = preferences.ensureMpMacSeed()
-            multiplayerManager.applyMacSeed(macSeed)
-            multiplayerManager.refreshNow()
             combine(
                 preferences.config,
                 _activeGameKey,
@@ -550,100 +536,6 @@ class SettingsViewModel(
     fun resetKeyMappings() = launchUpdate {
         preferences.resetKeyMappings()
         _messages.emit(SettingsMessage.KeyMappingsReset)
-    }
-
-    // --- Multijugador local (LAN Wi-Fi) ---
-    fun setMpPlayerName(name: String) = launchUpdate {
-        preferences.setMpPlayerName(name)
-    }
-
-    fun setMpMode(mode: MultiplayerMode) = launchUpdate {
-        preferences.setMpMode(mode)
-    }
-
-    fun setMpMaxPlayers(maxPlayers: Int) = launchUpdate {
-        preferences.setMpMaxPlayers(maxPlayers)
-    }
-
-    fun setMpPort(port: Int) = launchUpdate {
-        preferences.setMpPort(port)
-    }
-
-    fun setMpLatencyPreset(preset: MultiplayerLatencyPreset) = launchUpdate {
-        preferences.setMpLatencyPreset(preset)
-    }
-
-    fun startMpDiscovery() {
-        multiplayerManager.startDiscovery(config.value.mpPort)
-    }
-
-    fun stopMpDiscovery() {
-        multiplayerManager.stopDiscovery()
-    }
-
-    fun refreshMpStatus() {
-        multiplayerManager.refreshNow()
-    }
-
-    fun hostMpRoom(
-        playerName: String,
-        maxPlayers: Int,
-        port: Int,
-        mode: MultiplayerMode,
-        latencyPreset: MultiplayerLatencyPreset,
-    ) {
-        viewModelScope.launch {
-            val effectiveName = playerName.trim().ifEmpty { config.value.firmwareUsername }
-            val result = multiplayerManager.hostRoom(
-                playerName = effectiveName,
-                maxPlayers = maxPlayers,
-                port = port,
-                mode = mode,
-                latencyPreset = latencyPreset,
-            )
-            if (result == MultiplayerError.NONE) {
-                _messages.emit(SettingsMessage.MpRoomHosted)
-            } else {
-                _messages.emit(SettingsMessage.MpErrorOccurred(result))
-            }
-        }
-    }
-
-    fun joinMpRoom(
-        playerName: String,
-        hostIp: String,
-        port: Int,
-        mode: MultiplayerMode,
-        latencyPreset: MultiplayerLatencyPreset,
-    ) {
-        viewModelScope.launch {
-            val effectiveName = playerName.trim().ifEmpty { config.value.firmwareUsername }
-            val result = multiplayerManager.joinRoom(
-                playerName = effectiveName,
-                hostIp = hostIp,
-                port = port,
-                mode = mode,
-                latencyPreset = latencyPreset,
-            )
-            if (result == MultiplayerError.NONE) {
-                preferences.setMpLastHostIp(hostIp)
-                _messages.emit(SettingsMessage.MpRoomJoined)
-            } else {
-                _messages.emit(SettingsMessage.MpErrorOccurred(result))
-            }
-        }
-    }
-
-    fun leaveMpSession() {
-        multiplayerManager.leaveSession()
-        viewModelScope.launch {
-            _messages.emit(SettingsMessage.MpRoomLeft)
-        }
-    }
-
-    override fun onCleared() {
-        multiplayerManager.release()
-        super.onCleared()
     }
 
     private fun launchUpdate(block: suspend () -> Unit) {

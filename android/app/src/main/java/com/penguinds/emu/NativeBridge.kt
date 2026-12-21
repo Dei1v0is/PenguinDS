@@ -127,30 +127,6 @@ object NativeBridge {
     external fun touch(x: Int, y: Int, down: Boolean)
 
     external fun setFastForward(on: Boolean)
-    external fun mpStartDiscovery(port: Int, broadcastIp: String): Boolean
-    external fun mpStopDiscovery()
-    external fun mpHostRoom(
-        playerName: String,
-        maxPlayers: Int,
-        port: Int,
-        mode: Int,
-        recvTimeoutMs: Int,
-        broadcastIp: String,
-    ): Boolean
-    external fun mpJoinRoom(
-        playerName: String,
-        hostIp: String,
-        port: Int,
-        mode: Int,
-        recvTimeoutMs: Int,
-    ): Int
-    external fun mpLeaveSession()
-    external fun mpSetBroadcastAddress(broadcastIp: String)
-    external fun mpSetNetworkInfo(localIp: String, broadcastIp: String, networkHandle: Long)
-    external fun mpSetLocalGame(gameCode: String, romTitle: String)
-    external fun mpSetMacSeed(seed: Int)
-    external fun mpIsSessionActive(): Boolean
-    external fun mpGetStatusJson(): String
     external fun destroy()
 }
 

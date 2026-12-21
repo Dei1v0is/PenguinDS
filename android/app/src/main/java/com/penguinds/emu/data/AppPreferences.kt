@@ -145,14 +145,6 @@ class AppPreferences(private val context: Context) {
         val ACTIVE_TOUCH_LAYOUT_ID = stringPreferencesKey("active_touch_layout_id")
         val KEY_MAPPINGS = stringPreferencesKey("key_mappings")
         val GAME_PROFILES = stringPreferencesKey("game_profiles")
-        // Multiplayer (LAN Wi-Fi)
-        val MP_PLAYER_NAME = stringPreferencesKey("mp_player_name")
-        val MP_MODE = stringPreferencesKey("mp_mode")
-        val MP_MAX_PLAYERS = intPreferencesKey("mp_max_players")
-        val MP_PORT = intPreferencesKey("mp_port")
-        val MP_LATENCY_PRESET = stringPreferencesKey("mp_latency_preset")
-        val MP_LAST_HOST_IP = stringPreferencesKey("mp_last_host_ip")
-        val MP_MAC_SEED = intPreferencesKey("mp_mac_seed")
         val ROM_LAST_PLAYED = stringPreferencesKey("rom_last_played")
         val LAST_PLAYED_ROM_URI = stringPreferencesKey("last_played_rom_uri")
         val LAST_PLAYED_ROM_NAME = stringPreferencesKey("last_played_rom_name")
@@ -222,13 +214,6 @@ class AppPreferences(private val context: Context) {
             ACTIVE_TOUCH_LAYOUT_ID.name to String::class.java,
             KEY_MAPPINGS.name to String::class.java,
             GAME_PROFILES.name to String::class.java,
-            MP_PLAYER_NAME.name to String::class.java,
-            MP_MODE.name to String::class.java,
-            MP_MAX_PLAYERS.name to Int::class.javaObjectType,
-            MP_PORT.name to Int::class.javaObjectType,
-            MP_LATENCY_PRESET.name to String::class.java,
-            MP_LAST_HOST_IP.name to String::class.java,
-            MP_MAC_SEED.name to Int::class.javaObjectType,
             ROM_LAST_PLAYED.name to String::class.java,
             LAST_PLAYED_ROM_URI.name to String::class.java,
             LAST_PLAYED_ROM_NAME.name to String::class.java,
@@ -381,16 +366,6 @@ class AppPreferences(private val context: Context) {
             activeTouchLayoutId = activeTouchLayoutId,
             keyMappings = deserializeKeyMappings(prefs[Keys.KEY_MAPPINGS]),
             gameProfiles = deserializeGameProfiles(prefs[Keys.GAME_PROFILES]),
-            mpPlayerName = prefs[Keys.MP_PLAYER_NAME].orEmpty(),
-            mpMode = enumPreference(prefs[Keys.MP_MODE], MultiplayerMode.AUTO),
-            mpMaxPlayers = MultiplayerStatus.normalizeMaxPlayers(prefs[Keys.MP_MAX_PLAYERS] ?: 4),
-            mpPort = MultiplayerStatus.normalizePort(prefs[Keys.MP_PORT] ?: MultiplayerStatus.DEFAULT_PORT),
-            mpLatencyPreset = enumPreference(
-                prefs[Keys.MP_LATENCY_PRESET],
-                MultiplayerLatencyPreset.BALANCED,
-            ),
-            mpLastHostIp = prefs[Keys.MP_LAST_HOST_IP].orEmpty(),
-            mpMacSeed = prefs[Keys.MP_MAC_SEED] ?: 0,
         )
         } catch (error: Exception) {
             Log.e("PenguinDS", "No se pudieron leer las preferencias; se usarán los valores predeterminados.", error)
@@ -586,52 +561,6 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setSafeFrameSkip(enabled: Boolean) {
         context.penguindsDataStore.edit { it[Keys.SAFE_FRAME_SKIP] = enabled }
-    }
-
-    suspend fun setMpPlayerName(name: String) {
-        context.penguindsDataStore.edit { it[Keys.MP_PLAYER_NAME] = name.trim().take(24) }
-    }
-
-    suspend fun setMpMode(mode: MultiplayerMode) {
-        context.penguindsDataStore.edit { it[Keys.MP_MODE] = mode.name }
-    }
-
-    suspend fun setMpMaxPlayers(maxPlayers: Int) {
-        context.penguindsDataStore.edit {
-            it[Keys.MP_MAX_PLAYERS] = MultiplayerStatus.normalizeMaxPlayers(maxPlayers)
-        }
-    }
-
-    suspend fun setMpPort(port: Int) {
-        context.penguindsDataStore.edit {
-            it[Keys.MP_PORT] = MultiplayerStatus.normalizePort(port)
-        }
-    }
-
-    suspend fun setMpLatencyPreset(preset: MultiplayerLatencyPreset) {
-        context.penguindsDataStore.edit { it[Keys.MP_LATENCY_PRESET] = preset.name }
-    }
-
-    suspend fun setMpLastHostIp(hostIp: String) {
-        context.penguindsDataStore.edit { it[Keys.MP_LAST_HOST_IP] = hostIp.trim().take(45) }
-    }
-
-    suspend fun ensureMpMacSeed(): Int {
-        var resolved = 0
-        context.penguindsDataStore.edit { prefs ->
-            val current = prefs[Keys.MP_MAC_SEED] ?: 0
-            if (current != 0) {
-                resolved = current
-            } else {
-                var seed = java.security.SecureRandom().nextInt() and 0xFFFFFF
-                if (seed == 0 || seed == 0x112233 || seed == 0xFFFFFF) {
-                    seed = (seed xor 0x4A7D21) and 0xFFFFFF
-                }
-                prefs[Keys.MP_MAC_SEED] = seed
-                resolved = seed
-            }
-        }
-        return resolved
     }
 
     suspend fun applyLowEndPreset() {

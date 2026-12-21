@@ -6,7 +6,6 @@
 
 #include "Platform.h"
 #include "penguinds/Emulator.h"
-#include "penguinds/LanMultiplayer.h"
 #include "FastCoreAffinity.h"
 
 #include <atomic>
@@ -443,37 +442,16 @@ void WriteFirmware(const Firmware&, u32, u32, void*) {}                  // firm
 void WriteDateTime(int, int, int, int, int, int, void*) {}
 
 // ---------------------------------------------------- Multijugador local ---
-void MP_Begin(void*) {
-    penguinds::LanMultiplayer::Instance().Begin();
-}
-void MP_End(void*) {
-    penguinds::LanMultiplayer::Instance().End();
-}
-int MP_SendPacket(u8* data, int len, u64 timestamp, void*) {
-    return penguinds::LanMultiplayer::Instance().SendPacket(data, len, timestamp);
-}
-int MP_RecvPacket(u8* data, u64* timestamp, void*) {
-    return penguinds::LanMultiplayer::Instance().RecvPacket(data, timestamp);
-}
-int MP_SendCmd(u8* data, int len, u64 timestamp, void*) {
-    return penguinds::LanMultiplayer::Instance().SendCmd(data, len, timestamp);
-}
-int MP_SendReply(u8* data, int len, u64 timestamp, u16 aid, void*) {
-    return penguinds::LanMultiplayer::Instance().SendReply(data, len, timestamp, aid);
-}
-int MP_SendAck(u8* data, int len, u64 timestamp, void*) {
-    return penguinds::LanMultiplayer::Instance().SendAck(data, len, timestamp);
-}
-int MP_RecvHostPacket(u8* data, u64* timestamp, void*) {
-    return penguinds::LanMultiplayer::Instance().RecvHostPacket(data, timestamp);
-}
-u8 MP_GetRxRssi(void*) {
-    return penguinds::LanMultiplayer::Instance().GetRxRssi();
-}
-
-u16 MP_RecvReplies(u8* data, u64 timestamp, u16 aidmask, void*) {
-    return penguinds::LanMultiplayer::Instance().RecvReplies(data, timestamp, aidmask);
-}
+// FASE 2 (Wi-Fi local / online): aqui se conectara con la red. Por ahora "no hay nadie".
+void MP_Begin(void*) {}
+void MP_End(void*) {}
+int MP_SendPacket(u8*, int, u64, void*) { return 0; }
+int MP_RecvPacket(u8*, u64*, void*) { return 0; }
+int MP_SendCmd(u8*, int, u64, void*) { return 0; }
+int MP_SendReply(u8*, int, u64, u16, void*) { return 0; }
+int MP_SendAck(u8*, int, u64, void*) { return 0; }
+int MP_RecvHostPacket(u8*, u64*, void*) { return 0; }
+u16 MP_RecvReplies(u8*, u64, u16, void*) { return 0; }
 
 // -------------------------------------------------------- Red (Wi-Fi DS) ---
 int Net_SendPacket(u8*, int, void*) { return 0; }

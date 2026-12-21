@@ -252,9 +252,6 @@ private:
 #ifdef JIT_ENABLED
     bool EnableJIT;
 #endif
-#ifdef GDBSTUB_ENABLED
-    bool EnableGDBStub = false;
-#endif
 
 public: // TODO: Encapsulate the rest of these members
     void* UserData;
@@ -497,12 +494,6 @@ public: // TODO: Encapsulate the rest of these members
 #else
     [[nodiscard]] bool IsJITEnabled() const noexcept { return false; }
     void SetJITArgs(std::optional<JITArgs> args) noexcept {}
-#endif
-
-#ifdef GDBSTUB_ENABLED
-    void SetGdbArgs(std::optional<GDBArgs> args) noexcept;
-#else
-    void SetGdbArgs(std::optional<GDBArgs> args) noexcept {}
 #endif
 
 protected:

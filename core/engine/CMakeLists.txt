@@ -85,15 +85,6 @@ add_library(core STATIC
 
     blip-buf/blip_buf.c)
 
-if (ENABLE_GDBSTUB)
-    message(NOTICE "Enabling GDB stub")
-    target_sources(core PRIVATE
-        debug/GdbStub.cpp
-        debug/GdbProto.cpp
-        debug/GdbCmds.cpp
-    )
-endif()
-
 if (ENABLE_JIT)
     enable_language(ASM)
 

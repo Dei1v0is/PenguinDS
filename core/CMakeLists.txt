@@ -48,7 +48,6 @@ detect_architecture("__aarch64__" ARM64)
 
 # --- Opciones del motor ------------------------------------------------------
 # Solo queremos la libreria 'core' (sin Qt/SDL). El renderer 3D es SoftRenderer.
-set(ENABLE_GDBSTUB      OFF CACHE BOOL "" FORCE)
 set(ENABLE_JIT_PROFILING OFF CACHE BOOL "" FORCE)
 
 cmake_policy(SET CMP0069 NEW)
@@ -94,7 +93,6 @@ add_subdirectory("${MELONDS_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/engine" EXCLUDE_F
 # --- Nuestra libreria -------------------------------------------------------
 add_library(penguinds_core STATIC
     src/Emulator.cpp
-    src/LanMultiplayer.cpp
     src/Platform.cpp
 )
 target_include_directories(penguinds_core PUBLIC include)
