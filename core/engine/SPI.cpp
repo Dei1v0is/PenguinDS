@@ -256,13 +256,13 @@ void FirmwareMem::Release()
 {
     if (CurCmd == 0x02 || CurCmd == 0x0A)
     { // If the SPI firmware chip just finished a write...
-        // We only notify the frontend of changes to the firmware settings region
+        // We only notify the frontend of changes to the Wi-fi/userdata settings region
         // (although it might still decide to flush the whole thing)
-        u32 writeoffset = FirmwareData.GetUserDataOffset() - 0x400;
+        u32 wifioffset = FirmwareData.GetWifiAccessPointOffset();
 
-        // Request that the start of the firmware settings region
+        // Request that the start of the Wi-fi/userdata settings region
         // through the end of the firmware blob be flushed to disk
-        Platform::WriteFirmware(FirmwareData, writeoffset, FirmwareData.Length() - writeoffset, NDS.UserData);
+        Platform::WriteFirmware(FirmwareData, wifioffset, FirmwareData.Length() - wifioffset, NDS.UserData);
     }
 
     SPIDevice::Release();

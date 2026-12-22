@@ -22,6 +22,7 @@
 #include "DSi.h"
 #include "DSi_SD.h"
 #include "DSi_NAND.h"
+#include "DSi_NWifi.h"
 #include "Platform.h"
 
 namespace melonDS
@@ -80,7 +81,7 @@ DSi_SDHost::DSi_SDHost(melonDS::DSi& dsi) noexcept : DSi(dsi), Num(1)
                            {MakeEventThunk(DSi_SDHost, FinishTX),
                            MakeEventThunk(DSi_SDHost, FinishRX)});
 
-    Ports[0] = nullptr;
+    Ports[0] = std::make_unique<DSi_NWifi>(DSi, this);
     Ports[1] = nullptr;
 }
 
@@ -546,6 +547,11 @@ u16 DSi_SDHost::Read(u32 addr)
                     ret |= 0x0020;
                     if (!Ports[0]->ReadOnly) ret |= 0x0080;
                 }
+            }
+            else
+            {
+                // SDIO wifi is always inserted, I guess
+                ret |= 0x00A0;
             }
             return ret;
         }

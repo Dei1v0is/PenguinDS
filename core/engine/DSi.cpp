@@ -68,7 +68,7 @@ const u32 NDMAModes[] =
     0x30, // immediate
     0x26, // VBlank
     0x24, // DS cart slot
-    0xFF, // GBA cart slot (TODO)
+    0xFF, // wifi / GBA cart slot (TODO)
 };
 
 /*DSi::DSi() noexcept :
@@ -205,6 +205,7 @@ void DSi::Reset()
     GPIO_Dir = 0x80; // enable sound out, all others input
     GPIO_IEdgeSel = 0;
     GPIO_IE = 0;
+    GPIO_WiFi = 0;
 
     // LCD init flag
     GPU.DispStat[0] |= (1<<6);
@@ -3086,6 +3087,8 @@ u8 DSi::ARM7IORead8(u32 addr)
     case 0x04004C01: return GPIO_Dir;
     case 0x04004C02: return GPIO_IEdgeSel;
     case 0x04004C03: return GPIO_IE;
+    case 0x04004C04: return GPIO_WiFi & 0xff;
+    case 0x04004C05: return GPIO_WiFi >> 8;
 
     case 0x040021A0: return NDSCartSlots[1]->ReadSPICnt(1) & 0xFF;
     case 0x040021A1: return NDSCartSlots[1]->ReadSPICnt(1) >> 8;
@@ -3140,6 +3143,7 @@ u16 DSi::ARM7IORead16(u32 addr)
 
     case 0x04004C00: return GPIO_Data | ((u16)GPIO_Dir << 8);
     case 0x04004C02: return GPIO_IEdgeSel | ((u16)GPIO_IE << 8);
+    case 0x04004C04: return GPIO_WiFi;
 
     case 0x040021A0: return NDSCartSlots[1]->ReadSPICnt(1);
     case 0x040021A2: return NDSCartSlots[1]->ReadSPIData(1);
@@ -3304,6 +3308,9 @@ void DSi::ARM7IOWrite8(u32 addr, u8 val)
     case 0x04004C03:
         GPIO_IE = val;
         return;
+    case 0x04004C04:
+        GPIO_WiFi = val | (GPIO_WiFi & 0xff00);
+        return;
 
     case 0x040021A0:
         NDSCartSlots[1]->WriteSPICnt(1, val, 0x00FF);
@@ -3440,6 +3447,9 @@ void DSi::ARM7IOWrite16(u32 addr, u16 val)
     case 0x04004C02:
         GPIO_IEdgeSel = val & 0xff;
         GPIO_IE = val >> 8;
+        return;
+    case 0x04004C04:
+        GPIO_WiFi = val;
         return;
 
     case 0x040021A0:

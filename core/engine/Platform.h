@@ -294,6 +294,26 @@ void WriteFirmware(const Firmware& firmware, u32 writeoffset, u32 writelen, void
 void WriteDateTime(int year, int month, int day, int hour, int minute, int second, void* userdata);
 
 
+// local multiplayer comm interface
+// packet type: DS-style TX header (12 bytes) + original 802.11 frame
+void MP_Begin(void* userdata);
+void MP_End(void* userdata);
+int MP_SendPacket(u8* data, int len, u64 timestamp, void* userdata);
+int MP_RecvPacket(u8* data, u64* timestamp, void* userdata);
+int MP_SendCmd(u8* data, int len, u64 timestamp, void* userdata);
+int MP_SendReply(u8* data, int len, u64 timestamp, u16 aid, void* userdata);
+int MP_SendAck(u8* data, int len, u64 timestamp, void* userdata);
+int MP_RecvHostPacket(u8* data, u64* timestamp, void* userdata);
+u16 MP_RecvReplies(u8* data, u64 timestamp, u16 aidmask, void* userdata);
+
+
+// network comm interface
+// packet type: Ethernet (802.3)
+int Net_SendPacket(u8* data, int len, void* userdata);
+int Net_RecvPacket(u8* data, void* userdata);
+using SendPacketCallback = std::function<void(const u8* data, int len)>;
+
+
 // interface for camera emulation
 // camera numbers:
 // 0 = DSi outer camera

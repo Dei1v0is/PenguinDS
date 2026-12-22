@@ -39,7 +39,7 @@ namespace melonDS::DMATiming
 // Note: burst patterns only apply when the main RAM address is incrementing.
 // A fixed or decrementing address results in nonsequential accesses.
 //
-// Note about GBA slot timings: these take into account the sequential timing
+// Note about GBA slot/wifi timings: these take into account the sequential timing
 // setting. Timings are such that the nonseq setting only matters for the first
 // access, and minor edge cases (like the last of a 0x20000-byte block).
 
@@ -74,7 +74,7 @@ extern const std::array<u8, 256> MRAMRead16Bursts[] =
      2, 2, 2, 2, 2, 2, 2, 2, 2,
      7, 3,
      0},
-    // main RAM to GBA slot, seq=4
+    // main RAM to GBA/wifi, seq=4
     {8, 6, 5, 5, 5, 5, 5, 5, 5, 5,
      5, 5, 5, 5, 5, 5, 5, 5, 5, 5,
      5, 5, 5, 5, 5, 5, 5, 5, 5, 5,
@@ -86,7 +86,7 @@ extern const std::array<u8, 256> MRAMRead16Bursts[] =
      5, 5, 5, 5, 5, 5, 5, 5, 5, 5,
      5, 5, 5, 5, 5, 5,
      0},
-    // main RAM to GBA slot, seq=6
+    // main RAM to GBA/wifi, seq=6
     {10, 8, 7, 7, 7, 7, 7, 7, 7, 7,
      7, 7, 7, 7, 7, 7, 7, 7, 7, 7,
      7, 7, 7, 7, 7, 7, 7, 7, 7, 7,
@@ -145,7 +145,7 @@ extern const std::array<u8, 256> MRAMRead32Bursts[] =
      2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
      2, 2, 2, 2, 2, 2, 2, 2,
      0},
-    // main RAM to GBA slot, seq=4
+    // main RAM to GBA/wifi, seq=4
     {14, 10, 9, 9, 9, 9, 9, 9, 9, 9,
      9, 9, 9, 9, 9, 9, 9, 9, 9, 9,
      9, 9, 9, 9, 9, 9, 9,
@@ -163,7 +163,7 @@ extern const std::array<u8, 256> MRAMRead32Bursts[] =
      9, 9, 9, 9, 9, 9, 9,
      13,
      0},
-    // main RAM to GBA slot, seq=6
+    // main RAM to GBA/wifi, seq=6
     {18, 14, 13, 13, 13, 13, 13, 13, 13, 13,
      13, 13, 13, 13, 13, 13, 13, 13, 13,
      17, 14, 13, 13, 13, 13, 13, 13, 13, 13,
@@ -194,14 +194,14 @@ extern const std::array<u8, 256> MRAMWrite16Bursts[] =
      2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
      2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
      0},
-    // GBA slot to main RAM, seq=4
+    // GBA/wifi to main RAM, seq=4
     {10, 5, 5, 5, 5, 5, 5, 5, 5, 5,
      5, 5, 5, 5, 5, 5, 5, 5, 5, 5,
      5, 5, 5, 5, 5, 5, 5, 5, 5, 5,
      5, 5, 5, 5, 5, 5, 5, 5, 5, 5,
      5, 5, 5, 5, 5, 5, 5, 5,
      0},
-    // GBA slot to main RAM, seq=6
+    // GBA/wifi to main RAM, seq=6
     {9, 7, 7, 7, 7, 7, 7, 7, 7, 7,
      7, 7, 7, 7, 7, 7, 7, 7, 7, 7,
      7, 7, 7, 7, 7, 7, 7, 7, 7, 7,
@@ -229,12 +229,12 @@ extern const std::array<u8, 256> MRAMWrite32Bursts[4] =
      3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
      3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
      0},
-    // GBA slot to main RAM, seq=4
+    // GBA/wifi to main RAM, seq=4
     {15, 10, 10, 10, 10, 10, 10, 10, 10, 10,
      10, 10, 10, 10, 10, 10, 10, 10, 10, 10,
      10, 10, 10, 10,
      0},
-    // GBA slot to main RAM, seq=6
+    // GBA/wifi to main RAM, seq=6
     {16, 14, 14, 14, 14, 14, 14, 14, 14, 14,
      14, 14, 14, 14, 14, 14, 14, 14,
      0},

@@ -33,6 +33,7 @@
 #include "Mic.h"
 #include "SPI.h"
 #include "RTC.h"
+#include "Wifi.h"
 #include "AREngine.h"
 #include "GPU.h"
 #include "ARMJIT.h"
@@ -55,7 +56,7 @@ enum
 {
     Event_LCD = 0,
     Event_SPU,
-    Event_Reserved2, // keeps savestate event indices stable
+    Event_Wifi,
     Event_RTC,
 
     Event_DisplayFIFO,
@@ -70,7 +71,7 @@ enum
     // DSi
     Event_DSi_SDMMCTransfer,
     Event_DSi_SDIOTransfer,
-    Event_Reserved14, // keeps savestate event indices stable
+    Event_DSi_NWifi,
     Event_DSi_CamIRQ,
     Event_DSi_CamTransfer,
     Event_DSi_DSP,
@@ -125,6 +126,7 @@ enum
     IRQ_GXFIFO,
     IRQ_LidOpen,
     IRQ_SPI,
+    IRQ_Wifi,
 
     // DSi IRQs
     IRQ_DSi_DSP = 24,
@@ -210,6 +212,8 @@ enum
     Mem7_MainRAM    = 0x00000002,
     Mem7_WRAM       = 0x00000004,
     Mem7_IO         = 0x00000008,
+    Mem7_Wifi0      = 0x00000010,
+    Mem7_Wifi1      = 0x00000020,
     Mem7_VRAM       = 0x00000040,
     Mem7_GBAROM     = 0x00000100,
     Mem7_GBARAM     = 0x00000200,
@@ -236,6 +240,7 @@ enum
 class SPU;
 class SPIHost;
 class RTC;
+class Wifi;
 
 class AREngine;
 class GPU;
@@ -317,6 +322,7 @@ public: // TODO: Encapsulate the rest of these members
     melonDS::Mic Mic;
     SPIHost SPI;
     melonDS::RTC RTC;
+    melonDS::Wifi Wifi;
     NDSCart::NDSCartSlot NDSCartSlot;
     GBACart::GBACartSlot GBACartSlot;
     melonDS::GPU GPU;
@@ -498,7 +504,7 @@ protected:
     u8 PostFlag9;
     u8 PostFlag7;
     u16 PowerControl7;
-    u16 ReservedWaitCnt; // preserves the savestate layout of older versions
+    u16 WifiWaitCnt;
     u8 TimerCheckMask[2];
     u64 TimerTimestamp[2];
     DMA DMAs[8];
@@ -534,6 +540,8 @@ protected:
     void SqrtDone(u32 param);
     void StartSqrt();
     void RunTimer(u32 tid, s32 cycles);
+    void UpdateWifiTimings();
+    void SetWifiWaitCnt(u16 val);
     void SetExMemCnt(u32 cpu, u16 val, u16 mask);
     void SetGBASlotTimings();
     void EnterSleepMode();

@@ -42,7 +42,7 @@ namespace melonDS::DMATiming
 // Note: burst patterns only apply when the main RAM address is incrementing.
 // A fixed or decrementing address results in nonsequential accesses.
 //
-// Note about GBA slot timings: these take into account the sequential timing
+// Note about GBA slot/wifi timings: these take into account the sequential timing
 // setting. Timings are such that the nonseq setting only matters for the first
 // access, and minor edge cases (like the last of a 0x20000-byte block).
 

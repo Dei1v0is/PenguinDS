@@ -441,6 +441,22 @@ void WriteGBASave(const u8*, u32, u32, u32, void*) {}                    // TODO
 void WriteFirmware(const Firmware&, u32, u32, void*) {}                  // firmware generado: no se persiste
 void WriteDateTime(int, int, int, int, int, int, void*) {}
 
+// ---------------------------------------------------- Multijugador local ---
+// FASE 2 (Wi-Fi local / online): aqui se conectara con la red. Por ahora "no hay nadie".
+void MP_Begin(void*) {}
+void MP_End(void*) {}
+int MP_SendPacket(u8*, int, u64, void*) { return 0; }
+int MP_RecvPacket(u8*, u64*, void*) { return 0; }
+int MP_SendCmd(u8*, int, u64, void*) { return 0; }
+int MP_SendReply(u8*, int, u64, u16, void*) { return 0; }
+int MP_SendAck(u8*, int, u64, void*) { return 0; }
+int MP_RecvHostPacket(u8*, u64*, void*) { return 0; }
+u16 MP_RecvReplies(u8*, u64, u16, void*) { return 0; }
+
+// -------------------------------------------------------- Red (Wi-Fi DS) ---
+int Net_SendPacket(u8*, int, void*) { return 0; }
+int Net_RecvPacket(u8*, void*) { return 0; }
+
 // ------------------------------------------------------ Camara / Microfono ---
 void Camera_Start(int, void*) {}
 void Camera_Stop(int, void*) {}

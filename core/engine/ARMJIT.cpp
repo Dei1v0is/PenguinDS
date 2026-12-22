@@ -45,6 +45,7 @@
 #include "GPU.h"
 #include "GPU3D.h"
 #include "SPU.h"
+#include "Wifi.h"
 #include "NDSCart.h"
 #include "Platform.h"
 #include "ARMJIT_x64/ARMJIT_Offsets.h"
@@ -74,6 +75,7 @@ const u32 CodeRegionSizes[ARMJIT_Memory::memregions_Count] =
     0x100000,
     ARM7BIOSSize,
     ARM7WRAMSize,
+    0,
     0,
     0x40000,
     0x10000,

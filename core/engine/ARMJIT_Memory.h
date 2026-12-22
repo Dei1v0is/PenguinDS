@@ -87,6 +87,7 @@ public:
         memregion_BIOS7,
         memregion_WRAM7,
         memregion_IO7,
+        memregion_Wifi,
         memregion_VWRAM,
 
         // DSi

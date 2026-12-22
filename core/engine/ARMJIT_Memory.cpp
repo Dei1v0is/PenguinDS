@@ -44,6 +44,7 @@
 #include "DSi.h"
 #include "GPU.h"
 #include "GPU3D.h"
+#include "Wifi.h"
 #include "NDSCart.h"
 #include "SPU.h"
 
@@ -260,6 +261,7 @@ const u32 OffsetsPerRegion[ARMJIT_Memory::memregions_Count] =
     UINT32_MAX,
     UINT32_MAX,
     MemBlockARM7WRAMOffset,
+    UINT32_MAX,
     UINT32_MAX,
     UINT32_MAX,
     UINT32_MAX,
@@ -1340,7 +1342,7 @@ int ARMJIT_Memory::ClassifyAddress7(u32 addr) const noexcept
         case 0x04000000:
             return memregion_IO7;
         case 0x04800000:
-            return memregion_Other;
+            return memregion_Wifi;
         case 0x06000000:
         case 0x06800000:
             return memregion_VWRAM;
@@ -1352,6 +1354,17 @@ int ARMJIT_Memory::ClassifyAddress7(u32 addr) const noexcept
         }
     }
 }
+
+/*void WifiWrite32(u32 addr, u32 val)
+{
+    Wifi::Write(addr, val & 0xFFFF);
+    Wifi::Write(addr + 2, val >> 16);
+}
+
+u32 WifiRead32(u32 addr)
+{
+    return (u32)Wifi::Read(addr) | ((u32)Wifi::Read(addr + 2) << 16);
+}*/
 
 template <typename T>
 void VRAMWrite(u32 addr, T val)
@@ -1572,6 +1585,19 @@ void* ARMJIT_Memory::GetFuncForAddr(ARM* cpu, u32 addr, bool store, int size) co
             case 33: return (void*)NDS_ARM7IOWrite32;
             }
             break;
+            // TODO: the wifi funcs also ought to check POWCNT
+        /*case 0x04800000:
+            if (addr < 0x04810000 && size >= 16)
+            {
+                switch (size | store)
+                {
+                case 16: return (void*)Wifi::Read;
+                case 17: return (void*)Wifi::Write;
+                case 32: return (void*)WifiRead32;
+                case 33: return (void*)WifiWrite32;
+                }
+            }
+            break;*/
         case 0x06000000:
         case 0x06800000:
             switch (size | store)
