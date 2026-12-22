@@ -243,6 +243,25 @@ void GlRenderer::SubmitFrame(const uint32_t* top, const uint32_t* bottom) {
     }
 }
 
+void GlRenderer::SubmitFrameRgb565(const uint8_t* frame565) {
+    if (!frame565) return;
+    if (stagingFrame565_.size() != kScreenPixels * 2) {
+        stagingFrame565_.resize(kScreenPixels * 2);
+    }
+    std::memcpy(stagingFrame565_.data(), frame565, kScreenPixels * 2 * sizeof(uint16_t));
+    std::lock_guard<std::mutex> lk(frameMutex_);
+    stagingFrame565_.swap(pendingFrame565_);
+    pendingIs565_ = true;
+    hasFrame_ = true;
+    hasPending_ = true;
+    needUpload_ = true;
+}
+
+std::string GlRenderer::GetGpuRendererName() const {
+    std::lock_guard<std::mutex> lk(gpuInfoMutex_);
+    return gpuRendererName_;
+}
+
 void GlRenderer::SetLowBandwidthRgb565(bool enabled) {
     lowBandwidthRgb565_.store(enabled, std::memory_order_release);
 }
@@ -711,6 +730,16 @@ void GlRenderer::OnSurfaceCreated() {
     if (!(use565 ? rgb565Ok : rgbaOk)) return;
     CreateGeometry();
     CreateTexture(use565);
+
+    GLint maxTex = 4096;
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTex);
+    maxTextureSize_.store(maxTex > 0 ? maxTex : 4096, std::memory_order_relaxed);
+    const char* rendStr = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+    {
+        std::lock_guard<std::mutex> lk(gpuInfoMutex_);
+        gpuRendererName_ = rendStr ? rendStr : "";
+    }
+    gles3Ready_.store(true, std::memory_order_release);
 
     // Si ya habia un frame listo antes de recrear el contexto, forzamos re-subida.
     {

@@ -860,6 +860,9 @@ struct RendererSettings
 
     // Allow splitting heavy 3D frames across an extra band worker thread (safe on >=4 fast cores).
     bool AllowParallelBands = false;
+
+    // Disable optional blending/master-brightness post-processing for headless guest instances.
+    bool DisablePostProcess = false;
 };
 
 class Renderer

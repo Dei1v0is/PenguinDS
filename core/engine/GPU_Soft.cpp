@@ -104,6 +104,7 @@ void SoftRenderer::SetRenderSettings(RendererSettings& settings)
         settings.TextureCacheMaxEntries,
         settings.TextureCacheRecycleMaxEntries);
     KeepMainScreenTop = settings.KeepMainScreenTop;
+    DisablePostProcess = settings.DisablePostProcess;
 }
 
 void SoftRenderer::SetFrameSkipped(bool skipped)
@@ -285,7 +286,8 @@ void SoftRenderer::DrawScanlineA(u32 line, u32* dst)
         break;
     }
 
-    ApplyMasterBrightness(GPU.MasterBrightnessA, dst);
+    if (!DisablePostProcess)
+        ApplyMasterBrightness(GPU.MasterBrightnessA, dst);
 }
 
 void SoftRenderer::DrawScanlineB(u32 line, u32* dst)
@@ -308,7 +310,8 @@ void SoftRenderer::DrawScanlineB(u32 line, u32* dst)
         break;
     }
 
-    ApplyMasterBrightness(GPU.MasterBrightnessB, dst);
+    if (!DisablePostProcess)
+        ApplyMasterBrightness(GPU.MasterBrightnessB, dst);
 }
 
 void SoftRenderer::DoCapture(u32 line)

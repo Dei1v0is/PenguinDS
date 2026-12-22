@@ -20,6 +20,8 @@ struct AudioOutput::State {
     std::mutex mutex;
     std::condition_variable cv;
     std::atomic<penguinds::Emulator*> emu{nullptr};
+    std::atomic<bool> useExternal{false};
+    ExternalPullCallback externalPull;
     std::atomic<int> volumeScaleQ12{4096};
     std::atomic<bool> fastForward{false};
     int latencyMode = 0;
@@ -47,14 +49,24 @@ public:
         }
 
         penguinds::Emulator* emu = state->emu.load(std::memory_order_acquire);
-        if (emu) {
+        const bool isExternal = state->useExternal.load(std::memory_order_acquire);
+        if (emu || isExternal) {
             // En avance rapido se silencia la salida sin consumir el anillo del SPU:
             // asi el audio no se entrecorta ni se vacia a destiempo al volver a velocidad normal.
             if (state->fastForward.load(std::memory_order_acquire)) {
                 std::fill_n(out, numFrames * 2, static_cast<int16_t>(0));
                 return oboe::DataCallbackResult::Continue;
             }
-            emu->ReadAudio(out, numFrames);
+            if (emu) {
+                emu->ReadAudio(out, numFrames);
+            } else {
+                std::unique_lock<std::mutex> lk(state->mutex, std::try_to_lock);
+                if (lk.owns_lock() && state->externalPull) {
+                    state->externalPull(out, numFrames);
+                } else {
+                    std::fill_n(out, numFrames * 2, static_cast<int16_t>(0));
+                }
+            }
             const int scale = state->volumeScaleQ12.load(std::memory_order_relaxed);
             if (scale <= 0) {
                 std::fill_n(out, numFrames * 2, static_cast<int16_t>(0));
@@ -78,7 +90,8 @@ public:
         if (!state) return;
         {
             std::lock_guard<std::mutex> lk(state->mutex);
-            if (!state->active || !state->emu.load(std::memory_order_acquire)) return;
+            if (!state->active || (!state->emu.load(std::memory_order_acquire) &&
+                                   !state->useExternal.load(std::memory_order_acquire))) return;
             state->reconnectRequested = true;
         }
         state->cv.notify_one();
@@ -182,13 +195,15 @@ void AudioOutput::ReconnectLoop(std::shared_ptr<State> state) {
                 if (state->stopWorker) return;
                 if (state->reconnectRequested) {
                     state->reconnectRequested = false;
-                    if (!state->active || !state->emu.load(std::memory_order_acquire)) continue;
+                    if (!state->active || (!state->emu.load(std::memory_order_acquire) &&
+                                           !state->useExternal.load(std::memory_order_acquire))) continue;
                     oldStream = std::move(state->stream);
                     needOpen = true;
                     break;
                 }
                 // Tambien reintenta si una apertura anterior fallo y no hay stream.
-                if (state->active && state->emu.load(std::memory_order_acquire) && !state->stream) {
+                if (state->active && (state->emu.load(std::memory_order_acquire) ||
+                                      state->useExternal.load(std::memory_order_acquire)) && !state->stream) {
                     needOpen = true;
                     break;
                 }
@@ -250,7 +265,8 @@ void AudioOutput::SetLatencyMode(int latencyMode) {
         std::lock_guard<std::mutex> lk(state->mutex);
         if (state->latencyMode == normalized) return;
         state->latencyMode = normalized;
-        if (!state->active || !state->emu.load(std::memory_order_acquire)) return;
+        if (!state->active || (!state->emu.load(std::memory_order_acquire) &&
+                               !state->useExternal.load(std::memory_order_acquire))) return;
         // El hilo de reconexion cierra el stream actual y lo reabre con la nueva
         // latencia; asi no compite con el por abrir dos streams a la vez.
         state->reconnectRequested = true;
@@ -262,8 +278,32 @@ void AudioOutput::SetLatencyMode(int latencyMode) {
 bool AudioOutput::Start(penguinds::Emulator* emu) {
     auto state = state_;
     std::lock_guard<std::mutex> lk(state->mutex);
+    state->useExternal.store(false, std::memory_order_release);
+    state->externalPull = nullptr;
     state->emu.store(emu, std::memory_order_release);
     state->active = emu != nullptr;
+    if (!state->active) return false;
+    if (!state->worker.joinable()) {
+        state->stopWorker = false;
+        state->reconnectRequested = false;
+        try {
+            state->worker = std::thread([state] { ReconnectLoop(state); });
+        } catch (...) {
+            LOGE("No se pudo crear el hilo de reconexion de audio");
+            state->stopWorker = true;
+        }
+    }
+    if (state->stream) return true;
+    return OpenLocked(state);
+}
+
+bool AudioOutput::StartExternal(ExternalPullCallback pullCb) {
+    auto state = state_;
+    std::lock_guard<std::mutex> lk(state->mutex);
+    state->emu.store(nullptr, std::memory_order_release);
+    state->externalPull = std::move(pullCb);
+    state->useExternal.store(static_cast<bool>(state->externalPull), std::memory_order_release);
+    state->active = static_cast<bool>(state->externalPull);
     if (!state->active) return false;
     if (!state->worker.joinable()) {
         state->stopWorker = false;
@@ -290,6 +330,8 @@ void AudioOutput::Stop() {
             emu->SetAudioActive(false, 1024);
         }
         state->emu.store(nullptr, std::memory_order_release);
+        state->useExternal.store(false, std::memory_order_release);
+        state->externalPull = nullptr;
         state->active = false;
         state->reconnectRequested = false;
         state->stopWorker = true;

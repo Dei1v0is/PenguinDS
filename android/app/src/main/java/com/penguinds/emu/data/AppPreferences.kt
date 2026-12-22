@@ -149,6 +149,18 @@ class AppPreferences(private val context: Context) {
         val LAST_PLAYED_ROM_URI = stringPreferencesKey("last_played_rom_uri")
         val LAST_PLAYED_ROM_NAME = stringPreferencesKey("last_played_rom_name")
 
+        // Multiplayer offline LAN
+        val MP_ROLE = stringPreferencesKey("mp_role")
+        val MP_GUEST_COUNT = intPreferencesKey("mp_guest_count")
+        val MP_NET_PROFILE = intPreferencesKey("mp_net_profile")
+        val MP_DELEGATE_AUDIO_SPU = booleanPreferencesKey("mp_delegate_audio_spu")
+        val MP_ADAPTIVE_GUEST_SKIP = booleanPreferencesKey("mp_adaptive_guest_skip")
+        val MP_ALLOW_SAVE_TRANSFER = booleanPreferencesKey("mp_allow_save_transfer")
+        val MP_WANT_SAVE_ON_LEAVE = booleanPreferencesKey("mp_want_save_on_leave")
+        val MP_LAST_HOST_IP = stringPreferencesKey("mp_last_host_ip")
+        val MP_LAST_ROM_URI = stringPreferencesKey("mp_last_rom_uri")
+        val MP_LAST_ROM_NAME = stringPreferencesKey("mp_last_rom_name")
+
         val expectedTypes = mapOf(
             THEME_MODE.name to String::class.java,
             RECEIVE_UPDATES.name to Boolean::class.javaObjectType,
@@ -217,6 +229,16 @@ class AppPreferences(private val context: Context) {
             ROM_LAST_PLAYED.name to String::class.java,
             LAST_PLAYED_ROM_URI.name to String::class.java,
             LAST_PLAYED_ROM_NAME.name to String::class.java,
+            MP_ROLE.name to String::class.java,
+            MP_GUEST_COUNT.name to Int::class.javaObjectType,
+            MP_NET_PROFILE.name to Int::class.javaObjectType,
+            MP_DELEGATE_AUDIO_SPU.name to Boolean::class.javaObjectType,
+            MP_ADAPTIVE_GUEST_SKIP.name to Boolean::class.javaObjectType,
+            MP_ALLOW_SAVE_TRANSFER.name to Boolean::class.javaObjectType,
+            MP_WANT_SAVE_ON_LEAVE.name to Boolean::class.javaObjectType,
+            MP_LAST_HOST_IP.name to String::class.java,
+            MP_LAST_ROM_URI.name to String::class.java,
+            MP_LAST_ROM_NAME.name to String::class.java,
         )
     }
 
@@ -366,6 +388,16 @@ class AppPreferences(private val context: Context) {
             activeTouchLayoutId = activeTouchLayoutId,
             keyMappings = deserializeKeyMappings(prefs[Keys.KEY_MAPPINGS]),
             gameProfiles = deserializeGameProfiles(prefs[Keys.GAME_PROFILES]),
+            mpRole = enumPreference(prefs[Keys.MP_ROLE], MultiplayerRole.SINGLE),
+            mpGuestCount = (prefs[Keys.MP_GUEST_COUNT] ?: 1).coerceIn(1, 7),
+            mpNetProfile = MultiplayerNetProfile.fromCode(prefs[Keys.MP_NET_PROFILE] ?: 0),
+            mpDelegateAudioSpu = prefs[Keys.MP_DELEGATE_AUDIO_SPU] ?: false,
+            mpAdaptiveGuestSkip = prefs[Keys.MP_ADAPTIVE_GUEST_SKIP] ?: true,
+            mpAllowSaveTransfer = prefs[Keys.MP_ALLOW_SAVE_TRANSFER] ?: true,
+            mpWantSaveOnLeave = prefs[Keys.MP_WANT_SAVE_ON_LEAVE] ?: true,
+            mpLastHostIp = prefs[Keys.MP_LAST_HOST_IP].orEmpty(),
+            mpLastRomUri = prefs[Keys.MP_LAST_ROM_URI] ?: prefs[Keys.LAST_PLAYED_ROM_URI],
+            mpLastRomName = prefs[Keys.MP_LAST_ROM_NAME] ?: prefs[Keys.LAST_PLAYED_ROM_NAME],
         )
         } catch (error: Exception) {
             Log.e("PenguinDS", "No se pudieron leer las preferencias; se usarán los valores predeterminados.", error)
@@ -383,6 +415,45 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setThemeMode(mode: ThemeMode) {
         context.penguindsDataStore.edit { it[Keys.THEME_MODE] = mode.name }
+    }
+
+    suspend fun setMpRole(role: MultiplayerRole) {
+        context.penguindsDataStore.edit { it[Keys.MP_ROLE] = role.name }
+    }
+
+    suspend fun setMpGuestCount(count: Int) {
+        context.penguindsDataStore.edit { it[Keys.MP_GUEST_COUNT] = count.coerceIn(1, 7) }
+    }
+
+    suspend fun setMpNetProfile(profile: MultiplayerNetProfile) {
+        context.penguindsDataStore.edit { it[Keys.MP_NET_PROFILE] = profile.nativeCode }
+    }
+
+    suspend fun setMpDelegateAudioSpu(enabled: Boolean) {
+        context.penguindsDataStore.edit { it[Keys.MP_DELEGATE_AUDIO_SPU] = enabled }
+    }
+
+    suspend fun setMpAdaptiveGuestSkip(enabled: Boolean) {
+        context.penguindsDataStore.edit { it[Keys.MP_ADAPTIVE_GUEST_SKIP] = enabled }
+    }
+
+    suspend fun setMpAllowSaveTransfer(enabled: Boolean) {
+        context.penguindsDataStore.edit { it[Keys.MP_ALLOW_SAVE_TRANSFER] = enabled }
+    }
+
+    suspend fun setMpWantSaveOnLeave(enabled: Boolean) {
+        context.penguindsDataStore.edit { it[Keys.MP_WANT_SAVE_ON_LEAVE] = enabled }
+    }
+
+    suspend fun setMpLastHostIp(ip: String) {
+        context.penguindsDataStore.edit { it[Keys.MP_LAST_HOST_IP] = ip.trim() }
+    }
+
+    suspend fun setMpLastRom(uri: String?, name: String?) {
+        context.penguindsDataStore.edit { prefs ->
+            if (uri.isNullOrBlank()) prefs.remove(Keys.MP_LAST_ROM_URI) else prefs[Keys.MP_LAST_ROM_URI] = uri
+            if (name.isNullOrBlank()) prefs.remove(Keys.MP_LAST_ROM_NAME) else prefs[Keys.MP_LAST_ROM_NAME] = name
+        }
     }
 
     suspend fun setReceiveUpdates(enabled: Boolean) {

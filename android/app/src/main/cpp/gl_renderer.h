@@ -29,6 +29,8 @@ public:
 
     // Llamado desde el hilo de emulacion al completar un frame (256x192 por pantalla).
     void SubmitFrame(const uint32_t* top, const uint32_t* bottom);
+    // Subida directa RGB565 para Thin-Client LAN (256x192x2 pantallas, cero conversion CPU).
+    void SubmitFrameRgb565(const uint8_t* frame565);
     void ResetFrames();
     void SetFilterLinear(bool linear);
     void SetLowBandwidthRgb565(bool enabled);
@@ -44,6 +46,9 @@ public:
     bool CaptureStackedArgb(std::vector<int32_t>& outPixels);
     void RequestScreenshotCapture();
     bool TakeScreenshotCapture(std::vector<int32_t>& outPixels);
+    bool IsGles3Ready() const noexcept { return gles3Ready_.load(std::memory_order_acquire); }
+    int GetMaxTextureSize() const noexcept { return maxTextureSize_.load(std::memory_order_relaxed); }
+    std::string GetGpuRendererName() const;
 
     // Llamados desde el hilo GL de GLSurfaceView.
     void OnSurfaceCreated();
@@ -120,6 +125,10 @@ private:
     bool needUpload_ = false;
 
     bool glHasFrame_ = false;
+    std::atomic<bool> gles3Ready_{false};
+    std::atomic<int> maxTextureSize_{4096};
+    mutable std::mutex gpuInfoMutex_;
+    std::string gpuRendererName_;
     std::atomic<bool> screenshotCaptureRequested_{false};
     bool screenshotCaptureReady_ = false;
     std::vector<int32_t> screenshotCapturePixels_;

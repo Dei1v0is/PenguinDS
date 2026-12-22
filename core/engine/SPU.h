@@ -262,6 +262,9 @@ public:
     int ReadOutput(s16* data, int samples);
     void SetOutputSampleRate(double rate);
     void SetOutputSkew(double skew);
+    void SetHostMixingEnabled(bool enabled) noexcept { HostMixingEnabled = enabled; }
+    bool IsHostMixingEnabled() const noexcept { return HostMixingEnabled; }
+    void ReadRegisterSnapshot(u8 out[264]) const noexcept;
 
     u8 Read8(u32 addr);
     u16 Read16(u32 addr);
@@ -295,6 +298,7 @@ private:
     bool ApplyBias = true;
     bool Degrade10Bit = false;
     bool Mute;
+    bool HostMixingEnabled = true;
 
     std::array<SPUChannel, 16> Channels;
     std::array<SPUCaptureUnit, 2> Capture;

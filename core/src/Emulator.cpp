@@ -98,10 +98,22 @@ void ReadProcessRssKb(uint64_t& currentRssKb, uint64_t& peakRssKb) {
 }
 #endif
 
-void ComputeTextureCacheBudget(size_t& budgetBytes, size_t& maxEntries, size_t& recycleMaxEntries) noexcept {
+void ComputeTextureCacheBudget(size_t& budgetBytes, size_t& maxEntries, size_t& recycleMaxEntries, bool lowMemGuest = false) noexcept {
     budgetBytes = 8 * 1024 * 1024;
     maxEntries = 4096;
     recycleMaxEntries = 32;
+    if (lowMemGuest) {
+        budgetBytes = 2 * 1024 * 1024;
+        maxEntries = 512;
+        recycleMaxEntries = 8;
+        return;
+    }
+#if defined(__arm__) && !defined(__aarch64__)
+    // armeabi-v7a: espacio de direcciones 32-bit, mantener cache compacta.
+    budgetBytes = 4 * 1024 * 1024;
+    maxEntries = 1024;
+    recycleMaxEntries = 16;
+#endif
 #ifdef __ANDROID__
     const long pages = ::sysconf(_SC_PHYS_PAGES);
     const long pageSize = ::sysconf(_SC_PAGE_SIZE);
@@ -112,14 +124,14 @@ void ComputeTextureCacheBudget(size_t& budgetBytes, size_t& maxEntries, size_t& 
             maxEntries = 512;
             recycleMaxEntries = 8;
         } else if (totalMiB <= 1800) {
-            budgetBytes = 4 * 1024 * 1024;
-            maxEntries = 1024;
-            recycleMaxEntries = 16;
+            budgetBytes = std::min(budgetBytes, static_cast<size_t>(4 * 1024 * 1024));
+            maxEntries = std::min(maxEntries, static_cast<size_t>(1024));
+            recycleMaxEntries = std::min(recycleMaxEntries, static_cast<size_t>(16));
         } else if (totalMiB <= 4608) {
-            budgetBytes = 8 * 1024 * 1024;
-            maxEntries = 4096;
-            recycleMaxEntries = 32;
-        } else {
+            budgetBytes = std::min(budgetBytes, static_cast<size_t>(8 * 1024 * 1024));
+            maxEntries = std::min(maxEntries, static_cast<size_t>(4096));
+            recycleMaxEntries = std::min(recycleMaxEntries, static_cast<size_t>(32));
+        } else if (sizeof(void*) == 8) {
             budgetBytes = 16 * 1024 * 1024;
             maxEntries = 8192;
             recycleMaxEntries = 64;
@@ -222,7 +234,7 @@ std::u16string Utf8ToUtf16Max10(const std::string& utf8) {
 
 #ifdef __ANDROID__
 void LogJitAndFastmemStatus(const melonDS::NDS& nds, bool useJit, const melonDS::JITArgs& jitArgs) {
-#ifdef JIT_ENABLED
+#if defined(JIT_ENABLED) && (defined(__aarch64__) || defined(__x86_64__))
     if (!useJit) {
         __android_log_print(ANDROID_LOG_INFO, "PenguinDS", "JIT disabled by user configuration (interpreter mode)");
         return;
@@ -287,20 +299,32 @@ void LogJitAndFastmemStatus(const melonDS::NDS& nds, bool useJit, const melonDS:
     (void)nds;
     (void)useJit;
     (void)jitArgs;
-    __android_log_print(ANDROID_LOG_ERROR, "PenguinDS",
-        "JIT_ENABLED=0: running on slow interpreter!");
+    __android_log_print(ANDROID_LOG_INFO, "PenguinDS",
+        "Interpreter mode active (32-bit armeabi-v7a / non-JIT build).");
 #endif
 }
 
-void ConfigureEmulationThread() {
-    ::pthread_setname_np(::pthread_self(), "penguinds-emu");
-
-    // Prioridad alta para el hilo de emulacion (nice negativo; intentamos -10, -8, -4).
-    const int targets[] = {-10, -8, -4};
-    for (int prio : targets) {
-        if (::setpriority(PRIO_PROCESS, 0, prio) == 0) break;
+void ConfigureEmulationThread(bool isGuest, int guestIndex) {
+    char nameBuf[16];
+    if (isGuest) {
+        std::snprintf(nameBuf, sizeof(nameBuf), "penguinds-g%d", guestIndex);
+    } else {
+        std::snprintf(nameBuf, sizeof(nameBuf), "penguinds-emu");
     }
-    const int actualPrio = ::getpriority(PRIO_PROCESS, 0);
+    ::pthread_setname_np(::pthread_self(), nameBuf);
+
+    if (isGuest) {
+        // Invitados headless usan prioridad normal/ligeramente menor para proteger Host + red.
+        const int actualPrio = SetCurrentThreadPrioritySafe(0, 1, 2);
+        const bool affinityOk = ApplyBalancedAffinityForGuest(guestIndex);
+        __android_log_print(ANDROID_LOG_INFO, "PenguinDS",
+            "Guest thread %s: nice=%d | balanced_affinity=%s",
+            nameBuf, actualPrio, affinityOk ? "OK" : "FALLBACK");
+        return;
+    }
+
+    // Prioridad alta para el hilo principal de emulacion (nice negativo; intentamos -10, -8, -4).
+    const int actualPrio = SetCurrentThreadPrioritySafe(-10, -8, -4);
 
     const FastCoreAffinityResult affinity = ApplyFastCoreAffinityToCurrentThread();
     if (affinity.detected) {
@@ -344,8 +368,11 @@ Emulator::Emulator(const Config& cfg)
       fastForwardMultiplier_(NormalizeFastForwardPercent(cfg.fastForwardMultiplier)),
       fastForwardFrameSkip_(cfg.fastForwardFrameSkip),
       adaptivePerformance_(cfg.adaptivePerformance),
-      micSource_(static_cast<int>(cfg.micSource)) {
-    ComputeTextureCacheBudget(texCacheBudgetBytes_, texCacheMaxEntries_, texCacheRecycleMaxEntries_);
+      micSource_(static_cast<int>(cfg.micSource)),
+      delegateAudioSpu_(cfg.delegateAudioSpu) {
+    ComputeTextureCacheBudget(
+        texCacheBudgetBytes_, texCacheMaxEntries_, texCacheRecycleMaxEntries_,
+        cfg.lowMemGuest || cfg.headlessGuest);
     cfg_.fastForwardMultiplier = NormalizeFastForwardPercent(cfg.fastForwardMultiplier);
     audioSampleRate_.store(cfg_.audioSampleRate > 0 ? cfg_.audioSampleRate : 48000, std::memory_order_relaxed);
     frameSkipMode_.store(std::clamp(static_cast<int>(cfg.frameSkipMode), 0, 2), std::memory_order_relaxed);
@@ -533,40 +560,47 @@ bool Emulator::InitConsole(std::string& error) {
     }
 
     melonDS::JITArgs jitArgs;
-    jitArgs.MaxBlockSize = 32;
+    jitArgs.MaxBlockSize = localCfg.headlessGuest ? 24 : 32;
     jitArgs.LiteralOptimizations = true;
     jitArgs.BranchOptimizations = true;
-    jitArgs.FastMemory = true;
+    // Invitados secundarios en Host evitan reservar 8 GiB de VA fastmem si hay muchos slots.
+    jitArgs.FastMemory = !(localCfg.headlessGuest && localCfg.lowMemGuest);
+#if defined(JIT_ENABLED) && (defined(__aarch64__) || defined(__x86_64__))
     if (localCfg.useJit) {
         args.JIT = jitArgs;
     } else {
         args.JIT = std::nullopt;
     }
+#else
+    args.JIT = std::nullopt;
+#endif
 
     auto nds = std::make_unique<melonDS::NDS>(std::move(args), this);
     if (!nds) { error = "No se pudo crear la consola"; return false; }
+    nds->SPU.SetHostMixingEnabled(!delegateAudioSpu_.load(std::memory_order_acquire));
 
 #ifdef __ANDROID__
     LogJitAndFastmemStatus(*nds, localCfg.useJit, jitArgs);
 #endif
 
-    // SoftRenderer (en hilo aparte cuando threadedRender=true)
+    // SoftRenderer (en hilo aparte cuando threadedRender=true y no es invitado headless)
 #ifdef __ANDROID__
     __android_log_print(ANDROID_LOG_INFO, "PenguinDS", "InitConsole: installing software renderer");
 #endif
     nds->SetRenderer(std::make_unique<melonDS::SoftRenderer>(*nds));
     melonDS::RendererSettings rs{};
     rs.ScaleFactor = 1;
-    rs.Threaded = localCfg.threadedRender;
-    rs.DisableEdgeMarking = localCfg.disableEdgeMarking;
-    rs.Depth16Bit = localCfg.depth16Bit;
+    rs.Threaded = localCfg.headlessGuest ? false : localCfg.threadedRender;
+    rs.DisableEdgeMarking = localCfg.disableEdgeMarking || localCfg.headlessGuest;
+    rs.Depth16Bit = localCfg.depth16Bit || localCfg.headlessGuest;
     rs.KeepMainScreenTop = localCfg.keepMainScreenTop;
     rs.HiresCoordinates = false;
     rs.BetterPolygons = false;
     rs.TextureCacheBudgetBytes = texCacheBudgetBytes_;
     rs.TextureCacheMaxEntries = texCacheMaxEntries_;
     rs.TextureCacheRecycleMaxEntries = texCacheRecycleMaxEntries_;
-    rs.AllowParallelBands = (GetFastCoreCount() >= 4);
+    rs.AllowParallelBands = localCfg.headlessGuest ? false : (GetFastCoreCount() >= 4);
+    rs.DisablePostProcess = localCfg.disablePostProcess || localCfg.headlessGuest;
     nds->GetRenderer().SetRenderSettings(rs);
     adaptiveLevel_ = 0;
     adaptiveSlowFrames_ = 0;
@@ -896,23 +930,62 @@ void Emulator::ApplyRendererAndAudioSettings(const Config& localCfg, int adaptiv
     if (!nds_) return;
     melonDS::RendererSettings rs{};
     rs.ScaleFactor = 1;
-    rs.Threaded = localCfg.threadedRender;
-    rs.DisableEdgeMarking = localCfg.disableEdgeMarking || adaptiveLevel >= 1;
+    rs.Threaded = localCfg.headlessGuest ? false : localCfg.threadedRender;
+    rs.DisableEdgeMarking = localCfg.disableEdgeMarking || localCfg.headlessGuest || adaptiveLevel >= 1;
     // No alternar Depth16Bit desde el gobernador adaptativo: reasignar el buffer
     // de profundidad llama a SetupRenderThread() y genera tirones visibles.
-    rs.Depth16Bit = localCfg.depth16Bit;
+    rs.Depth16Bit = localCfg.depth16Bit || localCfg.headlessGuest;
     rs.KeepMainScreenTop = localCfg.keepMainScreenTop;
     rs.HiresCoordinates = false;
     rs.BetterPolygons = false;
     rs.TextureCacheBudgetBytes = texCacheBudgetBytes_;
     rs.TextureCacheMaxEntries = texCacheMaxEntries_;
     rs.TextureCacheRecycleMaxEntries = texCacheRecycleMaxEntries_;
-    rs.AllowParallelBands = (GetFastCoreCount() >= 4);
+    rs.AllowParallelBands = localCfg.headlessGuest ? false : (GetFastCoreCount() >= 4);
+    rs.DisablePostProcess = localCfg.disablePostProcess || localCfg.headlessGuest;
     nds_->GetRenderer().SetRenderSettings(rs);
 
-    const int effInterp = adaptiveLevel >= 2 ? 0 : localCfg.audioInterpolation;
+    const bool hostMix = !delegateAudioSpu_.load(std::memory_order_acquire);
+    nds_->SPU.SetHostMixingEnabled(hostMix);
+    const int effInterp = (localCfg.headlessGuest || adaptiveLevel >= 2) ? 0 : localCfg.audioInterpolation;
     nds_->SPU.SetInterpolation(ToAudioInterpolation(effInterp));
-    nds_->SPU.SetDegrade10Bit(static_cast<melonDS::AudioBitDepth>(localCfg.audioBitDepth));
+    nds_->SPU.SetDegrade10Bit(localCfg.headlessGuest
+        ? melonDS::AudioBitDepth::_10Bit
+        : static_cast<melonDS::AudioBitDepth>(localCfg.audioBitDepth));
+}
+
+void Emulator::SetDelegateAudioSpu(bool enabled) noexcept {
+    delegateAudioSpu_.store(enabled, std::memory_order_release);
+    std::lock_guard<std::mutex> lk(ndsMutex_);
+    if (nds_) nds_->SPU.SetHostMixingEnabled(!enabled);
+}
+
+bool Emulator::ReadSpuRegisterSnapshot(uint8_t out[264]) {
+    if (!out) return false;
+    std::unique_lock<std::mutex> lk(ndsMutex_, std::try_to_lock);
+    if (!lk.owns_lock() || !nds_) return false;
+    nds_->SPU.ReadRegisterSnapshot(out);
+    return true;
+}
+
+bool Emulator::ReadSaveBytes(std::vector<uint8_t>& out) {
+    std::lock_guard<std::mutex> stepLk(emuStepMutex_);
+    std::lock_guard<std::mutex> lk(ndsMutex_);
+    if (!nds_) return false;
+    const uint8_t* data = nds_->GetNDSSave();
+    const uint32_t len = nds_->GetNDSSaveLength();
+    if (!data || len == 0) return false;
+    out.assign(data, data + len);
+    return true;
+}
+
+bool Emulator::ReplaceSaveBytes(const uint8_t* data, uint32_t size) {
+    if (!data || size == 0) return false;
+    std::lock_guard<std::mutex> stepLk(emuStepMutex_);
+    std::lock_guard<std::mutex> lk(ndsMutex_);
+    if (!nds_) return false;
+    nds_->SetNDSSave(data, size);
+    return WriteFullSaveLocked();
 }
 
 void Emulator::UpdateAdaptiveGovernor(int64_t frameWorkNs, bool isFastForward) {
@@ -1003,9 +1076,23 @@ void Emulator::ApplyInput() {
         nds_->ReleaseScreen();
         wasTouching_ = false;
     }
+
+    const bool lid = lidClosed_.load(std::memory_order_acquire);
+    if (lid != wasLidClosed_) {
+        nds_->SetLidClosed(lid);
+        wasLidClosed_ = lid;
+    }
 }
 
 bool Emulator::ShouldSkipFrame() {
+    if (clientSkipRequested_.exchange(false, std::memory_order_acq_rel)) {
+        const bool captureActive = nds_ &&
+            (nds_->GPU.CaptureEnable || (nds_->GPU.CaptureCnt & (1u << 31)));
+        if (!captureActive) {
+            ++consecutiveFrameSkips_;
+            return true;
+        }
+    }
     const auto mode = static_cast<FrameSkipMode>(
         std::clamp(frameSkipMode_.load(std::memory_order_relaxed), 0, 2));
     int maxSkips = std::clamp(frameSkipMax_.load(std::memory_order_relaxed), 0, 9);
@@ -1301,8 +1388,16 @@ void Emulator::RecordPresentFrame(int64_t durationNs) {
 
 void Emulator::ThreadMain() {
 #ifdef __ANDROID__
-    ConfigureEmulationThread();
-    __android_log_print(ANDROID_LOG_INFO, "PenguinDS", "Renderer selected: Software");
+    bool isGuest = false;
+    int gIdx = 0;
+    {
+        std::lock_guard<std::mutex> lk(configMutex_);
+        isGuest = cfg_.headlessGuest;
+        gIdx = cfg_.guestIndex;
+    }
+    ConfigureEmulationThread(isGuest, gIdx);
+    __android_log_print(ANDROID_LOG_INFO, "PenguinDS", "Renderer selected: Software%s",
+        isGuest ? " (headless guest)" : "");
 #endif
     nextFrameNs_ = NowNs();
     pacingActive_ = true;

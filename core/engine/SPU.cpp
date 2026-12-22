@@ -871,8 +871,48 @@ void SPUCaptureUnit::Run(u32 cycles, s32 sample)
 }
 
 
+void SPU::ReadRegisterSnapshot(u8 out[264]) const noexcept
+{
+    if (!out) return;
+    memset(out, 0, 264);
+    auto write16 = [](u8* p, u16 v) {
+        p[0] = static_cast<u8>(v & 0xFFu);
+        p[1] = static_cast<u8>((v >> 8) & 0xFFu);
+    };
+    auto write32 = [](u8* p, u32 v) {
+        p[0] = static_cast<u8>(v & 0xFFu);
+        p[1] = static_cast<u8>((v >> 8) & 0xFFu);
+        p[2] = static_cast<u8>((v >> 16) & 0xFFu);
+        p[3] = static_cast<u8>((v >> 24) & 0xFFu);
+    };
+    for (int i = 0; i < 16; ++i)
+    {
+        u8* dst = out + i * 16;
+        const SPUChannel& ch = Channels[i];
+        write32(dst + 0, ch.Cnt);
+        write32(dst + 4, ch.SrcAddr);
+        write16(dst + 8, ch.TimerReload);
+        write16(dst + 10, static_cast<u16>((ch.LoopPos >> 2) & 0xFFFFu));
+        write32(dst + 12, ch.Length >> 2);
+    }
+    u8* hdr = out + 16 * 16;
+    write16(hdr + 0, Cnt);
+    write16(hdr + 2, Bias);
+    hdr[4] = MasterVolume;
+    hdr[5] = Mute ? 1 : 0;
+    hdr[6] = Degrade10Bit ? 1 : 0;
+    hdr[7] = static_cast<u8>(HostMixingEnabled ? 1 : 0);
+}
+
 void SPU::Mix(u32 spucycles)
 {
+    if (!HostMixingEnabled)
+    {
+        NDS.Mic.Advance(spucycles << 1);
+        NDS.ScheduleEvent(Event_SPU, true, MixInterval, 0, MixInterval >> 1);
+        return;
+    }
+
     s32 left = 0, right = 0;
     s32 leftoutput = 0, rightoutput = 0;
 
@@ -1044,6 +1084,9 @@ void SPU::Mix(u32 spucycles)
 
 void SPU::BufferAudio()
 {
+    if (!HostMixingEnabled)
+        return;
+
     blip_end_frame(BlipLeft, BlipTimer);
     blip_end_frame(BlipRight, BlipTimer);
     BlipTimer = 0;

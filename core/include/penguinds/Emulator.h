@@ -17,6 +17,8 @@ namespace melonDS { class NDS; }
 
 namespace penguinds {
 
+class NiFiHub;
+
 constexpr int kScreenW = 256;
 constexpr int kScreenH = 192;
 
@@ -69,6 +71,13 @@ struct Config {
     int fastForwardMultiplier = 200;         // speed percent; 0 = unlimited
     bool fastForwardFrameSkip = true;        // salto medido en avance rapido (evita congelar video / acelerar pruebas)
     MicSource micSource = MicSource::kSilence;
+
+    // Opciones de instancia secundaria (Host headless para thin-clients):
+    bool headlessGuest = false;              // sin render en Host GPU/Oboe; afina cache y postproceso
+    bool disablePostProcess = false;         // desactiva postproceso/brillo en instancias headless
+    bool delegateAudioSpu = false;           // salta mezcla pesada blip_buf en Host y sincroniza registros SPU
+    int guestIndex = 0;                      // 0 = Host local; 1..7 = invitado
+    bool lowMemGuest = false;                // presupuesto reducido de cache de texturas
 };
 
 // Se llama desde el hilo de emulacion despues de cada frame renderizado (no omitido).
@@ -131,6 +140,21 @@ public:
         touching_.store(true, std::memory_order_release);
     }
     void TouchUp() { touching_.store(false, std::memory_order_release); }
+    void SetLidClosed(bool closed) { lidClosed_.store(closed, std::memory_order_release); }
+
+    // --- Multijugador offline (Ni-Fi en RAM / control de invitado) ---
+    void SetNiFiHub(NiFiHub* hub, int slot) noexcept {
+        nifiSlot_.store(slot, std::memory_order_relaxed);
+        nifiHub_.store(hub, std::memory_order_release);
+    }
+    NiFiHub* GetNiFiHub() const noexcept { return nifiHub_.load(std::memory_order_acquire); }
+    int GetNiFiSlot() const noexcept { return nifiSlot_.load(std::memory_order_relaxed); }
+    void SetClientSkipRequest(bool skip) noexcept { clientSkipRequested_.store(skip, std::memory_order_release); }
+    bool ReadSpuRegisterSnapshot(uint8_t out[264]);
+    bool ReadSaveBytes(std::vector<uint8_t>& out);
+    bool ReplaceSaveBytes(const uint8_t* data, uint32_t size);
+    const std::string& GetSavePath() const noexcept { return savePath_; }
+    void SetDelegateAudioSpu(bool enabled) noexcept;
 
     // --- Audio (llamado desde el hilo de audio) ---
     void SetAudioActive(bool active, int bufferFrames);
@@ -225,7 +249,14 @@ private:
     std::atomic<uint32_t> buttons_{0};
     std::atomic<int> touchX_{0}, touchY_{0};
     std::atomic<bool> touching_{false};
+    std::atomic<bool> lidClosed_{false};
     bool wasTouching_ = false;
+    bool wasLidClosed_ = false;
+
+    std::atomic<NiFiHub*> nifiHub_{nullptr};
+    std::atomic<int> nifiSlot_{0};
+    std::atomic<bool> clientSkipRequested_{false};
+    std::atomic<bool> delegateAudioSpu_{false};
 
     FrameCallback frameCb_;
     std::mutex cbMutex_;

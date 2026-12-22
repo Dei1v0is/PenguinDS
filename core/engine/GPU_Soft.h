@@ -71,6 +71,7 @@ private:
     bool SkipFrame = false;
     bool SkipNextFrame = false;
     bool KeepMainScreenTop = false;
+    bool DisablePostProcess = false;
     u32* Output3D;
     alignas(8) u32 Output2D[2][256];
 

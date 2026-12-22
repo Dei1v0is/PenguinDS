@@ -3,6 +3,7 @@
 #pragma once
 #include <array>
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <oboe/Oboe.h>
@@ -10,9 +11,11 @@
 namespace penguinds { class Emulator; }
 
 // Salida de audio con Oboe (usa AAudio u OpenSL ES segun el dispositivo).
-// El callback le pide muestras a Emulator::ReadAudio().
+// El callback le pide muestras a Emulator::ReadAudio() o al pull callback del cliente remoto.
 class AudioOutput {
 public:
+    using ExternalPullCallback = std::function<void(int16_t* out, int frames)>;
+
     AudioOutput();
     ~AudioOutput();
 
@@ -20,6 +23,7 @@ public:
     AudioOutput& operator=(const AudioOutput&) = delete;
 
     bool Start(penguinds::Emulator* emu);
+    bool StartExternal(ExternalPullCallback pullCb);
     void Stop();
     void SetVolume(int volumePercent);
     void SetLatencyMode(int latencyMode); // 0=Low, 1=Medium, 2=High

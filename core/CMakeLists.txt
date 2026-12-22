@@ -94,7 +94,19 @@ add_subdirectory("${MELONDS_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/engine" EXCLUDE_F
 add_library(penguinds_core STATIC
     src/Emulator.cpp
     src/Platform.cpp
+    src/OfflineProtocol.cpp
+    src/MediaCodec.cpp
+    src/HardwareProfile.cpp
+    src/NiFiHub.cpp
+    src/OfflineMultiplayer.cpp
 )
+if(ANDROID)
+    if(ANDROID_ABI STREQUAL "arm64-v8a")
+        target_compile_definitions(penguinds_core PUBLIC PENGUINDS_ARCH_ARM64=1)
+    elseif(ANDROID_ABI STREQUAL "armeabi-v7a")
+        target_compile_definitions(penguinds_core PUBLIC PENGUINDS_ARCH_ARM32=1)
+    endif()
+endif()
 target_include_directories(penguinds_core PUBLIC include)
 target_compile_features(penguinds_core PUBLIC cxx_std_17)
 target_link_libraries(penguinds_core PUBLIC core)   # 'core' = motor en core/engine

@@ -1,6 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- Multijugador 100% OFFLINE (LAN / Wi-Fi 5 GHz / Hotspot local):
+         Android exige INTERNET para sockets UDP locales incluso sin salida a Internet.
+         PenguinDS NO contacta servidores externos ni usa STUN/TURN/Hole Punching. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+
     <!-- Micrófono opcional: solo se solicita en tiempo de ejecución si el usuario lo activa -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-feature

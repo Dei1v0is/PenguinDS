@@ -135,6 +135,8 @@ fun SettingsScreen(
     onNavigateBack: () -> Unit,
     onOpenControlLayout: () -> Unit = {},
     onOpenKeyMapping: () -> Unit = {},
+    onLaunchMpHost: (String, String) -> Unit = { _, _ -> },
+    onLaunchClientSession: (String, Long) -> Unit = { _, _ -> },
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -213,6 +215,9 @@ fun SettingsScreen(
     SettingsScreenContent(
         config = config,
         biosStatus = biosStatus,
+        viewModel = viewModel,
+        onLaunchMpHost = onLaunchMpHost,
+        onLaunchClientSession = onLaunchClientSession,
         isSustainedPerformanceSupported = viewModel.isSustainedPerformanceSupported,
         defaultSavesPath = viewModel.defaultSavesPath,
         defaultStatesPath = viewModel.defaultStatesPath,
@@ -389,6 +394,9 @@ fun SettingsScreenContent(
     onSetLowBandwidthRgb565: (Boolean) -> Unit = {},
     onSetAdaptivePerformance: (Boolean) -> Unit = {},
     onSetFastForwardFrameSkip: (Boolean) -> Unit = {},
+    viewModel: SettingsViewModel? = null,
+    onLaunchMpHost: (String, String) -> Unit = { _, _ -> },
+    onLaunchClientSession: (String, Long) -> Unit = { _, _ -> },
 ) {
     var selectedPane by rememberSaveable { mutableStateOf(initialPane) }
 
@@ -544,6 +552,10 @@ fun SettingsScreenContent(
                             )
                             SettingsPane.MULTIPLAYER -> MultiplayerSettingsPane(
                                 contentPadding = rightPadding,
+                                config = config,
+                                viewModel = viewModel,
+                                onLaunchHostRoom = onLaunchMpHost,
+                                onLaunchClientSession = onLaunchClientSession,
                             )
                             SettingsPane.INPUT -> InputSettingsPane(
                                 config = config,
@@ -1157,6 +1169,9 @@ fun VideoSettingsPane(
     onSetLowBandwidthRgb565: (Boolean) -> Unit = {},
     onSetAdaptivePerformance: (Boolean) -> Unit = {},
     onSetFastForwardFrameSkip: (Boolean) -> Unit = {},
+    viewModel: SettingsViewModel? = null,
+    onLaunchMpHost: (String, String) -> Unit = { _, _ -> },
+    onLaunchClientSession: (String, Long) -> Unit = { _, _ -> },
 ) {
     var showFilterDialog by rememberSaveable { mutableStateOf(false) }
     var showFpsPosDialog by rememberSaveable { mutableStateOf(false) }

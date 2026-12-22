@@ -22,6 +22,10 @@
 #include "gl_renderer.h"
 #include "ScreenLayout.h"
 #include "penguinds/Emulator.h"
+#include "penguinds/HardwareProfile.h"
+#include "penguinds/OfflineMultiplayer.h"
+
+#include <sstream>
 
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "PenguinDS", __VA_ARGS__)
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  "PenguinDS", __VA_ARGS__)
@@ -32,6 +36,10 @@ JavaVM*                          g_jvm = nullptr;
 std::unique_ptr<penguinds::Emulator> g_emu;
 std::unique_ptr<AudioOutput>     g_audio;
 std::unique_ptr<MicInput>        g_mic;
+std::unique_ptr<penguinds::OfflineHostSession> g_mpHost;
+std::unique_ptr<penguinds::OfflineClientSession> g_mpClient;
+std::mutex                       g_mpMutex;
+std::atomic<bool>                g_mpClientMode{false};
 GlRenderer                       g_glRenderer;
 ScreenLayout                     g_screenLayout;
 std::mutex                       g_screenLayoutMutex;
@@ -91,6 +99,40 @@ void OnFrameReady(const uint32_t* top, const uint32_t* bottom) {
     if (env->ExceptionCheck()) env->ExceptionClear();
 }
 
+// Se llama desde el hilo de red del Thin-Client al reconstruir un frame RGB565.
+void OnRemoteFrame565Ready(const uint8_t* frame565) {
+    g_glRenderer.SubmitFrameRgb565(frame565);
+    if (!g_glRenderer.TryRequestRender()) return;
+
+    std::lock_guard<std::mutex> lk(g_renderTargetMutex);
+    if (!g_renderTarget || !g_requestRenderMid) return;
+
+    thread_local JniThreadAttacher attacher;
+    JNIEnv* env = attacher.Get();
+    if (!env) return;
+
+    env->CallVoidMethod(g_renderTarget, g_requestRenderMid);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+}
+
+std::string JsonEscape(const std::string& in) {
+    std::string out;
+    out.reserve(in.size() + 8);
+    for (char c : in) {
+        switch (c) {
+            case '\\': out += "\\\\"; break;
+            case '"': out += "\\\""; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (static_cast<unsigned char>(c) >= 0x20) out.push_back(c);
+                break;
+        }
+    }
+    return out;
+}
+
 void BindMicCallbacks(penguinds::Emulator* emu) {
     if (!emu) return;
     emu->SetMicCallbacks(
@@ -122,7 +164,7 @@ void UnmapRomBuffer(uint8_t* data, size_t length) noexcept {
 
 constexpr size_t kMaxRomBytes = 512u * 1024u * 1024u;
 
-penguinds::RomBuffer ReadWholeFd(int fd, uint32_t& outSize) {
+penguinds::RomBuffer ReadWholeFd(int fd, uint32_t& outSize, bool readOnlyMap = false) {
     lseek(fd, 0, SEEK_SET);
     struct stat st{};
     if (fstat(fd, &st) == 0) {
@@ -137,7 +179,8 @@ penguinds::RomBuffer ReadWholeFd(int fd, uint32_t& outSize) {
                 return nullptr;
             }
             if (S_ISREG(st.st_mode)) {
-                void* mapping = mmap(nullptr, len, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+                const int prot = readOnlyMap ? PROT_READ : (PROT_READ | PROT_WRITE);
+                void* mapping = mmap(nullptr, len, prot, MAP_PRIVATE, fd, 0);
                 if (mapping != MAP_FAILED) {
                     outSize = static_cast<uint32_t>(len);
                     return penguinds::RomBuffer(
@@ -234,10 +277,10 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
 
 JNIEXPORT jboolean JNICALL
 Java_com_penguinds_emu_NativeBridge_init(JNIEnv* env, jobject, jstring dataDir, jboolean useJit, jstring firmwareUsername) {
-#ifdef JIT_ENABLED
+#if defined(JIT_ENABLED) && (defined(__aarch64__) || defined(__x86_64__))
     LOGI("Startup: JIT_ENABLED=1 (requested useJit=%d)", useJit ? 1 : 0);
 #else
-    LOGE("Startup: JIT_ENABLED is NOT defined! JIT disabled at compile time.");
+    LOGI("Startup: interpreter mode active (armeabi-v7a / non-JIT build).");
 #endif
     g_glRenderer.ResetFrames();
     g_lastConfig.dataDir = ToStd(env, dataDir);
@@ -655,6 +698,19 @@ Java_com_penguinds_emu_NativeBridge_onGlDrawFrame(JNIEnv* env, jobject) {
 
 JNIEXPORT void JNICALL
 Java_com_penguinds_emu_NativeBridge_start(JNIEnv*, jobject) {
+    if (g_mpClientMode.load(std::memory_order_acquire)) {
+        g_emulationActive = true;
+        if (g_audio && g_audioEnabled) {
+            std::lock_guard<std::mutex> lk(g_mpMutex);
+            if (g_mpClient) {
+                penguinds::OfflineClientSession* cli = g_mpClient.get();
+                g_audio->StartExternal([cli](int16_t* out, int frames) {
+                    cli->ReadAudio(out, frames);
+                });
+            }
+        }
+        return;
+    }
     if (!g_emu || !g_romLoaded) return;
     g_emu->SetFrameCallback(OnFrameReady);
     g_emulationActive = true;
@@ -664,6 +720,11 @@ Java_com_penguinds_emu_NativeBridge_start(JNIEnv*, jobject) {
 
 JNIEXPORT void JNICALL
 Java_com_penguinds_emu_NativeBridge_pause(JNIEnv*, jobject) {
+    if (g_mpClientMode.load(std::memory_order_acquire)) {
+        g_emulationActive = false;
+        if (g_audio) g_audio->Stop();
+        return;
+    }
     if (!g_emu) return;
     g_emu->Pause();
     g_emulationActive = false;
@@ -673,6 +734,19 @@ Java_com_penguinds_emu_NativeBridge_pause(JNIEnv*, jobject) {
 
 JNIEXPORT void JNICALL
 Java_com_penguinds_emu_NativeBridge_resume(JNIEnv*, jobject) {
+    if (g_mpClientMode.load(std::memory_order_acquire)) {
+        g_emulationActive = true;
+        if (g_audio && g_audioEnabled) {
+            std::lock_guard<std::mutex> lk(g_mpMutex);
+            if (g_mpClient) {
+                penguinds::OfflineClientSession* cli = g_mpClient.get();
+                g_audio->StartExternal([cli](int16_t* out, int frames) {
+                    cli->ReadAudio(out, frames);
+                });
+            }
+        }
+        return;
+    }
     if (!g_emu || !g_romLoaded) return;
     g_emulationActive = true;
     if (g_audio && g_audioEnabled) g_audio->Start(g_emu.get());
@@ -739,24 +813,320 @@ Java_com_penguinds_emu_NativeBridge_captureScreenshot(JNIEnv* env, jobject) {
 
 JNIEXPORT void JNICALL
 Java_com_penguinds_emu_NativeBridge_setButtons(JNIEnv*, jobject, jint mask) {
+    if (g_mpClientMode.load(std::memory_order_acquire)) {
+        std::lock_guard<std::mutex> lk(g_mpMutex);
+        if (g_mpClient) g_mpClient->SetButtons(static_cast<uint32_t>(mask));
+        return;
+    }
     if (g_emu) g_emu->SetButtons((uint32_t)mask);
 }
 
 JNIEXPORT void JNICALL
 Java_com_penguinds_emu_NativeBridge_touch(JNIEnv*, jobject, jint x, jint y, jboolean down) {
+    if (g_mpClientMode.load(std::memory_order_acquire)) {
+        std::lock_guard<std::mutex> lk(g_mpMutex);
+        if (g_mpClient) g_mpClient->SetTouch(x, y, down == JNI_TRUE);
+        return;
+    }
     if (!g_emu) return;
     if (down) g_emu->TouchDown(x, y); else g_emu->TouchUp();
 }
 
 JNIEXPORT void JNICALL
 Java_com_penguinds_emu_NativeBridge_setFastForward(JNIEnv*, jobject, jboolean on) {
+    if (g_mpClientMode.load(std::memory_order_acquire)) return;
     if (g_emu) g_emu->SetFastForward(on);
     if (g_audio) g_audio->SetFastForward(on == JNI_TRUE);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_penguinds_emu_NativeBridge_getHardwareSummaryJson(JNIEnv* env, jobject, jint thermalStatusHint) {
+    const auto info = penguinds::DetectHardwareProfile(
+        thermalStatusHint,
+        true,
+        g_glRenderer.GetMaxTextureSize(),
+        g_glRenderer.GetGpuRendererName());
+    const std::string recEs = penguinds::FormatRecommendationText(info, true);
+    const std::string recEn = penguinds::FormatRecommendationText(info, false);
+    const std::string localIp = penguinds::DetectLocalLanIpv4();
+
+    std::ostringstream oss;
+    oss << "{"
+        << "\"abi\":\"" << JsonEscape(info.abi) << "\","
+        << "\"is64Bit\":" << (info.is64Bit ? "true" : "false") << ","
+        << "\"jitAvailable\":" << (info.jitAvailable ? "true" : "false") << ","
+        << "\"totalCores\":" << info.totalCores << ","
+        << "\"fastCores\":" << info.fastCores << ","
+        << "\"littleCores\":" << info.littleCores << ","
+        << "\"maxFreqKhz\":" << info.maxFreqKhz << ","
+        << "\"totalRamMiB\":" << info.totalRamMiB << ","
+        << "\"availableRamMiB\":" << info.availableRamMiB << ","
+        << "\"thermalStatus\":" << info.thermalStatus << ","
+        << "\"maxTempC\":" << info.maxTempC << ","
+        << "\"gles3Available\":" << (info.gles3Available ? "true" : "false") << ","
+        << "\"glesMaxTextureSize\":" << info.glesMaxTextureSize << ","
+        << "\"gpuRenderer\":\"" << JsonEscape(info.gpuRenderer) << "\","
+        << "\"recommendedMaxGuests\":" << info.recommendedMaxGuests << ","
+        << "\"recommendedProfile\":" << info.recommendedProfile << ","
+        << "\"recommendedKeyframeMs\":" << info.recommendedKeyframeMs << ","
+        << "\"recommendDelegateAudio\":" << (info.recommendDelegateAudio ? "true" : "false") << ","
+        << "\"localIp\":\"" << JsonEscape(localIp) << "\","
+        << "\"recommendationEs\":\"" << JsonEscape(recEs) << "\","
+        << "\"recommendationEn\":\"" << JsonEscape(recEn) << "\""
+        << "}";
+    return env->NewStringUTF(oss.str().c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_penguinds_emu_NativeBridge_mpStartHost(
+    JNIEnv* env, jobject,
+    jint fd, jstring romName, jstring saveDir, jstring savePath,
+    jint guestCount, jint profile,
+    jboolean delegateAudioSpu, jboolean adaptiveGuestSkip, jboolean allowSaveTransfer
+) {
+    if (!g_emu) { close(fd); return env->NewStringUTF("Emulador no inicializado"); }
+    if (g_audio) g_audio->Stop();
+    g_emulationActive = false;
+    g_mpClientMode.store(false, std::memory_order_release);
+    if (g_mic) g_mic->Stop();
+    g_glRenderer.ResetFrames();
+
+    {
+        std::lock_guard<std::mutex> lk(g_mpMutex);
+        if (g_mpClient) { g_mpClient->Disconnect(false); g_mpClient.reset(); }
+        if (g_mpHost) { g_mpHost->Stop(); g_mpHost.reset(); }
+    }
+
+    uint32_t rawSize = 0;
+    auto rawBuf = ReadWholeFd(fd, rawSize, true);
+    close(fd);
+    if (!rawBuf) return env->NewStringUTF("No se pudo leer la ROM compartida");
+
+    std::shared_ptr<const uint8_t[]> sharedRom;
+    uint32_t paddedSize = 0;
+    uint64_t romHash = 0;
+    if (!penguinds::PrepareSharedRom(std::move(rawBuf), rawSize, sharedRom, paddedSize, romHash)) {
+        return env->NewStringUTF("ROM invalida para modo Host");
+    }
+
+    const std::string romNameStr = ToStd(env, romName);
+    const std::string saveDirStr = ToStd(env, saveDir);
+    const std::string savePathStr = ToStd(env, savePath);
+
+    std::string err;
+    penguinds::RomBuffer hostRom = penguinds::MakeSharedRomBuffer(sharedRom, paddedSize);
+    if (!g_emu->LoadRom(std::move(hostRom), paddedSize, romNameStr, savePathStr, err)) {
+        g_romLoaded = false;
+        return env->NewStringUTF(err.c_str());
+    }
+    g_romLoaded = true;
+
+    const auto hw = penguinds::DetectHardwareProfile();
+    penguinds::OfflineHostSession::Config hCfg{};
+    hCfg.guestCount = std::clamp<int>(guestCount, 1, 7);
+    hCfg.profile = std::clamp<int>(profile, penguinds::kProfileDuo, penguinds::kProfileMax);
+    hCfg.keyframeMs = (hCfg.profile == penguinds::kProfileFull) ? 1000 :
+                      (hCfg.profile == penguinds::kProfileSquad ? 1500 : 2000);
+    hCfg.delegateAudioSpu = (delegateAudioSpu == JNI_TRUE);
+    hCfg.adaptiveGuestSkip = (adaptiveGuestSkip == JNI_TRUE);
+    hCfg.allowSaveTransfer = (allowSaveTransfer == JNI_TRUE);
+    hCfg.romName = romNameStr;
+    hCfg.saveDir = saveDirStr;
+    hCfg.dataDir = g_lastConfig.dataDir;
+    hCfg.baseEmuConfig = g_lastConfig;
+    hCfg.sharedRom = sharedRom;
+    hCfg.romSize = paddedSize;
+    hCfg.romHash = romHash;
+    hCfg.socketBufferBytes = hw.netSocketBufferBytes;
+
+    auto host = std::make_unique<penguinds::OfflineHostSession>();
+    if (!host->Start(g_emu.get(), hCfg, err)) {
+        return env->NewStringUTF(err.c_str());
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_mpMutex);
+        g_mpHost = std::move(host);
+    }
+    return nullptr;
+}
+
+JNIEXPORT void JNICALL
+Java_com_penguinds_emu_NativeBridge_mpStopHost(JNIEnv*, jobject) {
+    std::lock_guard<std::mutex> lk(g_mpMutex);
+    if (g_mpHost) {
+        g_mpHost->Stop();
+        g_mpHost.reset();
+    }
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_penguinds_emu_NativeBridge_mpIsHostActive(JNIEnv*, jobject) {
+    std::lock_guard<std::mutex> lk(g_mpMutex);
+    return (g_mpHost && g_mpHost->IsRunning()) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_penguinds_emu_NativeBridge_mpGetHostStatusJson(JNIEnv* env, jobject) {
+    penguinds::HostRoomStatus st{};
+    {
+        std::lock_guard<std::mutex> lk(g_mpMutex);
+        if (g_mpHost) st = g_mpHost->GetStatus();
+    }
+    std::ostringstream oss;
+    oss << "{"
+        << "\"running\":" << (st.running ? "true" : "false") << ","
+        << "\"guestCount\":" << st.guestCount << ","
+        << "\"connectedGuests\":" << st.connectedGuests << ","
+        << "\"profile\":" << st.profile << ","
+        << "\"keyframeMs\":" << st.keyframeMs << ","
+        << "\"delegateAudioSpu\":" << (st.delegateAudioSpu ? "true" : "false") << ","
+        << "\"adaptiveGuestSkip\":" << (st.adaptiveGuestSkip ? "true" : "false") << ","
+        << "\"localIp\":\"" << JsonEscape(st.localIp) << "\","
+        << "\"romName\":\"" << JsonEscape(st.romName) << "\","
+        << "\"slots\":[";
+    for (size_t i = 0; i < st.slots.size(); ++i) {
+        const auto& s = st.slots[i];
+        if (i > 0) oss << ",";
+        oss << "{"
+            << "\"slot\":" << s.slot << ","
+            << "\"connected\":" << (s.connected ? "true" : "false") << ","
+            << "\"ready\":" << (s.ready ? "true" : "false") << ","
+            << "\"clientIp\":\"" << JsonEscape(s.clientIp) << "\","
+            << "\"rttMs\":" << s.rttMs << ","
+            << "\"fps\":" << s.fps << ","
+            << "\"kbps\":" << s.kbps << ","
+            << "\"skippedFrames\":" << s.skippedFrames << ","
+            << "\"unackedFrames\":" << s.unackedFrames
+            << "}";
+    }
+    oss << "]}";
+    return env->NewStringUTF(oss.str().c_str());
+}
+
+JNIEXPORT void JNICALL
+Java_com_penguinds_emu_NativeBridge_mpStartDiscovery(JNIEnv*, jobject) {
+    std::lock_guard<std::mutex> lk(g_mpMutex);
+    if (!g_mpClient) {
+        g_mpClient = std::make_unique<penguinds::OfflineClientSession>();
+    }
+    g_mpClient->StartDiscovery(penguinds::kControlPort);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_penguinds_emu_NativeBridge_mpGetDiscoveredRoomsJson(JNIEnv* env, jobject) {
+    std::vector<penguinds::DiscoveredRoom> rooms;
+    {
+        std::lock_guard<std::mutex> lk(g_mpMutex);
+        if (g_mpClient) rooms = g_mpClient->GetDiscoveredRooms();
+    }
+    std::ostringstream oss;
+    oss << "[";
+    for (size_t i = 0; i < rooms.size(); ++i) {
+        const auto& r = rooms[i];
+        if (i > 0) oss << ",";
+        int freeSlots = 0;
+        for (int b = 1; b <= 7; ++b) if (r.freeMask & (1u << b)) ++freeSlots;
+        oss << "{"
+            << "\"hostIp\":\"" << JsonEscape(r.hostIp) << "\","
+            << "\"roomId\":" << r.roomId << ","
+            << "\"session\":" << r.session << ","
+            << "\"romHash\":" << r.romHash << ","
+            << "\"freeSlots\":" << freeSlots << ","
+            << "\"keyframeMs\":" << r.keyframeMs << ","
+            << "\"profile\":" << static_cast<int>(r.profile)
+            << "}";
+    }
+    oss << "]";
+    return env->NewStringUTF(oss.str().c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_penguinds_emu_NativeBridge_mpConnectClient(
+    JNIEnv* env, jobject,
+    jstring hostIp, jlong roomId, jboolean wantSaveOnLeave, jstring saveOutputPath
+) {
+    if (g_audio) g_audio->Stop();
+    if (g_emu) g_emu->Stop();
+    g_emulationActive = false;
+    g_glRenderer.ResetFrames();
+    if (!g_audio) g_audio = std::make_unique<AudioOutput>();
+
+    const auto hw = penguinds::DetectHardwareProfile();
+    penguinds::OfflineClientSession::Config cCfg{};
+    cCfg.hostIp = ToStd(env, hostIp);
+    cCfg.controlPort = penguinds::kControlPort;
+    cCfg.mediaPort = 0;
+    cCfg.wantSaveOnLeave = (wantSaveOnLeave == JNI_TRUE);
+    cCfg.saveOutputPath = ToStd(env, saveOutputPath);
+    cCfg.socketBufferBytes = hw.netSocketBufferBytes;
+
+    std::unique_ptr<penguinds::OfflineClientSession> cli;
+    {
+        std::lock_guard<std::mutex> lk(g_mpMutex);
+        if (g_mpHost) { g_mpHost->Stop(); g_mpHost.reset(); }
+        if (g_mpClient) { g_mpClient->Disconnect(false); }
+        cli = std::make_unique<penguinds::OfflineClientSession>();
+    }
+    cli->SetFrameCallback(OnRemoteFrame565Ready);
+    std::string err;
+    if (!cli->Connect(cCfg, static_cast<uint64_t>(roomId), &err)) {
+        g_mpClientMode.store(false, std::memory_order_release);
+        return env->NewStringUTF(err.empty() ? "No se pudo conectar al Host" : err.c_str());
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_mpMutex);
+        g_mpClient = std::move(cli);
+    }
+    g_mpClientMode.store(true, std::memory_order_release);
+    g_emulationActive = true;
+    return nullptr;
+}
+
+JNIEXPORT void JNICALL
+Java_com_penguinds_emu_NativeBridge_mpDisconnectClient(JNIEnv*, jobject, jboolean requestSave) {
+    g_mpClientMode.store(false, std::memory_order_release);
+    g_emulationActive = false;
+    if (g_audio) g_audio->Stop();
+    std::lock_guard<std::mutex> lk(g_mpMutex);
+    if (g_mpClient) {
+        g_mpClient->Disconnect(requestSave == JNI_TRUE);
+        g_mpClient.reset();
+    }
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_penguinds_emu_NativeBridge_mpIsClientActive(JNIEnv*, jobject) {
+    return g_mpClientMode.load(std::memory_order_acquire) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_penguinds_emu_NativeBridge_mpGetClientStatusJson(JNIEnv* env, jobject) {
+    penguinds::ClientStatus st{};
+    {
+        std::lock_guard<std::mutex> lk(g_mpMutex);
+        if (g_mpClient) st = g_mpClient->GetStatus();
+    }
+    std::ostringstream oss;
+    oss << "{"
+        << "\"state\":" << st.state << ","
+        << "\"hostIp\":\"" << JsonEscape(st.hostIp) << "\","
+        << "\"slot\":" << st.slot << ","
+        << "\"rttMs\":" << st.rttMs << ","
+        << "\"videoFps\":" << st.videoFps << ","
+        << "\"kbps\":" << st.kbps << ","
+        << "\"lastFrameId\":" << st.lastFrameId << ","
+        << "\"keyframeRequests\":" << st.keyframeRequests << ","
+        << "\"audioDelegatedSpu\":" << (st.audioDelegatedSpu ? "true" : "false") << ","
+        << "\"saveTransferred\":" << (st.saveTransferred ? "true" : "false") << ","
+        << "\"lastError\":\"" << JsonEscape(st.lastError) << "\""
+        << "}";
+    return env->NewStringUTF(oss.str().c_str());
 }
 
 JNIEXPORT void JNICALL
 Java_com_penguinds_emu_NativeBridge_destroy(JNIEnv* env, jobject) {
     g_emulationActive = false;
+    g_mpClientMode.store(false, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lk(g_renderTargetMutex);
         if (g_renderTarget) {
@@ -768,6 +1138,17 @@ Java_com_penguinds_emu_NativeBridge_destroy(JNIEnv* env, jobject) {
         }
     }
     if (g_audio) g_audio->Stop();
+    {
+        std::lock_guard<std::mutex> lk(g_mpMutex);
+        if (g_mpClient) {
+            g_mpClient->Disconnect(false);
+            g_mpClient.reset();
+        }
+        if (g_mpHost) {
+            g_mpHost->Stop();
+            g_mpHost.reset();
+        }
+    }
     if (g_emu) {
         if (g_romLoaded) g_emu->FlushSave();
         g_emu->Stop();

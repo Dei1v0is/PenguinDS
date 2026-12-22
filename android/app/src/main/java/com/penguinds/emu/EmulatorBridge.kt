@@ -66,6 +66,32 @@ interface EmulatorBridge {
         botB: Float,
     )
     fun setFastForward(on: Boolean)
+    fun getHardwareSummaryJson(thermalStatusHint: Int = -1): String = "{}"
+    fun mpStartHost(
+        fd: Int,
+        romName: String,
+        saveDir: String,
+        savePath: String,
+        guestCount: Int,
+        profile: Int,
+        delegateAudioSpu: Boolean,
+        adaptiveGuestSkip: Boolean,
+        allowSaveTransfer: Boolean,
+    ): String? = null
+    fun mpStopHost() {}
+    fun mpIsHostActive(): Boolean = false
+    fun mpGetHostStatusJson(): String = "{}"
+    fun mpStartDiscovery() {}
+    fun mpGetDiscoveredRoomsJson(): String = "[]"
+    fun mpConnectClient(
+        hostIp: String,
+        roomId: Long,
+        wantSaveOnLeave: Boolean,
+        saveOutputPath: String,
+    ): String? = null
+    fun mpDisconnectClient(requestSave: Boolean) {}
+    fun mpIsClientActive(): Boolean = false
+    fun mpGetClientStatusJson(): String = "{}"
     fun stopAndRelease()
 }
 
@@ -187,6 +213,40 @@ object NativeEmulatorBridge : EmulatorBridge {
     ) = NativeBridge.setScreenRects(topL, topT, topR, topB, botL, botT, botR, botB)
 
     override fun setFastForward(on: Boolean) = NativeBridge.setFastForward(on)
+
+    override fun getHardwareSummaryJson(thermalStatusHint: Int): String =
+        NativeBridge.getHardwareSummaryJson(thermalStatusHint)
+
+    override fun mpStartHost(
+        fd: Int,
+        romName: String,
+        saveDir: String,
+        savePath: String,
+        guestCount: Int,
+        profile: Int,
+        delegateAudioSpu: Boolean,
+        adaptiveGuestSkip: Boolean,
+        allowSaveTransfer: Boolean,
+    ): String? = NativeBridge.mpStartHost(
+        fd, romName, saveDir, savePath, guestCount, profile,
+        delegateAudioSpu, adaptiveGuestSkip, allowSaveTransfer,
+    )
+
+    override fun mpStopHost() = NativeBridge.mpStopHost()
+    override fun mpIsHostActive(): Boolean = NativeBridge.mpIsHostActive()
+    override fun mpGetHostStatusJson(): String = NativeBridge.mpGetHostStatusJson()
+    override fun mpStartDiscovery() = NativeBridge.mpStartDiscovery()
+    override fun mpGetDiscoveredRoomsJson(): String = NativeBridge.mpGetDiscoveredRoomsJson()
+    override fun mpConnectClient(
+        hostIp: String,
+        roomId: Long,
+        wantSaveOnLeave: Boolean,
+        saveOutputPath: String,
+    ): String? = NativeBridge.mpConnectClient(hostIp, roomId, wantSaveOnLeave, saveOutputPath)
+
+    override fun mpDisconnectClient(requestSave: Boolean) = NativeBridge.mpDisconnectClient(requestSave)
+    override fun mpIsClientActive(): Boolean = NativeBridge.mpIsClientActive()
+    override fun mpGetClientStatusJson(): String = NativeBridge.mpGetClientStatusJson()
 
     override fun stopAndRelease() {
         NativeBridge.setRenderTarget(null)

@@ -162,7 +162,11 @@ fun EmulatorScreen(
     onGameProfileChange: ((String, GameProfile?) -> Unit)? = null,
     onActiveGameKeyChange: ((String?) -> Unit)? = null,
     bridge: EmulatorBridge = NativeEmulatorBridge,
+    mpHostMode: Boolean = false,
+    mpClientHostIp: String? = null,
+    mpClientRoomId: Long = 0L,
 ) {
+    val isMpClient = !mpClientHostIp.isNullOrBlank()
     val context = LocalContext.current
     val view = LocalView.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -393,11 +397,16 @@ fun EmulatorScreen(
         val shouldFlush = started && cleanupDone.compareAndSet(false, true)
         if (shouldFlush) {
             bridge.pause()
-            bridge.flushSave()
+            if (isMpClient) {
+                bridge.mpDisconnectClient(currentConfig.mpWantSaveOnLeave)
+            } else {
+                if (mpHostMode) bridge.mpStopHost()
+                bridge.flushSave()
+            }
         }
         val binding = activeSaveBinding
         scope.launch(Dispatchers.IO) {
-            if (shouldFlush) {
+            if (shouldFlush && !isMpClient) {
                 saveCoordinator.syncBackToSaf(binding)
             }
             withContext(Dispatchers.Main) {
@@ -579,8 +588,13 @@ fun EmulatorScreen(
         onDispose {
             if (latestStarted && !latestExiting && cleanupDone.compareAndSet(false, true)) {
                 currentBridge.pause()
-                currentBridge.flushSave()
-                saveCoordinator.syncBackToSaf(latestBinding)
+                if (isMpClient) {
+                    currentBridge.mpDisconnectClient(currentConfig.mpWantSaveOnLeave)
+                } else {
+                    if (mpHostMode) currentBridge.mpStopHost()
+                    currentBridge.flushSave()
+                    saveCoordinator.syncBackToSaf(latestBinding)
+                }
             }
             currentBridge.stopAndRelease()
         }
@@ -599,6 +613,22 @@ fun EmulatorScreen(
 
         val launchConfig = currentConfig
         val result = withContext(Dispatchers.IO) {
+            if (isMpClient) {
+                currentBridge.init(
+                    dataDir = context.getDir("PenguinDS", android.content.Context.MODE_PRIVATE).absolutePath,
+                    useJit = launchConfig.useJit,
+                    firmwareUsername = launchConfig.firmwareUsername,
+                )
+                currentBridge.applySettings(launchConfig, currentBiosManager)
+                val saveOut = java.io.File(saveCoordinator.getDefaultSavesPath(), "mp_client_last.sav").absolutePath
+                val err = currentBridge.mpConnectClient(
+                    hostIp = mpClientHostIp.orEmpty(),
+                    roomId = mpClientRoomId,
+                    wantSaveOnLeave = launchConfig.mpWantSaveOnLeave,
+                    saveOutputPath = saveOut,
+                )
+                return@withContext null to err
+            }
             val uri = romUriString.toUri()
             var extractedRom: com.penguinds.emu.data.ExtractedRom? = null
             try {
@@ -628,11 +658,25 @@ fun EmulatorScreen(
                         firmwareUsername = launchConfig.firmwareUsername,
                     )
                     currentBridge.applySettings(launchConfig, currentBiosManager)
-                    val err = currentBridge.loadRom(
-                        pfd.detachFd(),
-                        launchFileName,
-                        binding.localPath,
-                    )
+                    val err = if (mpHostMode) {
+                        currentBridge.mpStartHost(
+                            fd = pfd.detachFd(),
+                            romName = launchFileName,
+                            saveDir = saveCoordinator.getDefaultSavesPath(),
+                            savePath = binding.localPath,
+                            guestCount = launchConfig.mpGuestCount.coerceIn(1, 7),
+                            profile = launchConfig.mpNetProfile.nativeCode,
+                            delegateAudioSpu = launchConfig.mpDelegateAudioSpu,
+                            adaptiveGuestSkip = launchConfig.mpAdaptiveGuestSkip,
+                            allowSaveTransfer = launchConfig.mpAllowSaveTransfer,
+                        )
+                    } else {
+                        currentBridge.loadRom(
+                            pfd.detachFd(),
+                            launchFileName,
+                            binding.localPath,
+                        )
+                    }
                     binding to err
                 } finally {
                     pfd.close()

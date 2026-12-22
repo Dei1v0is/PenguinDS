@@ -333,6 +333,18 @@ data class PenguinDSConfig(
     val activeTouchLayoutId: String = TouchLayoutProfile.DEFAULT_ID,
     val keyMappings: Map<Int, Int> = DefaultKeyMappings,
     val gameProfiles: Map<String, GameProfile> = emptyMap(),
+
+    // Multijugador 100% offline (LAN / Wi-Fi 5 GHz / Hotspot local)
+    val mpRole: MultiplayerRole = MultiplayerRole.SINGLE,
+    val mpGuestCount: Int = 1,                  // selector libre exacto 1..7 (Host + N invitados = 2..8)
+    val mpNetProfile: MultiplayerNetProfile = MultiplayerNetProfile.LIGHT,
+    val mpDelegateAudioSpu: Boolean = false,
+    val mpAdaptiveGuestSkip: Boolean = true,
+    val mpAllowSaveTransfer: Boolean = true,
+    val mpWantSaveOnLeave: Boolean = true,
+    val mpLastHostIp: String = "",
+    val mpLastRomUri: String? = null,
+    val mpLastRomName: String? = null,
 ) {
     fun withGameProfile(profile: GameProfile?): PenguinDSConfig {
         if (profile == null || profile.isEmpty()) return this

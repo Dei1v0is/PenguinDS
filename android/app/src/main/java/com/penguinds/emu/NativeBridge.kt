@@ -127,6 +127,32 @@ object NativeBridge {
     external fun touch(x: Int, y: Int, down: Boolean)
 
     external fun setFastForward(on: Boolean)
+    external fun getHardwareSummaryJson(thermalStatusHint: Int): String
+    external fun mpStartHost(
+        fd: Int,
+        romName: String,
+        saveDir: String,
+        savePath: String,
+        guestCount: Int,
+        profile: Int,
+        delegateAudioSpu: Boolean,
+        adaptiveGuestSkip: Boolean,
+        allowSaveTransfer: Boolean,
+    ): String?
+    external fun mpStopHost()
+    external fun mpIsHostActive(): Boolean
+    external fun mpGetHostStatusJson(): String
+    external fun mpStartDiscovery()
+    external fun mpGetDiscoveredRoomsJson(): String
+    external fun mpConnectClient(
+        hostIp: String,
+        roomId: Long,
+        wantSaveOnLeave: Boolean,
+        saveOutputPath: String,
+    ): String?
+    external fun mpDisconnectClient(requestSave: Boolean)
+    external fun mpIsClientActive(): Boolean
+    external fun mpGetClientStatusJson(): String
     external fun destroy()
 }
 

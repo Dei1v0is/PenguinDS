@@ -6,6 +6,7 @@
 
 #include "Platform.h"
 #include "penguinds/Emulator.h"
+#include "penguinds/NiFiHub.h"
 #include "FastCoreAffinity.h"
 
 #include <atomic>
@@ -174,6 +175,37 @@ int GetFastCoreCount() {
     }
     g_cachedFastCoreCount.store(fastCount, std::memory_order_release);
     return fastCount;
+}
+
+bool ApplyBalancedAffinityForGuest(int guestIndex) noexcept {
+    long ncpus = ::sysconf(_SC_NPROCESSORS_ONLN);
+    if (ncpus <= 1) return false;
+    if (ncpus > CPU_SETSIZE) ncpus = CPU_SETSIZE;
+
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    // Distribuye los hilos invitados sobre 2 nucleos consecutivos o todos excepto cpu0 si hay >=4.
+    if (ncpus >= 4) {
+        const int span = std::max(2, static_cast<int>(ncpus) / 2);
+        const int base = (guestIndex % static_cast<int>(ncpus));
+        for (int i = 0; i < span; ++i) {
+            CPU_SET((base + i) % static_cast<int>(ncpus), &set);
+        }
+    } else {
+        for (int c = 0; c < static_cast<int>(ncpus); ++c) CPU_SET(c, &set);
+    }
+    // Fallback seguro: si el kernel/OEM restringe sched_setaffinity, continuar sin bloquear.
+    return ::sched_setaffinity(0, sizeof(set), &set) == 0;
+}
+
+int SetCurrentThreadPrioritySafe(int primaryNice, int fallbackNice1, int fallbackNice2) noexcept {
+    const int targets[] = {primaryNice, fallbackNice1, fallbackNice2};
+    for (int prio : targets) {
+        if (::setpriority(PRIO_PROCESS, 0, prio) == 0) {
+            return prio;
+        }
+    }
+    return ::getpriority(PRIO_PROCESS, 0);
 }
 #else
 int GetFastCoreCount() {
@@ -442,16 +474,74 @@ void WriteFirmware(const Firmware&, u32, u32, void*) {}                  // firm
 void WriteDateTime(int, int, int, int, int, int, void*) {}
 
 // ---------------------------------------------------- Multijugador local ---
-// FASE 2 (Wi-Fi local / online): aqui se conectara con la red. Por ahora "no hay nadie".
-void MP_Begin(void*) {}
-void MP_End(void*) {}
-int MP_SendPacket(u8*, int, u64, void*) { return 0; }
-int MP_RecvPacket(u8*, u64*, void*) { return 0; }
-int MP_SendCmd(u8*, int, u64, void*) { return 0; }
-int MP_SendReply(u8*, int, u64, u16, void*) { return 0; }
-int MP_SendAck(u8*, int, u64, void*) { return 0; }
-int MP_RecvHostPacket(u8*, u64*, void*) { return 0; }
-u16 MP_RecvReplies(u8*, u64, u16, void*) { return 0; }
+// Enrutado a NiFiHub en RAM (~0 ms) cuando la instancia pertenece a una sala Host.
+// En single-player (GetNiFiHub() == nullptr) devuelve 0 de inmediato sin sobrecarga.
+void MP_Begin(void* userdata) {
+    if (auto* emu = static_cast<penguinds::Emulator*>(userdata)) {
+        if (auto* hub = emu->GetNiFiHub()) hub->Begin(emu->GetNiFiSlot());
+    }
+}
+void MP_End(void* userdata) {
+    if (auto* emu = static_cast<penguinds::Emulator*>(userdata)) {
+        if (auto* hub = emu->GetNiFiHub()) hub->End(emu->GetNiFiSlot());
+    }
+}
+int MP_SendPacket(u8* data, int len, u64 timestamp, void* userdata) {
+    if (auto* emu = static_cast<penguinds::Emulator*>(userdata)) {
+        if (auto* hub = emu->GetNiFiHub()) {
+            return hub->SendPacket(emu->GetNiFiSlot(), data, len, timestamp);
+        }
+    }
+    return 0;
+}
+int MP_RecvPacket(u8* data, u64* timestamp, void* userdata) {
+    if (auto* emu = static_cast<penguinds::Emulator*>(userdata)) {
+        if (auto* hub = emu->GetNiFiHub()) {
+            return hub->RecvPacket(emu->GetNiFiSlot(), data, timestamp);
+        }
+    }
+    return 0;
+}
+int MP_SendCmd(u8* data, int len, u64 timestamp, void* userdata) {
+    if (auto* emu = static_cast<penguinds::Emulator*>(userdata)) {
+        if (auto* hub = emu->GetNiFiHub()) {
+            return hub->SendCmd(emu->GetNiFiSlot(), data, len, timestamp);
+        }
+    }
+    return 0;
+}
+int MP_SendReply(u8* data, int len, u64 timestamp, u16 aid, void* userdata) {
+    if (auto* emu = static_cast<penguinds::Emulator*>(userdata)) {
+        if (auto* hub = emu->GetNiFiHub()) {
+            return hub->SendReply(emu->GetNiFiSlot(), data, len, timestamp, aid);
+        }
+    }
+    return 0;
+}
+int MP_SendAck(u8* data, int len, u64 timestamp, void* userdata) {
+    if (auto* emu = static_cast<penguinds::Emulator*>(userdata)) {
+        if (auto* hub = emu->GetNiFiHub()) {
+            return hub->SendAck(emu->GetNiFiSlot(), data, len, timestamp);
+        }
+    }
+    return 0;
+}
+int MP_RecvHostPacket(u8* data, u64* timestamp, void* userdata) {
+    if (auto* emu = static_cast<penguinds::Emulator*>(userdata)) {
+        if (auto* hub = emu->GetNiFiHub()) {
+            return hub->RecvHostPacket(emu->GetNiFiSlot(), data, timestamp);
+        }
+    }
+    return 0;
+}
+u16 MP_RecvReplies(u8* data, u64 timestamp, u16 aidmask, void* userdata) {
+    if (auto* emu = static_cast<penguinds::Emulator*>(userdata)) {
+        if (auto* hub = emu->GetNiFiHub()) {
+            return hub->RecvReplies(emu->GetNiFiSlot(), data, timestamp, aidmask);
+        }
+    }
+    return 0;
+}
 
 // -------------------------------------------------------- Red (Wi-Fi DS) ---
 int Net_SendPacket(u8*, int, void*) { return 0; }

@@ -176,6 +176,10 @@ LONG ARMJIT_Memory::ExceptionHandler(EXCEPTION_POINTERS* exceptionInfo)
         return EXCEPTION_CONTINUE_SEARCH;
     }
 
+    if (!NDS::Current)
+    {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
     u8* curArea = (u8*)(NDS::Current->CurCPU == 0 ? NDS::Current->JIT.Memory.FastMem9Start : NDS::Current->JIT.Memory.FastMem7Start);
     FaultDescription desc {};
     desc.EmulatedFaultAddr = (u8*)exceptionInfo->ExceptionRecord->ExceptionInformation[1] - curArea;
@@ -212,6 +216,15 @@ void ARMJIT_Memory::SigsegvHandler(int sig, siginfo_t* info, void* rawContext)
     ucontext_t* context = (ucontext_t*)rawContext;
 
     FaultDescription desc {};
+    if (!NDS::Current)
+    {
+        struct sigaction* oldSa = (sig == SIGSEGV) ? &OldSaSegv : &OldSaBus;
+        if (oldSa->sa_flags & SA_SIGINFO) { oldSa->sa_sigaction(sig, info, rawContext); return; }
+        if (oldSa->sa_handler == SIG_DFL) { signal(sig, SIG_DFL); return; }
+        if (oldSa->sa_handler == SIG_IGN) { return; }
+        oldSa->sa_handler(sig);
+        return;
+    }
     u8* curArea = (u8*)(NDS::Current->CurCPU == 0 ? NDS::Current->JIT.Memory.FastMem9Start : NDS::Current->JIT.Memory.FastMem7Start);
 
     desc.EmulatedFaultAddr = (u8*)info->si_addr - curArea;

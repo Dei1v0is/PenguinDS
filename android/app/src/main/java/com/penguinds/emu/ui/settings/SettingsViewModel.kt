@@ -22,6 +22,11 @@ import com.penguinds.emu.data.FirmwareLanguage
 import com.penguinds.emu.data.FrameSkipMode
 import com.penguinds.emu.data.FpsCounterPosition
 import com.penguinds.emu.data.MicSourceMode
+import com.penguinds.emu.data.MultiplayerJsonParser
+import com.penguinds.emu.data.MultiplayerNetProfile
+import com.penguinds.emu.data.MultiplayerPlatformHelper
+import com.penguinds.emu.data.MultiplayerRole
+import com.penguinds.emu.data.HardwareSummary
 import com.penguinds.emu.data.RomCache
 import com.penguinds.emu.data.RendererCapabilityProbe
 import com.penguinds.emu.data.SaveCoordinator
@@ -205,6 +210,53 @@ class SettingsViewModel(
     fun setThemeMode(mode: ThemeMode) = launchUpdate {
         preferences.setThemeMode(mode)
     }
+
+    fun setMpRole(role: MultiplayerRole) = launchUpdate {
+        preferences.setMpRole(role)
+    }
+
+    fun setMpGuestCount(count: Int) = launchUpdate {
+        preferences.setMpGuestCount(count)
+    }
+
+    fun setMpNetProfile(profile: MultiplayerNetProfile) = launchUpdate {
+        preferences.setMpNetProfile(profile)
+    }
+
+    fun setMpDelegateAudioSpu(enabled: Boolean) = launchUpdate {
+        preferences.setMpDelegateAudioSpu(enabled)
+    }
+
+    fun setMpAdaptiveGuestSkip(enabled: Boolean) = launchUpdate {
+        preferences.setMpAdaptiveGuestSkip(enabled)
+    }
+
+    fun setMpAllowSaveTransfer(enabled: Boolean) = launchUpdate {
+        preferences.setMpAllowSaveTransfer(enabled)
+    }
+
+    fun setMpWantSaveOnLeave(enabled: Boolean) = launchUpdate {
+        preferences.setMpWantSaveOnLeave(enabled)
+    }
+
+    fun setMpLastHostIp(ip: String) = launchUpdate {
+        preferences.setMpLastHostIp(ip)
+    }
+
+    fun setMpLastRom(uri: String?, name: String?) = launchUpdate {
+        preferences.setMpLastRom(uri, name)
+    }
+
+    suspend fun loadHardwareSummary(): HardwareSummary = withContext(Dispatchers.IO) {
+        if (!bridge.isAvailable) {
+            return@withContext HardwareSummary()
+        }
+        val hint = MultiplayerPlatformHelper.readThermalStatusHint(getApplication())
+        val raw = runCatching { bridge.getHardwareSummaryJson(hint) }.getOrDefault("{}")
+        MultiplayerJsonParser.parseHardware(raw)
+    }
+
+    fun getBridge(): EmulatorBridge = bridge
 
     fun setReceiveUpdates(enabled: Boolean) = launchUpdate {
         preferences.setReceiveUpdates(enabled)
