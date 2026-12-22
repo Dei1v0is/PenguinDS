@@ -178,7 +178,7 @@ fun AboutContent(
                                 Image(
                                     painter = painterResource(id = R.drawable.ic_launcher_foreground),
                                     contentDescription = stringResource(id = R.string.app_name),
-                                    modifier = Modifier.requiredSize(PenguinDSDimens.TopBarContentHeight * 1.5f),
+                                    modifier = Modifier.requiredSize(PenguinDSDimens.TopBarContentHeight),
                                 )
                             }
                             Spacer(modifier = Modifier.width(PenguinDSSpacing.lg))

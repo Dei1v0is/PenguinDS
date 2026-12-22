@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="app_icon.svg" alt="PenguinDS" width="128" height="128" />
+  <img src="app_icon.svg?v=2" alt="PenguinDS" width="128" height="128" />
 </p>
 
 <h1 align="center">PenguinDS</h1>
@@ -11,15 +11,12 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Dei1v0is/PenguinDS/releases/latest">
-    <img src="https://img.shields.io/github/v/release/Dei1v0is/PenguinDS?style=flat-square&label=última%20versión&color=0066FF" alt="Última versión" />
-  </a>
   <a href="https://github.com/Dei1v0is/PenguinDS/releases">
-    <img src="https://img.shields.io/github/downloads/Dei1v0is/PenguinDS/total?style=flat-square&color=0066FF&label=descargas" alt="Descargas" />
+    <img src="https://img.shields.io/github/downloads/Dei1v0is/PenguinDS/total?style=flat-square&color=0057D9&label=descargas" alt="Descargas" />
   </a>
-  <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 8.0+" />
-  <img src="https://img.shields.io/badge/ABI-arm64--v8a%20%7C%20armeabi--v7a-0066FF?style=flat-square&logo=arm&logoColor=white" alt="arm64-v8a y armeabi-v7a" />
-  <img src="https://img.shields.io/badge/OpenGL%20ES-3.0-5586A4?style=flat-square&logo=opengl&logoColor=white" alt="OpenGL ES 3.0" />
+  <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-0B7A43?style=flat-square&logo=android&logoColor=white" alt="Android 8.0+" />
+  <img src="https://img.shields.io/badge/ABI-arm64--v8a%20%7C%20armeabi--v7a-0057D9?style=flat-square&logo=arm&logoColor=white" alt="arm64-v8a y armeabi-v7a" />
+  <img src="https://img.shields.io/badge/OpenGL%20ES-3.0-3D6F91?style=flat-square&logo=opengl&logoColor=white" alt="OpenGL ES 3.0" />
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/Licencia-GPLv3-232326?style=flat-square&logo=gnu&logoColor=white" alt="GNU GPL v3" />
   </a>
@@ -27,10 +24,10 @@
 
 <p align="center">
   <a href="https://github.com/Dei1v0is/PenguinDS/releases/latest">
-    <img src="https://img.shields.io/badge/Descargar-APK%20universal-0066FF?style=for-the-badge&logo=android&logoColor=white" alt="Descargar APK universal" />
+    <img src="https://img.shields.io/badge/Descargar-APK%20universal-0057D9?style=for-the-badge&logo=android&logoColor=white" alt="Descargar APK universal" />
   </a>
   <a href="https://ko-fi.com/dei1v0is">
-    <img src="https://img.shields.io/badge/Ko--fi-Apoyar%20el%20proyecto-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white" alt="Apoyar en Ko-fi" />
+    <img src="https://img.shields.io/badge/Ko--fi-Apoyar%20el%20proyecto-CF4040?style=for-the-badge&logo=ko-fi&logoColor=white" alt="Apoyar en Ko-fi" />
   </a>
 </p>
 
@@ -193,7 +190,7 @@ PenguinDS es gratuito y de código abierto. Si te resulta útil y deseas apoyar 
 
 <p>
   <a href="https://ko-fi.com/dei1v0is">
-    <img src="https://img.shields.io/badge/Ko--fi-Apoyar%20a%20Dei1v0is-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white" alt="Apoyar a Dei1v0is en Ko-fi" />
+    <img src="https://img.shields.io/badge/Ko--fi-Apoyar%20a%20Dei1v0is-CF4040?style=for-the-badge&logo=ko-fi&logoColor=white" alt="Apoyar a Dei1v0is en Ko-fi" />
   </a>
 </p>
 
