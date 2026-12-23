@@ -497,7 +497,12 @@
     <string name="mp_role_client">Cliente</string>
     <string name="mp_section_host_config">Configuracion de Host</string>
     <string name="mp_guest_count_summary">Invitados: %1$d (Total: %2$d jugadores - Host + %1$d)</string>
+    <string name="mp_guest_count_title">Invitados</string>
+    <string name="mp_guest_option_singular">%1$d invitado (%2$d jugadores - Host + %1$d)</string>
+    <string name="mp_guest_option_plural">%1$d invitados (%2$d jugadores - Host + %1$d)</string>
     <string name="mp_guest_count_hint">Solo se reservan memoria e hilos para las instancias invitadas seleccionadas.</string>
+    <string name="mp_action_change">Cambiar</string>
+    <string name="mp_selected_suffix">(actual)</string>
     <string name="mp_profile_title">Perfil de red y rendimiento</string>
     <string name="mp_profile_light">Ligero (2000 ms KF)</string>
     <string name="mp_profile_balanced">Equilibrado (1500 ms KF)</string>

@@ -620,6 +620,7 @@ fun EmulatorScreen(
                     firmwareUsername = launchConfig.firmwareUsername,
                 )
                 currentBridge.applySettings(launchConfig, currentBiosManager)
+                currentBridge.setRenderTarget(gameLayout)
                 val saveOut = java.io.File(saveCoordinator.getDefaultSavesPath(), "mp_client_last.sav").absolutePath
                 val err = currentBridge.mpConnectClient(
                     hostIp = mpClientHostIp.orEmpty(),

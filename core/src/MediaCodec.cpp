@@ -296,7 +296,8 @@ int Lz4Decompress(const std::uint8_t* src, std::uint8_t* dst, int srcSize, int d
 }
 
 void AdpcmEncodeBlock(const std::int16_t* interleavedStereo, std::uint32_t frames,
-                      std::uint8_t out[kAudioAdpcmBytes]) noexcept
+                      std::uint8_t out[kAudioAdpcmBytes],
+                      AdpcmEncoderState* state) noexcept
 {
     std::memset(out, 0, kAudioAdpcmBytes);
     const std::uint32_t n = std::min<std::uint32_t>(frames, kAudioBlockFrames);
@@ -304,7 +305,18 @@ void AdpcmEncodeBlock(const std::int16_t* interleavedStereo, std::uint32_t frame
         std::uint8_t* hdr = out + ch * 484;
         std::uint8_t* nib = hdr + 4;
         int predictor = interleavedStereo ? interleavedStereo[ch] : 0;
-        int stepIndex = 0;
+        int stepIndex = state ? std::clamp(state->stepIndex[ch], 0, 88) : 0;
+        if (!state && interleavedStereo && n > 1) {
+            int maxDiff = 0;
+            const std::uint32_t probe = std::min<std::uint32_t>(n, 16);
+            for (std::uint32_t i = 1; i < probe; ++i) {
+                int d = static_cast<int>(interleavedStereo[i * 2 + ch]) -
+                        static_cast<int>(interleavedStereo[(i - 1) * 2 + ch]);
+                if (d < 0) d = -d;
+                if (d > maxDiff) maxDiff = d;
+            }
+            while (stepIndex < 88 && kAdpcmStepTable[stepIndex] < maxDiff) ++stepIndex;
+        }
         Write16(hdr, static_cast<std::uint16_t>(static_cast<std::int16_t>(predictor)));
         hdr[2] = static_cast<std::uint8_t>(stepIndex);
         hdr[3] = 0;
@@ -337,6 +349,7 @@ void AdpcmEncodeBlock(const std::int16_t* interleavedStereo, std::uint32_t frame
                 nib[i >> 1] = static_cast<std::uint8_t>(nib[i >> 1] | (nibble << 4));
             }
         }
+        if (state) state->stepIndex[ch] = stepIndex;
     }
 }
 
@@ -489,7 +502,17 @@ bool VideoReassembler::OnFragment(const VideoFragment& frag, ReassembledVideo& o
 
     if (frag.frameId > maxActiveFrameId_) {
         for (auto& slot : slots_) {
-            if (slot.active && slot.frameId != frag.frameId) slot.ClearKeepCapacity();
+            if (!slot.active || slot.frameId == frag.frameId) continue;
+            // No descartar un Keyframe en curso por la llegada de un Delta posterior;
+            // tampoco descartar un Keyframe mas reciente por paquetes viejos.
+            if (slot.frameType == VideoFrameType::Keyframe &&
+                frag.frameType == VideoFrameType::Delta &&
+                frag.frameId - slot.frameId < 16) {
+                continue;
+            }
+            if (frag.frameId - slot.frameId >= 2) {
+                slot.ClearKeepCapacity();
+            }
         }
         maxActiveFrameId_ = frag.frameId;
     } else if (frag.frameId < maxActiveFrameId_) {
@@ -497,7 +520,8 @@ bool VideoReassembler::OnFragment(const VideoFragment& frag, ReassembledVideo& o
         for (const auto& slot : slots_) {
             if (slot.active && slot.frameId == frag.frameId) hasSlot = true;
         }
-        if (!hasSlot) return false;
+        if (!hasSlot && frag.frameType != VideoFrameType::Keyframe) return false;
+        if (!hasSlot && maxActiveFrameId_ - frag.frameId >= 16) return false;
     }
 
     Slot* slot = nullptr;
@@ -516,9 +540,15 @@ bool VideoReassembler::OnFragment(const VideoFragment& frag, ReassembledVideo& o
         }
     }
     if (!slot) {
+        // Evitar sobrescribir un Keyframe activo si existe un slot de Delta descartable.
         slot = &slots_[0];
         for (auto& s : slots_) {
-            if (s.frameId < slot->frameId) slot = &s;
+            if (slot->frameType == VideoFrameType::Keyframe &&
+                s.frameType == VideoFrameType::Delta) {
+                slot = &s;
+            } else if (slot->frameType == s.frameType && s.frameId < slot->frameId) {
+                slot = &s;
+            }
         }
         slot->ClearKeepCapacity();
     }
@@ -582,7 +612,9 @@ bool VideoReassembler::OnFragment(const VideoFragment& frag, ReassembledVideo& o
     out.codec = slot->codec;
     out.crc32c = slot->crc32c;
     out.rawPayload.swap(decodeScratch_);
-    lastCompletedFrameId_ = slot->frameId;
+    if (slot->frameType == VideoFrameType::Keyframe || slot->baseFrameId == lastCompletedFrameId_) {
+        lastCompletedFrameId_ = slot->frameId;
+    }
     slot->ClearKeepCapacity();
     return true;
 }

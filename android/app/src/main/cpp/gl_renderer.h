@@ -37,6 +37,7 @@ public:
     void SetShaderCacheInfo(const std::string& cacheDir, const std::string& appVersion);
     bool TryRequestRender();
     void ClearRenderRequest();
+    bool HasFrame() const noexcept;
     // Coordenadas normalizadas [0..1] desde esquina superior izquierda de la vista GL.
     void SetScreenRects(
         float topL, float topT, float topR, float topB,

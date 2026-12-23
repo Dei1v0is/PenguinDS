@@ -559,6 +559,15 @@ bool Emulator::InitConsole(std::string& error) {
         }
     }
 
+    // Evita colisiones de direccion MAC en Wi-Fi/Ni-Fi entre Host (slot 0) e invitados (slots 1..7).
+    // Solo se modifica en memoria para invitados (guestIndex > 0); single-player y archivos en disco no cambian.
+    if (localCfg.guestIndex > 0) {
+        auto& fwHeader = args.Firmware.GetHeader();
+        fwHeader.MacAddr[5] = static_cast<melonDS::u8>(
+            fwHeader.MacAddr[5] + static_cast<melonDS::u8>(localCfg.guestIndex & 0xFF));
+        fwHeader.UpdateChecksum();
+    }
+
     melonDS::JITArgs jitArgs;
     jitArgs.MaxBlockSize = localCfg.headlessGuest ? 24 : 32;
     jitArgs.LiteralOptimizations = true;
@@ -600,7 +609,7 @@ bool Emulator::InitConsole(std::string& error) {
     rs.TextureCacheMaxEntries = texCacheMaxEntries_;
     rs.TextureCacheRecycleMaxEntries = texCacheRecycleMaxEntries_;
     rs.AllowParallelBands = localCfg.headlessGuest ? false : (GetFastCoreCount() >= 4);
-    rs.DisablePostProcess = localCfg.disablePostProcess || localCfg.headlessGuest;
+    rs.DisablePostProcess = localCfg.disablePostProcess;
     nds->GetRenderer().SetRenderSettings(rs);
     adaptiveLevel_ = 0;
     adaptiveSlowFrames_ = 0;
@@ -942,7 +951,7 @@ void Emulator::ApplyRendererAndAudioSettings(const Config& localCfg, int adaptiv
     rs.TextureCacheMaxEntries = texCacheMaxEntries_;
     rs.TextureCacheRecycleMaxEntries = texCacheRecycleMaxEntries_;
     rs.AllowParallelBands = localCfg.headlessGuest ? false : (GetFastCoreCount() >= 4);
-    rs.DisablePostProcess = localCfg.disablePostProcess || localCfg.headlessGuest;
+    rs.DisablePostProcess = localCfg.disablePostProcess;
     nds_->GetRenderer().SetRenderSettings(rs);
 
     const bool hostMix = !delegateAudioSpu_.load(std::memory_order_acquire);
@@ -1275,14 +1284,26 @@ void Emulator::RunOneFrame() {
     if (audioActive_.load(std::memory_order_relaxed)) {
         const int queued = nds_->SPU.GetOutputSize();
         audioQueuedFrames_.store(queued, std::memory_order_relaxed);
-        double desired = 1.0;
-        if (!fastForwardNow) {
-            const double error = std::clamp(
-                (queued - audioTargetFrames) / static_cast<double>(audioTargetFrames), -1.0, 1.0);
-            desired = 1.0 + error * kAudioMaxSkew;
+        bool isGuest = false;
+        {
+            std::lock_guard<std::mutex> lk(configMutex_);
+            isGuest = cfg_.headlessGuest;
         }
-        audioSkew_ += (desired - audioSkew_) * kAudioSkewSmoothing;
-        nds_->SPU.SetOutputSkew(audioSkew_);
+        if (!isGuest) {
+            double desired = 1.0;
+            if (!fastForwardNow) {
+                const double error = std::clamp(
+                    (queued - audioTargetFrames) / static_cast<double>(audioTargetFrames), -1.0, 1.0);
+                desired = 1.0 + error * kAudioMaxSkew;
+            }
+            audioSkew_ += (desired - audioSkew_) * kAudioSkewSmoothing;
+            nds_->SPU.SetOutputSkew(audioSkew_);
+        } else if (audioSkew_ != 1.0) {
+            // Los invitados LAN drenan bloques exactos de 960 muestras @ 48 kHz: mantener skew=1.0
+            // evita desentonacion y saltos de TrimOutput por desfase del buffer objetivo.
+            audioSkew_ = 1.0;
+            nds_->SPU.SetOutputSkew(1.0);
+        }
 
         // Red de seguridad si aun asi se llena (p. ej. avance rapido o pausa del hilo de audio).
         if (queued > audioTrimThresholdFrames) {

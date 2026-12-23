@@ -3,12 +3,10 @@ package com.penguinds.emu.ui.settings
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,20 +15,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -58,8 +49,16 @@ import com.penguinds.emu.data.MultiplayerPlatformHelper
 import com.penguinds.emu.data.MultiplayerRole
 import com.penguinds.emu.data.PenguinDSConfig
 import com.penguinds.emu.data.VideoFilterMode
+import com.penguinds.emu.ui.theme.PenguinDSBadge
+import com.penguinds.emu.ui.theme.PenguinDSBadgeTone
+import com.penguinds.emu.ui.theme.PenguinDSButtonShape
 import com.penguinds.emu.ui.theme.PenguinDSCard
+import com.penguinds.emu.ui.theme.PenguinDSDestructiveButton
+import com.penguinds.emu.ui.theme.PenguinDSDimens
+import com.penguinds.emu.ui.theme.PenguinDSListRow
 import com.penguinds.emu.ui.theme.PenguinDSMaxWidthContainer
+import com.penguinds.emu.ui.theme.PenguinDSPrimaryButton
+import com.penguinds.emu.ui.theme.PenguinDSSecondaryButton
 import com.penguinds.emu.ui.theme.PenguinDSSpacing
 import com.penguinds.emu.ui.theme.PenguinDSTheme
 import kotlinx.coroutines.Dispatchers
@@ -69,7 +68,8 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 
 // Pantalla de Multijugador 100% OFFLINE (LAN / Wi-Fi 5 GHz / Hotspot local).
-// Restriccion de diseno obligatoria: SIN iconos, vectores, emojis ni drawables decorativos.
+// Usa SettingsScaffold (misma barra azul PenguinDSTopBar y estilo que el resto de Ajustes).
+// Dentro del panel no hay iconos, vectores, emojis ni drawables decorativos.
 @Composable
 fun MultiplayerSettingsScreen(
     config: PenguinDSConfig,
@@ -78,36 +78,9 @@ fun MultiplayerSettingsScreen(
     onLaunchClientSession: (hostIp: String, roomId: Long) -> Unit,
     onNavigateBack: () -> Unit,
 ) {
-    Scaffold(
-        topBar = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
-                    .statusBarsPadding(),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = PenguinDSSpacing.md, vertical = PenguinDSSpacing.sm),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.md),
-                ) {
-                    TextButton(onClick = onNavigateBack) {
-                        Text(
-                            text = stringResource(id = R.string.mp_action_back),
-                            style = MaterialTheme.typography.labelLarge,
-                        )
-                    }
-                    Text(
-                        text = stringResource(id = R.string.settings_cat_multiplayer),
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
-            }
-        },
+    SettingsScaffold(
+        title = stringResource(id = R.string.settings_cat_multiplayer),
+        onNavigateBack = onNavigateBack,
     ) { innerPadding ->
         MultiplayerSettingsPane(
             contentPadding = settingsContentPadding(innerPadding),
@@ -120,7 +93,6 @@ fun MultiplayerSettingsScreen(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MultiplayerSettingsPane(
     contentPadding: PaddingValues,
@@ -227,35 +199,60 @@ fun MultiplayerSettingsPane(
         else -> stringResource(id = R.string.mp_thermal_normal)
     }
 
+    val roleOptions = listOf(
+        MultiplayerRole.SINGLE to stringResource(id = R.string.mp_role_single),
+        MultiplayerRole.HOST to stringResource(id = R.string.mp_role_host),
+        MultiplayerRole.CLIENT to stringResource(id = R.string.mp_role_client),
+    )
+
+    val guestOptions = (1..7).map { count ->
+        val label = if (count == 1) {
+            stringResource(id = R.string.mp_guest_option_singular, count, count + 1)
+        } else {
+            stringResource(id = R.string.mp_guest_option_plural, count, count + 1)
+        }
+        count to label
+    }
+
+    val profileOptions = listOf(
+        MultiplayerNetProfile.LIGHT to stringResource(id = R.string.mp_profile_light),
+        MultiplayerNetProfile.BALANCED to stringResource(id = R.string.mp_profile_balanced),
+        MultiplayerNetProfile.HIGH_QUALITY to stringResource(id = R.string.mp_profile_high),
+    )
+
+    val filterOptions = listOf(
+        VideoFilterMode.LINEAR to stringResource(id = R.string.settings_video_filter_linear),
+        VideoFilterMode.NEAREST to stringResource(id = R.string.settings_video_filter_nearest),
+    )
+
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = contentPadding,
-        verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.md),
+        verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.lg),
     ) {
         // 1. Resumen de hardware y recomendacion en texto plano (sin bloqueos ni modo Auto)
         item {
             PenguinDSMaxWidthContainer {
                 PenguinDSCard {
+                    SettingsSectionHeader(title = stringResource(id = R.string.mp_section_offline_lan))
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(PenguinDSSpacing.lg),
-                        verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.xs),
+                            .padding(
+                                start = PenguinDSDimens.RowHorizontalPadding,
+                                end = PenguinDSDimens.RowHorizontalPadding,
+                                bottom = PenguinDSSpacing.lg,
+                            ),
+                        verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
                     ) {
                         Text(
-                            text = stringResource(id = R.string.mp_section_offline_lan),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
                             text = stringResource(id = R.string.mp_offline_description),
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Spacer(modifier = Modifier.height(PenguinDSSpacing.xs))
                         Text(
                             text = recommendationLine,
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = PenguinDSTheme.colors.accent,
                         )
                         Text(
@@ -281,205 +278,118 @@ fun MultiplayerSettingsPane(
             }
         }
 
-        // 2. Selector de rol (Individual / Host / Cliente)
+        // 2. Rol de sesion (lista desplegable con las 3 opciones)
         item {
             PenguinDSMaxWidthContainer {
                 PenguinDSCard {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(PenguinDSSpacing.lg),
-                        verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
-                    ) {
-                        Text(
-                            text = stringResource(id = R.string.mp_section_role),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
-                            verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.xs),
-                        ) {
-                            PlainSelectButton(
-                                label = stringResource(id = R.string.mp_role_single),
-                                selected = config.mpRole == MultiplayerRole.SINGLE,
-                                onClick = { viewModel?.setMpRole(MultiplayerRole.SINGLE) },
-                            )
-                            PlainSelectButton(
-                                label = stringResource(id = R.string.mp_role_host),
-                                selected = config.mpRole == MultiplayerRole.HOST,
-                                onClick = { viewModel?.setMpRole(MultiplayerRole.HOST) },
-                            )
-                            PlainSelectButton(
-                                label = stringResource(id = R.string.mp_role_client),
-                                selected = config.mpRole == MultiplayerRole.CLIENT,
-                                onClick = { viewModel?.setMpRole(MultiplayerRole.CLIENT) },
-                            )
-                        }
-                    }
+                    PlainDropdownRow(
+                        title = stringResource(id = R.string.mp_section_role),
+                        options = roleOptions,
+                        selected = config.mpRole,
+                        showDivider = false,
+                        onSelect = { viewModel?.setMpRole(it) },
+                    )
                 }
             }
         }
 
-        // 3. Configuracion de Anfitrion (Host): selector libre 1..7 invitados + perfiles + estado de sala
+        // 3. Configuracion de Host (listas desplegables + switches + botones alineados)
         if (config.mpRole == MultiplayerRole.HOST) {
             item {
                 PenguinDSMaxWidthContainer {
                     PenguinDSCard {
+                        SettingsSectionHeader(title = stringResource(id = R.string.mp_section_host_config))
+
+                        val guestCount = config.mpGuestCount.coerceIn(1, 7)
+                        PlainDropdownRow(
+                            title = stringResource(id = R.string.mp_guest_count_title),
+                            options = guestOptions,
+                            selected = guestCount,
+                            supportingText = stringResource(id = R.string.mp_guest_count_hint),
+                            showDivider = true,
+                            onSelect = { viewModel?.setMpGuestCount(it) },
+                        )
+
+                        PlainDropdownRow(
+                            title = stringResource(id = R.string.mp_profile_title),
+                            options = profileOptions,
+                            selected = config.mpNetProfile,
+                            showDivider = true,
+                            onSelect = { viewModel?.setMpNetProfile(it) },
+                        )
+
+                        SettingsSwitchItem(
+                            title = stringResource(id = R.string.mp_delegate_audio_title),
+                            subtitle = stringResource(id = R.string.mp_delegate_audio_sub),
+                            checked = config.mpDelegateAudioSpu,
+                            wrapText = true,
+                            showDivider = true,
+                            onCheckedChange = { viewModel?.setMpDelegateAudioSpu(it) },
+                        )
+
+                        SettingsSwitchItem(
+                            title = stringResource(id = R.string.mp_adaptive_skip_title),
+                            subtitle = stringResource(id = R.string.mp_adaptive_skip_sub),
+                            checked = config.mpAdaptiveGuestSkip,
+                            wrapText = true,
+                            showDivider = true,
+                            onCheckedChange = { viewModel?.setMpAdaptiveGuestSkip(it) },
+                        )
+
+                        SettingsSwitchItem(
+                            title = stringResource(id = R.string.mp_allow_save_transfer_title),
+                            subtitle = stringResource(id = R.string.mp_allow_save_transfer_sub),
+                            checked = config.mpAllowSaveTransfer,
+                            wrapText = true,
+                            showDivider = true,
+                            onCheckedChange = { viewModel?.setMpAllowSaveTransfer(it) },
+                        )
+
+                        SettingsClickItem(
+                            title = stringResource(id = R.string.mp_action_pick_rom),
+                            subtitle = if (!config.mpLastRomName.isNullOrBlank()) {
+                                config.mpLastRomName
+                            } else {
+                                stringResource(id = R.string.mp_rom_none)
+                            },
+                            showDivider = true,
+                            trailing = {
+                                PenguinDSBadge(
+                                    text = stringResource(id = R.string.mp_action_change),
+                                    tone = PenguinDSBadgeTone.NEUTRAL,
+                                )
+                            },
+                            onClick = { romPicker.launch(arrayOf("*/*")) },
+                        )
+
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(PenguinDSSpacing.lg),
-                            verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.md),
+                                .padding(PenguinDSDimens.RowHorizontalPadding),
+                            verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
                         ) {
-                            Text(
-                                text = stringResource(id = R.string.mp_section_host_config),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-
-                            val guestCount = config.mpGuestCount.coerceIn(1, 7)
-                            Column(verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.xs)) {
-                                Text(
-                                    text = stringResource(
-                                        id = R.string.mp_guest_count_summary,
-                                        guestCount,
-                                        guestCount + 1,
-                                    ),
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                Text(
-                                    text = stringResource(id = R.string.mp_guest_count_hint),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
-                                ) {
-                                    OutlinedButton(
-                                        onClick = { viewModel?.setMpGuestCount((guestCount - 1).coerceIn(1, 7)) },
-                                        enabled = guestCount > 1,
-                                    ) {
-                                        Text(text = "-")
+                            PenguinDSPrimaryButton(
+                                text = stringResource(id = R.string.mp_action_start_host),
+                                onClick = {
+                                    val uri = config.mpLastRomUri
+                                    val name = config.mpLastRomName
+                                    if (!uri.isNullOrBlank() && !name.isNullOrBlank()) {
+                                        onLaunchHostRoom(uri, name)
+                                    } else {
+                                        statusMessage = context.getString(R.string.mp_error_pick_rom_first)
                                     }
-                                    Text(
-                                        text = "$guestCount",
-                                        style = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Monospace),
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.padding(horizontal = PenguinDSSpacing.sm),
-                                    )
-                                    OutlinedButton(
-                                        onClick = { viewModel?.setMpGuestCount((guestCount + 1).coerceIn(1, 7)) },
-                                        enabled = guestCount < 7,
-                                    ) {
-                                        Text(text = "+")
-                                    }
-                                }
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.xs),
-                                    verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.xs),
-                                ) {
-                                    for (n in 1..7) {
-                                        PlainSelectButton(
-                                            label = "$n",
-                                            selected = guestCount == n,
-                                            onClick = { viewModel?.setMpGuestCount(n) },
-                                        )
-                                    }
-                                }
-                            }
-
-                            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
-
-                            Column(verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.xs)) {
-                                Text(
-                                    text = stringResource(id = R.string.mp_profile_title),
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                )
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.xs),
-                                    verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.xs),
-                                ) {
-                                    PlainSelectButton(
-                                        label = stringResource(id = R.string.mp_profile_light),
-                                        selected = config.mpNetProfile == MultiplayerNetProfile.LIGHT,
-                                        onClick = { viewModel?.setMpNetProfile(MultiplayerNetProfile.LIGHT) },
-                                    )
-                                    PlainSelectButton(
-                                        label = stringResource(id = R.string.mp_profile_balanced),
-                                        selected = config.mpNetProfile == MultiplayerNetProfile.BALANCED,
-                                        onClick = { viewModel?.setMpNetProfile(MultiplayerNetProfile.BALANCED) },
-                                    )
-                                    PlainSelectButton(
-                                        label = stringResource(id = R.string.mp_profile_high),
-                                        selected = config.mpNetProfile == MultiplayerNetProfile.HIGH_QUALITY,
-                                        onClick = { viewModel?.setMpNetProfile(MultiplayerNetProfile.HIGH_QUALITY) },
-                                    )
-                                }
-                            }
-
-                            PlainSwitchRow(
-                                title = stringResource(id = R.string.mp_delegate_audio_title),
-                                subtitle = stringResource(id = R.string.mp_delegate_audio_sub),
-                                checked = config.mpDelegateAudioSpu,
-                                onCheckedChange = { viewModel?.setMpDelegateAudioSpu(it) },
-                            )
-                            PlainSwitchRow(
-                                title = stringResource(id = R.string.mp_adaptive_skip_title),
-                                subtitle = stringResource(id = R.string.mp_adaptive_skip_sub),
-                                checked = config.mpAdaptiveGuestSkip,
-                                onCheckedChange = { viewModel?.setMpAdaptiveGuestSkip(it) },
-                            )
-                            PlainSwitchRow(
-                                title = stringResource(id = R.string.mp_allow_save_transfer_title),
-                                subtitle = stringResource(id = R.string.mp_allow_save_transfer_sub),
-                                checked = config.mpAllowSaveTransfer,
-                                onCheckedChange = { viewModel?.setMpAllowSaveTransfer(it) },
-                            )
-
-                            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
-
-                            Text(
-                                text = if (!config.mpLastRomName.isNullOrBlank()) {
-                                    stringResource(id = R.string.mp_rom_selected, config.mpLastRomName)
-                                } else {
-                                    stringResource(id = R.string.mp_rom_none)
                                 },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.fillMaxWidth(),
                             )
-
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
-                                verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.xs),
-                            ) {
-                                OutlinedButton(onClick = { romPicker.launch(arrayOf("*/*")) }) {
-                                    Text(text = stringResource(id = R.string.mp_action_pick_rom))
-                                }
-                                Button(
+                            if (hostStatus.running) {
+                                PenguinDSDestructiveButton(
+                                    text = stringResource(id = R.string.mp_action_stop_host),
+                                    tonal = true,
                                     onClick = {
-                                        val uri = config.mpLastRomUri
-                                        val name = config.mpLastRomName
-                                        if (!uri.isNullOrBlank() && !name.isNullOrBlank()) {
-                                            onLaunchHostRoom(uri, name)
-                                        } else {
-                                            statusMessage = context.getString(R.string.mp_error_pick_rom_first)
-                                        }
+                                        scope.launch(Dispatchers.IO) { bridge?.mpStopHost() }
                                     },
-                                ) {
-                                    Text(text = stringResource(id = R.string.mp_action_start_host))
-                                }
-                                if (hostStatus.running) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            scope.launch(Dispatchers.IO) { bridge?.mpStopHost() }
-                                        },
-                                    ) {
-                                        Text(text = stringResource(id = R.string.mp_action_stop_host))
-                                    }
-                                }
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
                             }
                         }
                     }
@@ -490,16 +400,17 @@ fun MultiplayerSettingsPane(
             item {
                 PenguinDSMaxWidthContainer {
                     PenguinDSCard {
+                        SettingsSectionHeader(title = stringResource(id = R.string.mp_section_room_status))
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(PenguinDSSpacing.lg),
+                                .padding(
+                                    start = PenguinDSDimens.RowHorizontalPadding,
+                                    end = PenguinDSDimens.RowHorizontalPadding,
+                                    bottom = PenguinDSSpacing.lg,
+                                ),
                             verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.xs),
                         ) {
-                            Text(
-                                text = stringResource(id = R.string.mp_section_room_status),
-                                style = MaterialTheme.typography.titleMedium,
-                            )
                             Text(
                                 text = if (hostStatus.running) {
                                     stringResource(
@@ -537,16 +448,18 @@ fun MultiplayerSettingsPane(
             item {
                 PenguinDSMaxWidthContainer {
                     PenguinDSCard {
+                        SettingsSectionHeader(title = stringResource(id = R.string.mp_section_client_config))
+
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(PenguinDSSpacing.lg),
-                            verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.md),
+                                .padding(
+                                    start = PenguinDSDimens.RowHorizontalPadding,
+                                    end = PenguinDSDimens.RowHorizontalPadding,
+                                    bottom = PenguinDSSpacing.md,
+                                ),
+                            verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
                         ) {
-                            Text(
-                                text = stringResource(id = R.string.mp_section_client_config),
-                                style = MaterialTheme.typography.titleMedium,
-                            )
                             OutlinedTextField(
                                 value = hostIpInput,
                                 onValueChange = {
@@ -556,28 +469,29 @@ fun MultiplayerSettingsPane(
                                 label = { Text(text = stringResource(id = R.string.mp_host_ip_label)) },
                                 placeholder = { Text(text = "192.168.43.1") },
                                 singleLine = true,
+                                shape = PenguinDSButtonShape,
                                 modifier = Modifier.fillMaxWidth(),
                             )
-                            FlowRow(
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
-                                verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.xs),
                             ) {
-                                OutlinedButton(
+                                PenguinDSSecondaryButton(
+                                    text = if (isScanning) {
+                                        stringResource(id = R.string.mp_scanning)
+                                    } else {
+                                        stringResource(id = R.string.mp_action_scan_lan)
+                                    },
+                                    outlined = true,
+                                    enabled = !isScanning,
                                     onClick = {
                                         statusMessage = ""
                                         isScanning = true
                                     },
-                                    enabled = !isScanning,
-                                ) {
-                                    Text(
-                                        text = if (isScanning) {
-                                            stringResource(id = R.string.mp_scanning)
-                                        } else {
-                                            stringResource(id = R.string.mp_action_scan_lan)
-                                        },
-                                    )
-                                }
-                                Button(
+                                    modifier = Modifier.weight(1f),
+                                )
+                                PenguinDSPrimaryButton(
+                                    text = stringResource(id = R.string.mp_action_connect),
                                     onClick = {
                                         val target = hostIpInput.trim()
                                         if (target.isNotEmpty()) {
@@ -587,83 +501,74 @@ fun MultiplayerSettingsPane(
                                             statusMessage = context.getString(R.string.mp_error_enter_ip)
                                         }
                                     },
-                                ) {
-                                    Text(text = stringResource(id = R.string.mp_action_connect))
-                                }
-                                if (clientStatus.state == 3) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            scope.launch(Dispatchers.IO) {
-                                                bridge?.mpDisconnectClient(config.mpWantSaveOnLeave)
-                                            }
-                                        },
-                                    ) {
-                                        Text(text = stringResource(id = R.string.mp_action_disconnect))
-                                    }
-                                }
-                            }
-
-                            if (discoveredRooms.isNotEmpty()) {
-                                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
-                                Text(
-                                    text = stringResource(id = R.string.mp_discovered_rooms),
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                    modifier = Modifier.weight(1f),
                                 )
-                                discoveredRooms.forEach { room ->
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                    ) {
-                                        Text(
-                                            text = "${room.hostIp} | libres: ${room.freeSlots} | KF ${room.keyframeMs} ms",
-                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        TextButton(
+                            }
+                            if (clientStatus.state == 3) {
+                                PenguinDSDestructiveButton(
+                                    text = stringResource(id = R.string.mp_action_disconnect),
+                                    tonal = true,
+                                    onClick = {
+                                        scope.launch(Dispatchers.IO) {
+                                            bridge?.mpDisconnectClient(config.mpWantSaveOnLeave)
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+
+                        if (discoveredRooms.isNotEmpty()) {
+                            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                            SettingsSectionHeader(title = stringResource(id = R.string.mp_discovered_rooms))
+                            discoveredRooms.forEachIndexed { idx, room ->
+                                PenguinDSListRow(
+                                    title = room.hostIp,
+                                    subtitle = "Libres: ${room.freeSlots} | KF ${room.keyframeMs} ms",
+                                    showDivider = idx < discoveredRooms.lastIndex,
+                                    trailing = {
+                                        PenguinDSSecondaryButton(
+                                            text = stringResource(id = R.string.mp_action_join),
                                             onClick = {
                                                 viewModel?.setMpLastHostIp(room.hostIp)
                                                 onLaunchClientSession(room.hostIp, room.roomId)
                                             },
-                                        ) {
-                                            Text(text = stringResource(id = R.string.mp_action_join))
-                                        }
-                                    }
-                                }
+                                        )
+                                    },
+                                )
                             }
+                        }
 
-                            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
 
-                            Text(
-                                text = stringResource(id = R.string.mp_client_local_render_title),
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                            )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.xs),
+                        PlainDropdownRow(
+                            title = stringResource(id = R.string.mp_client_local_render_title),
+                            options = filterOptions,
+                            selected = config.videoFilter,
+                            showDivider = true,
+                            onSelect = { viewModel?.setVideoFilter(it) },
+                        )
+
+                        SettingsSwitchItem(
+                            title = stringResource(id = R.string.mp_want_save_leave_title),
+                            subtitle = stringResource(id = R.string.mp_want_save_leave_sub),
+                            checked = config.mpWantSaveOnLeave,
+                            wrapText = true,
+                            showDivider = clientStatus.state > 0 || clientStatus.lastError.isNotBlank(),
+                            onCheckedChange = { viewModel?.setMpWantSaveOnLeave(it) },
+                        )
+
+                        if (clientStatus.state > 0 || clientStatus.lastError.isNotBlank()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(PenguinDSDimens.RowHorizontalPadding),
+                                verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.xs),
                             ) {
-                                PlainSelectButton(
-                                    label = stringResource(id = R.string.settings_video_filter_nearest),
-                                    selected = config.videoFilter == VideoFilterMode.NEAREST,
-                                    onClick = { viewModel?.setVideoFilter(VideoFilterMode.NEAREST) },
-                                )
-                                PlainSelectButton(
-                                    label = stringResource(id = R.string.settings_video_filter_linear),
-                                    selected = config.videoFilter == VideoFilterMode.LINEAR,
-                                    onClick = { viewModel?.setVideoFilter(VideoFilterMode.LINEAR) },
-                                )
-                            }
-                            PlainSwitchRow(
-                                title = stringResource(id = R.string.mp_want_save_leave_title),
-                                subtitle = stringResource(id = R.string.mp_want_save_leave_sub),
-                                checked = config.mpWantSaveOnLeave,
-                                onCheckedChange = { viewModel?.setMpWantSaveOnLeave(it) },
-                            )
-
-                            if (clientStatus.state > 0 || clientStatus.lastError.isNotBlank()) {
-                                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
                                 Text(
                                     text = "Estado: ${clientStatus.state} | Host: ${clientStatus.hostIp.ifBlank { "-" }} | P${clientStatus.slot + 1} | ${"%.1f".format(clientStatus.rttMs)} ms | ${"%.1f".format(clientStatus.videoFps)} fps | ${"%.0f".format(clientStatus.kbps)} kbps | ${if (clientStatus.audioDelegatedSpu) "SPU" else "ADPCM"}",
                                     style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 if (clientStatus.lastError.isNotBlank()) {
                                     Text(
@@ -682,69 +587,85 @@ fun MultiplayerSettingsPane(
         if (statusMessage.isNotBlank()) {
             item {
                 PenguinDSMaxWidthContainer {
-                    Text(
-                        text = statusMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = PenguinDSSpacing.sm),
-                    )
+                    PenguinDSCard {
+                        Text(
+                            text = statusMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(PenguinDSDimens.RowHorizontalPadding),
+                        )
+                    }
                 }
             }
         }
-    }
-}
 
-@Composable
-private fun PlainSelectButton(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    val bg = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface
-    val fg = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
-    val border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-    Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = bg,
-        border = border,
-        onClick = onClick,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelLarge,
-            color = fg,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-        )
-    }
-}
-
-@Composable
-private fun PlainSwitchRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.md),
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        item {
+            Spacer(modifier = Modifier.height(PenguinDSSpacing.xs))
         }
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
+    }
+}
+
+@Composable
+private fun <T> PlainDropdownRow(
+    title: String,
+    options: List<Pair<T, String>>,
+    selected: T,
+    showDivider: Boolean,
+    supportingText: String? = null,
+    onSelect: (T) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val selectedLabel = options.firstOrNull { it.first == selected }?.second
+        ?: options.firstOrNull()?.second.orEmpty()
+    val selectedSuffix = stringResource(id = R.string.mp_selected_suffix)
+
+    Box(modifier = Modifier.fillMaxWidth()) {
+        PenguinDSListRow(
+            title = title,
+            subtitle = if (supportingText.isNullOrBlank()) {
+                selectedLabel
+            } else {
+                "$selectedLabel\n$supportingText"
+            },
+            titleMaxLines = 2,
+            subtitleMaxLines = 4,
+            showDivider = showDivider,
+            trailing = {
+                PenguinDSBadge(
+                    text = stringResource(id = R.string.mp_action_change),
+                    tone = PenguinDSBadgeTone.BRAND,
+                )
+            },
+            onClick = { expanded = true },
         )
+
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier.background(MaterialTheme.colorScheme.surface),
+        ) {
+            options.forEach { (value, label) ->
+                val isSelected = value == selected
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = if (isSelected) "$label $selectedSuffix" else label,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            color = if (isSelected) {
+                                PenguinDSTheme.colors.accent
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                        )
+                    },
+                    onClick = {
+                        expanded = false
+                        onSelect(value)
+                    },
+                )
+            }
+        }
     }
 }

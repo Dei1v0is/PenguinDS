@@ -86,14 +86,16 @@ struct JniThreadAttacher {
 // Se llama desde el hilo de emulacion al terminar cada frame presentado.
 void OnFrameReady(const uint32_t* top, const uint32_t* bottom) {
     g_glRenderer.SubmitFrame(top, bottom);
-    if (!g_glRenderer.TryRequestRender()) return;
-
     std::lock_guard<std::mutex> lk(g_renderTargetMutex);
     if (!g_renderTarget || !g_requestRenderMid) return;
+    if (!g_glRenderer.TryRequestRender()) return;
 
     thread_local JniThreadAttacher attacher;
     JNIEnv* env = attacher.Get();
-    if (!env) return;
+    if (!env) {
+        g_glRenderer.ClearRenderRequest();
+        return;
+    }
 
     env->CallVoidMethod(g_renderTarget, g_requestRenderMid);
     if (env->ExceptionCheck()) env->ExceptionClear();
@@ -102,14 +104,16 @@ void OnFrameReady(const uint32_t* top, const uint32_t* bottom) {
 // Se llama desde el hilo de red del Thin-Client al reconstruir un frame RGB565.
 void OnRemoteFrame565Ready(const uint8_t* frame565) {
     g_glRenderer.SubmitFrameRgb565(frame565);
-    if (!g_glRenderer.TryRequestRender()) return;
-
     std::lock_guard<std::mutex> lk(g_renderTargetMutex);
     if (!g_renderTarget || !g_requestRenderMid) return;
+    if (!g_glRenderer.TryRequestRender()) return;
 
     thread_local JniThreadAttacher attacher;
     JNIEnv* env = attacher.Get();
-    if (!env) return;
+    if (!env) {
+        g_glRenderer.ClearRenderRequest();
+        return;
+    }
 
     env->CallVoidMethod(g_renderTarget, g_requestRenderMid);
     if (env->ExceptionCheck()) env->ExceptionClear();
@@ -652,6 +656,11 @@ Java_com_penguinds_emu_NativeBridge_setRenderTarget(JNIEnv* env, jobject, jobjec
     }
 
     g_renderTarget = env->NewGlobalRef(target);
+    g_glRenderer.ClearRenderRequest();
+    if (g_glRenderer.HasFrame() && g_glRenderer.TryRequestRender()) {
+        env->CallVoidMethod(g_renderTarget, g_requestRenderMid);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
 }
 
 JNIEXPORT void JNICALL
@@ -704,9 +713,14 @@ Java_com_penguinds_emu_NativeBridge_start(JNIEnv*, jobject) {
             std::lock_guard<std::mutex> lk(g_mpMutex);
             if (g_mpClient) {
                 penguinds::OfflineClientSession* cli = g_mpClient.get();
-                g_audio->StartExternal([cli](int16_t* out, int frames) {
-                    cli->ReadAudio(out, frames);
-                });
+                g_audio->StartExternal(
+                    [cli](int16_t* out, int frames) {
+                        cli->ReadAudio(out, frames);
+                    },
+                    static_cast<int>(penguinds::kAudioSampleRate),
+                    [cli](int actualRate) {
+                        cli->SetOutputSampleRate(actualRate);
+                    });
             }
         }
         return;
@@ -740,9 +754,14 @@ Java_com_penguinds_emu_NativeBridge_resume(JNIEnv*, jobject) {
             std::lock_guard<std::mutex> lk(g_mpMutex);
             if (g_mpClient) {
                 penguinds::OfflineClientSession* cli = g_mpClient.get();
-                g_audio->StartExternal([cli](int16_t* out, int frames) {
-                    cli->ReadAudio(out, frames);
-                });
+                g_audio->StartExternal(
+                    [cli](int16_t* out, int frames) {
+                        cli->ReadAudio(out, frames);
+                    },
+                    static_cast<int>(penguinds::kAudioSampleRate),
+                    [cli](int actualRate) {
+                        cli->SetOutputSampleRate(actualRate);
+                    });
             }
         }
         return;
@@ -898,7 +917,10 @@ Java_com_penguinds_emu_NativeBridge_mpStartHost(
     }
 
     uint32_t rawSize = 0;
-    auto rawBuf = ReadWholeFd(fd, rawSize, true);
+    // MAP_PRIVATE con PROT_READ|PROT_WRITE: las paginas fisicas del archivo se comparten
+    // sin modificar el .nds en disco y permiten que melonDS re-encripte la secure area (0x4000)
+    // o parchee DLDI via Copy-On-Write sin provocar SIGSEGV (SEGV_ACCERR).
+    auto rawBuf = ReadWholeFd(fd, rawSize, false);
     close(fd);
     if (!rawBuf) return env->NewStringUTF("No se pudo leer la ROM compartida");
 

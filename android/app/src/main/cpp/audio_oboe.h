@@ -15,6 +15,7 @@ namespace penguinds { class Emulator; }
 class AudioOutput {
 public:
     using ExternalPullCallback = std::function<void(int16_t* out, int frames)>;
+    using SampleRateCallback = std::function<void(int sampleRate)>;
 
     AudioOutput();
     ~AudioOutput();
@@ -23,7 +24,8 @@ public:
     AudioOutput& operator=(const AudioOutput&) = delete;
 
     bool Start(penguinds::Emulator* emu);
-    bool StartExternal(ExternalPullCallback pullCb);
+    bool StartExternal(ExternalPullCallback pullCb, int sampleRate = 48000,
+                       SampleRateCallback onRateChanged = nullptr);
     void Stop();
     void SetVolume(int volumePercent);
     void SetLatencyMode(int latencyMode); // 0=Low, 1=Medium, 2=High

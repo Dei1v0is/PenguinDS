@@ -185,6 +185,7 @@ public:
     void SetLidClosed(bool closed) noexcept;
 
     // Salida de audio Oboe del cliente (lock-free, cero malloc).
+    void SetOutputSampleRate(int sampleRate) noexcept;
     void ReadAudio(std::int16_t* outInterleavedStereo, int frames) noexcept;
 
     ClientStatus GetStatus() const;
@@ -217,8 +218,11 @@ private:
     std::uint16_t hostMediaPort_ = kMediaPort;
     std::uint16_t ctrlSeq_ = 0;
     std::uint32_t inputSeq_ = 0;
-    std::uint32_t lastVideoFrameId_ = 0;
-    std::uint32_t lastAudioSeq_ = 0;
+    std::atomic<std::uint32_t> lastVideoFrameId_{0};
+    std::atomic<std::uint32_t> lastAudioSeq_{0};
+    bool hasAudioSeq_ = false;
+    std::uint32_t expectedAudioSeq_ = 0;
+    bool loggedFirstKf_ = false;
     std::uint32_t pingNonce_ = 0;
     std::int64_t lastPingSentNs_ = 0;
     std::int64_t lastKeyframeReqMs_ = 0;
@@ -235,13 +239,26 @@ private:
     ReassembledVideo reassembled_;
     std::vector<std::uint8_t> frame565_;
 
-    // Ring buffer SPSC para audio Oboe (estereo intercalado).
-    static constexpr std::size_t kAudioRingFrames = 8192;
+    // Ring buffer SPSC para audio Oboe (estereo intercalado, ~341 ms @ 48 kHz = 64 KiB).
+    static constexpr std::size_t kAudioRingFrames = 16384;
+    static constexpr std::size_t kAudioPrefillFrames = 2880;      // 60 ms antes de iniciar salida
+    static constexpr std::size_t kAudioMaxBufferedFrames = 6720;  // 140 ms maximo antes de recortar
     std::vector<std::int16_t> audioRing_;
     std::atomic<std::size_t> audioWrite_{0};
     std::atomic<std::size_t> audioRead_{0};
+    std::atomic<int> outputSampleRate_{static_cast<int>(kAudioSampleRate)};
+    std::atomic<bool> audioPrimed_{false};
+    int audioFadeInRemaining_ = 0;
     std::int16_t lastAudioL_ = 0;
     std::int16_t lastAudioR_ = 0;
+    bool resamplePrimed_ = false;
+    std::int16_t resCurL_ = 0;
+    std::int16_t resCurR_ = 0;
+    std::int16_t resNextL_ = 0;
+    std::int16_t resNextR_ = 0;
+    std::uint32_t resampleFracQ16_ = 0;
+    int spuSmoothL_ = 0;
+    int spuSmoothR_ = 0;
 
     // Estado SPU delegado (solo PSG/ruido cuando Host activa delegateAudioSpu).
     std::mutex spuMutex_;

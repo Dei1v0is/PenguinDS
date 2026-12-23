@@ -498,7 +498,12 @@
     <string name="mp_role_client">Client</string>
     <string name="mp_section_host_config">Host configuration</string>
     <string name="mp_guest_count_summary">Guests: %1$d (Total: %2$d players - Host + %1$d)</string>
+    <string name="mp_guest_count_title">Guest instances</string>
+    <string name="mp_guest_option_singular">%1$d guest (%2$d players total - Host + %1$d)</string>
+    <string name="mp_guest_option_plural">%1$d guests (%2$d players total - Host + %1$d)</string>
     <string name="mp_guest_count_hint">Only the selected guest instances are allocated in memory and threads.</string>
+    <string name="mp_action_change">Change</string>
+    <string name="mp_selected_suffix">(selected)</string>
     <string name="mp_profile_title">Network and performance profile</string>
     <string name="mp_profile_light">Light (2000 ms KF)</string>
     <string name="mp_profile_balanced">Balanced (1500 ms KF)</string>

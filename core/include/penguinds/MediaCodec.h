@@ -23,9 +23,17 @@ int Lz4Compress(const std::uint8_t* src, std::uint8_t* dst, int srcSize, int dst
                 Lz4HashTable* reusableTable = nullptr) noexcept;
 int Lz4Decompress(const std::uint8_t* src, std::uint8_t* dst, int srcSize, int dstCapacity) noexcept;
 
+// Estado continuo opcional del codificador ADPCM entre bloques de 20 ms.
+// Evita reiniciar stepIndex a 0 en cada frontera (elimina distorsion/zumbido de 50 Hz)
+// manteniendo cada paquete 100% autocontenido en el mismo formato de 968 bytes.
+struct AdpcmEncoderState {
+    std::array<int, 2> stepIndex{0, 0};
+};
+
 // IMA ADPCM 4:1 autocontenido: por canal 4 bytes de cabecera + 480 bytes de nibbles.
 void AdpcmEncodeBlock(const std::int16_t* interleavedStereo, std::uint32_t frames,
-                      std::uint8_t out[kAudioAdpcmBytes]) noexcept;
+                      std::uint8_t out[kAudioAdpcmBytes],
+                      AdpcmEncoderState* state = nullptr) noexcept;
 void AdpcmDecodeBlock(const std::uint8_t in[kAudioAdpcmBytes], std::uint32_t frames,
                       std::int16_t* interleavedStereo) noexcept;
 
@@ -64,7 +72,7 @@ public:
     bool OnFragment(const VideoFragment& frag, ReassembledVideo& out);
 
 private:
-    static constexpr int kSlots = 2;
+    static constexpr int kSlots = 4;
     struct Slot {
         bool active = false;
         std::uint32_t frameId = 0;

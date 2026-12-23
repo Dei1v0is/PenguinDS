@@ -22,6 +22,8 @@ struct AudioOutput::State {
     std::atomic<penguinds::Emulator*> emu{nullptr};
     std::atomic<bool> useExternal{false};
     ExternalPullCallback externalPull;
+    SampleRateCallback externalRateCb;
+    int externalSampleRate = 48000;
     std::atomic<int> volumeScaleQ12{4096};
     std::atomic<bool> fastForward{false};
     int latencyMode = 0;
@@ -114,12 +116,17 @@ bool AudioOutput::OpenLocked(const std::shared_ptr<State>& state) {
         state->callback = std::make_shared<Callback>(state);
     }
 
-    const oboe::PerformanceMode perfMode = (state->latencyMode == 2)
+    const bool isExternal = state->useExternal.load(std::memory_order_acquire);
+    const oboe::PerformanceMode perfMode = (state->latencyMode == 2 || (isExternal && state->latencyMode >= 1))
         ? oboe::PerformanceMode::None
         : oboe::PerformanceMode::LowLatency;
-    // 768 frames at 48 kHz gives a little headroom during heavy maps without
-    // changing the game's output pitch or switching the low-latency AAudio mode.
-    const int burstMultiplier = (state->latencyMode == 0) ? 3 : ((state->latencyMode == 1) ? 4 : 6);
+    // Clientes LAN reciben bloques por Wi-Fi (20 ms): dar mayor margen evita underruns/chasquidos.
+    const int burstMultiplier = isExternal
+        ? ((state->latencyMode == 0) ? 4 : ((state->latencyMode == 1) ? 5 : 7))
+        : ((state->latencyMode == 0) ? 3 : ((state->latencyMode == 1) ? 4 : 6));
+    const int32_t requestedRate = (isExternal && state->externalSampleRate > 0)
+        ? state->externalSampleRate
+        : oboe::kUnspecified;
 
     oboe::AudioStreamBuilder b;
     b.setDirection(oboe::Direction::Output)
@@ -127,9 +134,9 @@ bool AudioOutput::OpenLocked(const std::shared_ptr<State>& state) {
         ->setSharingMode(oboe::SharingMode::Shared)
         ->setFormat(oboe::AudioFormat::I16)
         ->setChannelCount(oboe::ChannelCount::Stereo)
-        // Usar la frecuencia nativa del dispositivo evita SRC por software en Oboe (crujidos/latencia
-        // extra en equipos de 44,1 kHz); blip_buf en el SPU remuestrea directamente a actualRate.
-        ->setSampleRate(oboe::kUnspecified)
+        // En local se usa la frecuencia nativa para evitar SRC extra; en Thin-Client LAN se solicita
+        // 48 kHz (tasa de los paquetes ADPCM del Host) y se notifica la tasa real para remuestreo.
+        ->setSampleRate(requestedRate)
         ->setSampleRateConversionQuality(oboe::SampleRateConversionQuality::Medium)
         ->setUsage(oboe::Usage::Game)
         ->setDataCallback(state->callback)
@@ -147,6 +154,9 @@ bool AudioOutput::OpenLocked(const std::shared_ptr<State>& state) {
     const int32_t capacity = state->stream->getBufferCapacityInFrames();
     if (burst > 0) {
         int32_t desired = burst * burstMultiplier;
+        if (isExternal) {
+            desired = std::max(desired, 1024);
+        }
         if (capacity > 0) {
             desired = std::min(desired, capacity);
             desired = std::max(desired, std::min(burst * 2, capacity));
@@ -178,6 +188,8 @@ bool AudioOutput::OpenLocked(const std::shared_ptr<State>& state) {
             emu->SetAudioSampleRate(actualRate);
         }
         emu->SetAudioActive(true, bufFrames > 0 ? bufFrames : 1024);
+    } else if (isExternal && state->externalRateCb && actualRate >= 16000 && actualRate <= 96000) {
+        state->externalRateCb(actualRate);
     }
     return true;
 }
@@ -221,7 +233,8 @@ void AudioOutput::ReconnectLoop(std::shared_ptr<State> state) {
         {
             std::lock_guard<std::mutex> lk(state->mutex);
             if (state->stopWorker || !state->active ||
-                !state->emu.load(std::memory_order_acquire)) {
+                (!state->emu.load(std::memory_order_acquire) &&
+                 !state->useExternal.load(std::memory_order_acquire))) {
                 skipAttempt = true;
             } else if (state->stream) {
                 opened = true;
@@ -280,6 +293,7 @@ bool AudioOutput::Start(penguinds::Emulator* emu) {
     std::lock_guard<std::mutex> lk(state->mutex);
     state->useExternal.store(false, std::memory_order_release);
     state->externalPull = nullptr;
+    state->externalRateCb = nullptr;
     state->emu.store(emu, std::memory_order_release);
     state->active = emu != nullptr;
     if (!state->active) return false;
@@ -297,11 +311,14 @@ bool AudioOutput::Start(penguinds::Emulator* emu) {
     return OpenLocked(state);
 }
 
-bool AudioOutput::StartExternal(ExternalPullCallback pullCb) {
+bool AudioOutput::StartExternal(ExternalPullCallback pullCb, int sampleRate,
+                                SampleRateCallback onRateChanged) {
     auto state = state_;
     std::lock_guard<std::mutex> lk(state->mutex);
     state->emu.store(nullptr, std::memory_order_release);
     state->externalPull = std::move(pullCb);
+    state->externalRateCb = std::move(onRateChanged);
+    state->externalSampleRate = (sampleRate >= 16000 && sampleRate <= 96000) ? sampleRate : 48000;
     state->useExternal.store(static_cast<bool>(state->externalPull), std::memory_order_release);
     state->active = static_cast<bool>(state->externalPull);
     if (!state->active) return false;
@@ -332,6 +349,7 @@ void AudioOutput::Stop() {
         state->emu.store(nullptr, std::memory_order_release);
         state->useExternal.store(false, std::memory_order_release);
         state->externalPull = nullptr;
+        state->externalRateCb = nullptr;
         state->active = false;
         state->reconnectRequested = false;
         state->stopWorker = true;

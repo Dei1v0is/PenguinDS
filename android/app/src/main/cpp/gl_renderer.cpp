@@ -285,6 +285,11 @@ void GlRenderer::ClearRenderRequest() {
     renderRequestPending_.store(false, std::memory_order_release);
 }
 
+bool GlRenderer::HasFrame() const noexcept {
+    std::lock_guard<std::mutex> lk(const_cast<std::mutex&>(frameMutex_));
+    return hasFrame_;
+}
+
 void GlRenderer::SetFilterLinear(bool linear) {
     filterLinear_.store(linear, std::memory_order_release);
 }
@@ -672,6 +677,10 @@ void GlRenderer::CreateTexture(bool rgb565) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glPixelStorei(GL_UNPACK_ALIGNMENT, rgb565 ? 2 : 4);
     glTexStorage2D(GL_TEXTURE_2D, 1, rgb565 ? GL_RGB565 : GL_RGBA8, kW, kH * 2);
+    const GLenum texErr = glGetError();
+    if (texErr != GL_NO_ERROR) {
+        LOGE("CreateTexture(rgb565=%d) glError=0x%X", rgb565 ? 1 : 0, texErr);
+    }
     glBindTexture(GL_TEXTURE_2D, 0);
     appliedRgb565_ = rgb565;
 }
@@ -820,6 +829,14 @@ int64_t GlRenderer::OnDrawFrame() {
             glTexSubImage2D(
                 GL_TEXTURE_2D, 0, 0, 0, kW, kH * 2,
                 GL_RGBA, GL_UNSIGNED_BYTE, uploadFrame_.data());
+        }
+        static std::atomic<bool> loggedUploadErr{false};
+        if (!loggedUploadErr.load(std::memory_order_relaxed)) {
+            const GLenum err = glGetError();
+            if (err != GL_NO_ERROR) {
+                loggedUploadErr.store(true, std::memory_order_relaxed);
+                LOGE("glTexSubImage2D(rgb565=%d) glError=0x%X", uploadAs565 ? 1 : 0, err);
+            }
         }
     }
 

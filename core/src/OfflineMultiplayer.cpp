@@ -200,6 +200,30 @@ void ConfigureNetworkThread(const char* name) noexcept {
     (void)name;
 #endif
 }
+
+bool SendUdpRetry(int sock, const void* buf, std::size_t len, const sockaddr_in& dst) noexcept {
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        const ssize_t sent = ::sendto(sock, buf, len, 0,
+                                      reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
+        if (sent == static_cast<ssize_t>(len)) return true;
+        if (errno != EAGAIN && errno != EWOULDBLOCK && errno != ENOBUFS && errno != EINTR) {
+            return false;
+        }
+    }
+    return false;
+}
+
+void CountFrame565Stats(const std::uint8_t* frame565, std::uint32_t& outWhite, std::uint32_t& outZero) noexcept {
+    outWhite = 0;
+    outZero = 0;
+    if (!frame565) return;
+    constexpr std::size_t kPx = kProtoScreenW * kProtoScreenH * 2;
+    for (std::size_t i = 0; i < kPx; ++i) {
+        const std::uint16_t p = static_cast<std::uint16_t>(frame565[i * 2] | (frame565[i * 2 + 1] << 8));
+        if (p == 0xFFFFu) ++outWhite;
+        else if (p == 0x0000u) ++outZero;
+    }
+}
 #endif
 
 } // namespace
@@ -280,7 +304,7 @@ struct OfflineHostSession::GuestSlot {
 
     std::int64_t lastRxMs = 0;
     std::uint32_t lastInputSeq = 0;
-    std::uint32_t lastAckVideo = 0;
+    std::atomic<std::uint32_t> lastAckVideo{0};
     std::uint16_t lastAckAudio = 0;
 
     // Triple buffer RGB565 reutilizable sin asignaciones por frame.
@@ -295,14 +319,16 @@ struct OfflineHostSession::GuestSlot {
     Lz4HashTable lz4Table{};
     VideoFragment fragBuf{};
 
-    std::uint32_t nextFrameId = 1;
+    std::atomic<std::uint32_t> nextFrameId{1};
     std::uint32_t baseFrameId = 0;
+    std::atomic<std::uint32_t> lastKeyframeFrameId{0};
     std::int64_t lastKeyframeMs = 0;
     std::atomic<bool> forceKeyframe{true};
+    bool loggedFirstKf = false;
 
     // Audio reutilizable (sin Oboe en Host para invitados).
-    std::int64_t lastAudioSendMs = 0;
     std::uint32_t audioSeq = 0;
+    AdpcmEncoderState adpcmState{};
     std::array<std::int16_t, kAudioBlockFrames * 2> audioPcm{};
     AudioPacket audioPkt{};
 
@@ -325,9 +351,9 @@ struct OfflineHostSession::GuestSlot {
     std::int64_t metricsWindowMs = 0;
     float fps = 0.0f;
     float kbps = 0.0f;
-    std::uint32_t skippedFrames = 0;
+    std::atomic<std::uint32_t> skippedFrames{0};
     std::uint32_t dirtyTilesLast = 0;
-    std::int64_t lastEncodeUs = 0;
+    std::atomic<std::int64_t> lastEncodeUs{0};
 
     void AllocateBuffers() {
         capture565.resize(kFrameBytes);
@@ -344,9 +370,13 @@ struct OfflineHostSession::GuestSlot {
         clientIp.clear();
         clientNonce = 0;
         lastInputSeq = 0;
-        lastAckVideo = 0;
+        lastAckVideo.store(0, std::memory_order_release);
         lastAckAudio = 0;
         baseFrameId = 0;
+        lastKeyframeFrameId.store(0, std::memory_order_release);
+        lastKeyframeMs = 0;
+        loggedFirstKf = false;
+        adpcmState = {};
         forceKeyframe.store(true, std::memory_order_release);
         hasPendingFrame.store(false, std::memory_order_release);
         saveSending = false;
@@ -428,15 +458,16 @@ bool OfflineHostSession::Start(Emulator* hostEmulator, const Config& cfg, std::s
         penguinds::Config gCfg = cfg_.baseEmuConfig;
         gCfg.dataDir = cfg_.dataDir;
         gCfg.headlessGuest = true;
-        gCfg.disablePostProcess = true;
+        gCfg.adaptivePerformance = false;
+        gCfg.disablePostProcess = false;
         gCfg.delegateAudioSpu = cfg_.delegateAudioSpu;
         gCfg.guestIndex = slotId;
         gCfg.lowMemGuest = (cfg_.guestCount >= 3 || sizeof(void*) == 4);
         gCfg.threadedRender = false;
         gCfg.disableEdgeMarking = true;
         gCfg.depth16Bit = true;
-        gCfg.audioInterpolation = 0;
-        gCfg.audioBitDepth = 1; // 10-bit lightweight
+        gCfg.audioInterpolation = 1; // Linear: audio limpio con coste minimo
+        gCfg.audioBitDepth = 2;      // 16-bit limpio (evita aspereza de 10-bit sobre ADPCM)
         gCfg.micSource = MicSource::kSilence;
         gCfg.firmwareUsername = "P" + std::to_string(slotId + 1);
         gCfg.frameSkipMode = FrameSkipMode::kNone;
@@ -459,11 +490,14 @@ bool OfflineHostSession::Start(Emulator* hostEmulator, const Config& cfg, std::s
         GuestSlot* slotRaw = slot.get();
         slot->emu->SetFrameCallback([this, slotRaw](const std::uint32_t* top, const std::uint32_t* bottom) {
             if (!slotRaw->ready.load(std::memory_order_acquire)) return;
-            const std::uint32_t ack = slotRaw->lastAckVideo;
-            const std::uint32_t latest = slotRaw->nextFrameId > 0 ? slotRaw->nextFrameId - 1 : 0;
+            const std::uint32_t ack = slotRaw->lastAckVideo.load(std::memory_order_acquire);
+            const std::uint32_t kfId = slotRaw->lastKeyframeFrameId.load(std::memory_order_acquire);
+            const std::uint32_t nextId = slotRaw->nextFrameId.load(std::memory_order_relaxed);
+            const std::uint32_t latest = nextId > 1 ? nextId - 1 : 0;
             const std::uint32_t unacked = latest > ack ? latest - ack : 0;
-            if (cfg_.adaptiveGuestSkip && (unacked >= 3 || slotRaw->lastEncodeUs > 11000)) {
-                ++slotRaw->skippedFrames;
+            // No activar skip agresivo mientras el cliente aun espera el Keyframe inicial.
+            if (cfg_.adaptiveGuestSkip && kfId > 0 && ack >= kfId && unacked >= 8) {
+                slotRaw->skippedFrames.fetch_add(1, std::memory_order_relaxed);
                 slotRaw->emu->SetClientSkipRequest(true);
                 return;
             }
@@ -473,7 +507,7 @@ bool OfflineHostSession::Start(Emulator* hostEmulator, const Config& cfg, std::s
                 slotRaw->hasPendingFrame.store(true, std::memory_order_release);
                 slotRaw->captureMutex.unlock();
             } else {
-                ++slotRaw->skippedFrames;
+                slotRaw->skippedFrames.fetch_add(1, std::memory_order_relaxed);
             }
         });
 
@@ -672,7 +706,7 @@ void OfflineHostSession::HandleControlPacket(const std::uint8_t* data, std::size
         ok.roomId = roomId_;
         ok.session = session_;
         ok.resumeToken = g.resumeToken;
-        ok.currentFrameId = g.nextFrameId;
+        ok.currentFrameId = g.nextFrameId.load(std::memory_order_relaxed);
         ok.nextAudioSeq = g.audioSeq;
         ok.slot = static_cast<std::uint16_t>(g.slot);
         ok.keyframeMs = static_cast<std::uint16_t>(cfg_.keyframeMs);
@@ -685,15 +719,19 @@ void OfflineHostSession::HandleControlPacket(const std::uint8_t* data, std::size
     g.lastRxMs = nowMs;
 
     if (type == PacketType::JoinConfirm || type == PacketType::Ready) {
+        const bool wasReady = g.ready.load(std::memory_order_acquire);
         g.ctrlAddr = src;
         g.mediaAddr.sin_addr = src.sin_addr;
         g.ready.store(true, std::memory_order_release);
-        g.forceKeyframe.store(true, std::memory_order_release);
+        if (!wasReady) {
+            g.forceKeyframe.store(true, std::memory_order_release);
+            g.adpcmState = {};
+        }
         if (hub_) hub_->SetSlotActive(g.slot, true);
         if (!g.emuStarted && g.emu) {
             g.emu->Start();
             g.emuStarted = true;
-        } else if (g.emu) {
+        } else if (g.emu && !wasReady) {
             g.emu->Resume();
         }
         std::uint8_t readyMask = 1u; // Host P1
@@ -703,10 +741,12 @@ void OfflineHostSession::HandleControlPacket(const std::uint8_t* data, std::size
             }
         }
         StartBody start{};
-        start.firstFrameId = g.nextFrameId;
+        start.firstFrameId = g.nextFrameId.load(std::memory_order_relaxed);
         start.readyMask = readyMask;
         SendControl(controlSock_, src, PacketType::Start, static_cast<std::uint8_t>(g.slot), session_, ++ctrlSeq_, start);
-        MP_LOGI("Invitado P%d conectado desde %s", g.slot + 1, g.clientIp.c_str());
+        if (!wasReady) {
+            MP_LOGI("Invitado P%d conectado desde %s", g.slot + 1, g.clientIp.c_str());
+        }
         return;
     }
 
@@ -791,7 +831,9 @@ void OfflineHostSession::HandleMediaPacket(const std::uint8_t* data, std::size_t
     const auto& src = *static_cast<const sockaddr_in*>(addrPtr);
     g.mediaAddr = src;
     g.lastRxMs = NowMs();
-    g.lastAckVideo = std::max(g.lastAckVideo, pkt.ackVideo);
+    std::uint32_t prevAck = g.lastAckVideo.load(std::memory_order_relaxed);
+    while (pkt.ackVideo > prevAck &&
+           !g.lastAckVideo.compare_exchange_weak(prevAck, pkt.ackVideo, std::memory_order_release, std::memory_order_relaxed)) {}
     g.lastAckAudio = pkt.ackAudio;
 
     if (pkt.inputSeq > g.lastInputSeq || g.lastInputSeq == 0) {
@@ -839,6 +881,7 @@ void OfflineHostSession::SendVideoFrame(GuestSlot& slot, bool isKeyframe, std::u
     if (fragCount == 0 || fragCount > kMaxFragmentCount) return;
 
     const PacketType ptype = isKeyframe ? PacketType::VideoKeyframe : PacketType::VideoDelta;
+    std::uint16_t sentFrags = 0;
     for (std::uint16_t idx = 0; idx < fragCount; ++idx) {
         const std::size_t off = static_cast<std::size_t>(idx) * kVideoFragData;
         const std::size_t chunk = std::min(kVideoFragData, wireSize - off);
@@ -856,16 +899,29 @@ void OfflineHostSession::SendVideoFrame(GuestSlot& slot, bool isKeyframe, std::u
         slot.fragBuf.reserved[1] = 0;
         std::memcpy(slot.fragBuf.data, slot.wirePayload.data() + off, chunk);
 
-        ::sendto(mediaSock_, &slot.fragBuf, 44 + chunk, 0,
-                 reinterpret_cast<const sockaddr*>(&slot.mediaAddr), sizeof(slot.mediaAddr));
-        slot.sentBytesWindow += (44 + chunk);
+        if (SendUdpRetry(mediaSock_, &slot.fragBuf, 44 + chunk, slot.mediaAddr)) {
+            ++sentFrags;
+            slot.sentBytesWindow += (44 + chunk);
+        }
+    }
+
+    if (isKeyframe && !slot.loggedFirstKf) {
+        std::uint32_t whitePx = 0, zeroPx = 0;
+        CountFrame565Stats(slot.encode565.data(), whitePx, zeroPx);
+        MP_LOGI("Host P%d KF#1 fid=%u frags=%u/%u wire=%zu codec=%d white=%u zero=%u",
+                slot.slot + 1, frameId, sentFrags, fragCount, wireSize,
+                static_cast<int>(codec), whitePx, zeroPx);
+        slot.loggedFirstKf = true;
     }
 
     slot.base565.swap(slot.encode565);
     slot.baseFrameId = frameId;
+    if (isKeyframe) {
+        slot.lastKeyframeFrameId.store(frameId, std::memory_order_release);
+    }
     slot.dirtyTilesLast = dirtyTiles;
     ++slot.sentFramesWindow;
-    slot.lastEncodeUs = (NowNs() - t0) / 1000;
+    slot.lastEncodeUs.store((NowNs() - t0) / 1000, std::memory_order_relaxed);
 #else
     (void)slot; (void)isKeyframe; (void)frameId;
 #endif
@@ -874,13 +930,10 @@ void OfflineHostSession::SendVideoFrame(GuestSlot& slot, bool isKeyframe, std::u
 void OfflineHostSession::SendAudioForSlot(GuestSlot& slot) {
 #if defined(__linux__) || defined(__ANDROID__)
     if (!slot.emu || !slot.ready.load(std::memory_order_acquire)) return;
-    const std::int64_t nowMs = NowMs();
-    if (nowMs - slot.lastAudioSendMs < 20) return;
 
     if (cfg_.delegateAudioSpu) {
         std::uint8_t regs[kAudioSpuStateBytes]{};
         if (!slot.emu->ReadSpuRegisterSnapshot(regs)) return;
-        slot.lastAudioSendMs = nowMs;
         slot.audioPkt.h = MakeHeader(PacketType::Audio, static_cast<std::uint8_t>(slot.slot),
                                      session_, static_cast<std::uint16_t>(slot.audioSeq),
                                      14 + kAudioSpuStateBytes);
@@ -892,28 +945,33 @@ void OfflineHostSession::SendAudioForSlot(GuestSlot& slot) {
         slot.audioPkt.dataSize = static_cast<std::uint16_t>(kAudioSpuStateBytes);
         std::memcpy(slot.audioPkt.data, regs, kAudioSpuStateBytes);
         const std::size_t bytes = 16 + 14 + kAudioSpuStateBytes;
-        ::sendto(mediaSock_, &slot.audioPkt, bytes, 0,
-                 reinterpret_cast<const sockaddr*>(&slot.mediaAddr), sizeof(slot.mediaAddr));
-        slot.sentBytesWindow += bytes;
+        if (SendUdpRetry(mediaSock_, &slot.audioPkt, bytes, slot.mediaAddr)) {
+            slot.sentBytesWindow += bytes;
+        }
         return;
     }
 
-    if (slot.emu->GetAudioQueuedFrames() < static_cast<int>(kAudioBlockFrames)) return;
-    slot.emu->ReadAudio(slot.audioPcm.data(), static_cast<int>(kAudioBlockFrames));
-    AdpcmEncodeBlock(slot.audioPcm.data(), static_cast<std::uint32_t>(kAudioBlockFrames), slot.audioPkt.data);
-    slot.lastAudioSendMs = nowMs;
-    slot.audioPkt.h = MakeHeader(PacketType::Audio, static_cast<std::uint8_t>(slot.slot),
-                                 session_, static_cast<std::uint16_t>(slot.audioSeq),
-                                 14 + kAudioAdpcmBytes);
-    slot.audioPkt.audioSeq = slot.audioSeq++;
-    slot.audioPkt.videoFrameId = slot.baseFrameId;
-    slot.audioPkt.frames = static_cast<std::uint16_t>(kAudioBlockFrames);
-    slot.audioPkt.codec = AudioCodec::PcmAdpcm;
-    slot.audioPkt.channels = 2;
-    slot.audioPkt.dataSize = static_cast<std::uint16_t>(kAudioAdpcmBytes);
-    ::sendto(mediaSock_, &slot.audioPkt, sizeof(slot.audioPkt), 0,
-             reinterpret_cast<const sockaddr*>(&slot.mediaAddr), sizeof(slot.mediaAddr));
-    slot.sentBytesWindow += sizeof(slot.audioPkt);
+    // Drenar directamente segun las muestras disponibles del SPU (sin gate de reloj de pared que
+    // introduce deriva/perdida de bloques y cortes de TrimOutput).
+    int sentBlocks = 0;
+    while (sentBlocks < 2 && slot.emu->GetAudioQueuedFrames() >= static_cast<int>(kAudioBlockFrames)) {
+        slot.emu->ReadAudio(slot.audioPcm.data(), static_cast<int>(kAudioBlockFrames));
+        AdpcmEncodeBlock(slot.audioPcm.data(), static_cast<std::uint32_t>(kAudioBlockFrames),
+                         slot.audioPkt.data, &slot.adpcmState);
+        slot.audioPkt.h = MakeHeader(PacketType::Audio, static_cast<std::uint8_t>(slot.slot),
+                                     session_, static_cast<std::uint16_t>(slot.audioSeq),
+                                     14 + kAudioAdpcmBytes);
+        slot.audioPkt.audioSeq = slot.audioSeq++;
+        slot.audioPkt.videoFrameId = slot.baseFrameId;
+        slot.audioPkt.frames = static_cast<std::uint16_t>(kAudioBlockFrames);
+        slot.audioPkt.codec = AudioCodec::PcmAdpcm;
+        slot.audioPkt.channels = 2;
+        slot.audioPkt.dataSize = static_cast<std::uint16_t>(kAudioAdpcmBytes);
+        if (SendUdpRetry(mediaSock_, &slot.audioPkt, sizeof(slot.audioPkt), slot.mediaAddr)) {
+            slot.sentBytesWindow += sizeof(slot.audioPkt);
+        }
+        ++sentBlocks;
+    }
 #else
     (void)slot;
 #endif
@@ -996,17 +1054,42 @@ void OfflineHostSession::PumpVideoAndAudio() {
             if (hub_) hub_->SetSlotActive(g->slot, false);
             continue;
         }
-        if (g->hasPendingFrame.exchange(false, std::memory_order_acq_rel)) {
-            {
+        const std::uint32_t lastAck = g->lastAckVideo.load(std::memory_order_acquire);
+        const std::uint32_t kfId = g->lastKeyframeFrameId.load(std::memory_order_acquire);
+        const bool awaitingKfAck = (kfId > 0 && lastAck < kfId);
+        const bool forcedKf = g->forceKeyframe.load(std::memory_order_acquire);
+        const bool hasFresh = g->hasPendingFrame.load(std::memory_order_acquire);
+
+        // Mínimo 500 ms entre keyframes para no saturar Wi-Fi ni reiniciar el reensamblador.
+        const bool kfCooldownOk = (g->baseFrameId == 0) || (nowMs - g->lastKeyframeMs >= 500);
+        const bool shouldSendKf = kfCooldownOk && (
+            (g->baseFrameId == 0 && hasFresh) ||
+            (forcedKf && (hasFresh || g->baseFrameId > 0)) ||
+            (awaitingKfAck && (hasFresh || g->baseFrameId > 0))
+        );
+
+        if (shouldSendKf) {
+            g->forceKeyframe.store(false, std::memory_order_release);
+            if (g->hasPendingFrame.exchange(false, std::memory_order_acq_rel)) {
                 std::lock_guard<std::mutex> lk(g->captureMutex);
                 g->encode565.swap(g->pending565);
+            } else {
+                g->encode565 = g->base565;
             }
-            const bool needKf = g->forceKeyframe.exchange(false, std::memory_order_acq_rel) ||
-                                g->baseFrameId == 0 ||
-                                (nowMs - g->lastKeyframeMs >= cfg_.keyframeMs);
-            const std::uint32_t frameId = g->nextFrameId++;
-            SendVideoFrame(*g, needKf, frameId);
-            if (needKf) g->lastKeyframeMs = nowMs;
+            const std::uint32_t frameId = g->nextFrameId.fetch_add(1, std::memory_order_relaxed);
+            SendVideoFrame(*g, true, frameId);
+            g->lastKeyframeMs = nowMs;
+        } else if (!awaitingKfAck && hasFresh) {
+            if (g->hasPendingFrame.exchange(false, std::memory_order_acq_rel)) {
+                {
+                    std::lock_guard<std::mutex> lk(g->captureMutex);
+                    g->encode565.swap(g->pending565);
+                }
+                const bool needKf = (nowMs - g->lastKeyframeMs >= cfg_.keyframeMs);
+                const std::uint32_t frameId = g->nextFrameId.fetch_add(1, std::memory_order_relaxed);
+                SendVideoFrame(*g, needKf, frameId);
+                if (needKf) g->lastKeyframeMs = nowMs;
+            }
         }
         SendAudioForSlot(*g);
         if (nowMs - g->lastPingMs >= 1000) {
@@ -1050,7 +1133,7 @@ void OfflineHostSession::NetworkLoop() {
         fds[0].events = POLLIN;
         fds[1].fd = mediaSock_;
         fds[1].events = POLLIN;
-        ::poll(fds, 2, 2);
+        ::poll(fds, 2, 1);
 
         if (fds[0].revents & POLLIN) {
             for (;;) {
@@ -1092,10 +1175,12 @@ void OfflineHostSession::NetworkLoop() {
                 s.rttMs = g.rttMs;
                 s.fps = g.fps;
                 s.kbps = g.kbps;
-                s.skippedFrames = g.skippedFrames;
+                s.skippedFrames = g.skippedFrames.load(std::memory_order_relaxed);
                 s.dirtyTilesLast = g.dirtyTilesLast;
-                const std::uint32_t latest = g.nextFrameId > 0 ? g.nextFrameId - 1 : 0;
-                s.unackedFrames = latest > g.lastAckVideo ? latest - g.lastAckVideo : 0;
+                const std::uint32_t nextId = g.nextFrameId.load(std::memory_order_relaxed);
+                const std::uint32_t latest = nextId > 1 ? nextId - 1 : 0;
+                const std::uint32_t ack = g.lastAckVideo.load(std::memory_order_relaxed);
+                s.unackedFrames = latest > ack ? latest - ack : 0;
                 if (s.ready) ++connected;
             }
             cachedStatus_.connectedGuests = connected;
@@ -1326,10 +1411,21 @@ bool OfflineClientSession::Connect(const Config& cfg, std::uint64_t roomId, std:
 
     reassembler_.Reset();
     std::fill(frame565_.begin(), frame565_.end(), 0);
-    lastVideoFrameId_ = 0;
-    lastAudioSeq_ = 0;
+    lastVideoFrameId_.store(0, std::memory_order_release);
+    lastAudioSeq_.store(0, std::memory_order_release);
+    hasAudioSeq_ = false;
+    expectedAudioSeq_ = 0;
+    loggedFirstKf_ = false;
     audioWrite_.store(0, std::memory_order_relaxed);
     audioRead_.store(0, std::memory_order_relaxed);
+    audioPrimed_.store(false, std::memory_order_release);
+    audioFadeInRemaining_ = 0;
+    lastAudioL_ = 0;
+    lastAudioR_ = 0;
+    resamplePrimed_ = false;
+    resampleFracQ16_ = 0;
+    spuSmoothL_ = 0;
+    spuSmoothR_ = 0;
     saveTransferred_.store(false, std::memory_order_relaxed);
     saveDoneFlag_.store(false, std::memory_order_relaxed);
     running_.store(true, std::memory_order_release);
@@ -1397,8 +1493,8 @@ void OfflineClientSession::SendInputPacket() {
     pkt.h = MakeHeader(PacketType::Input, slot_, session_, static_cast<std::uint16_t>(inputSeq_),
                        sizeof(InputPacket) - sizeof(PacketHeader));
     pkt.inputSeq = ++inputSeq_;
-    pkt.ackVideo = lastVideoFrameId_;
-    pkt.ackAudio = static_cast<std::uint16_t>(lastAudioSeq_);
+    pkt.ackVideo = lastVideoFrameId_.load(std::memory_order_acquire);
+    pkt.ackAudio = static_cast<std::uint16_t>(lastAudioSeq_.load(std::memory_order_relaxed));
     pkt.state[0] = inputHistory_[0];
     pkt.state[1] = inputHistory_[1];
     pkt.state[2] = inputHistory_[2];
@@ -1427,10 +1523,10 @@ void OfflineClientSession::SendPingPacket(std::int64_t nowNs) {
 void OfflineClientSession::SendKeyframeReq() {
 #if defined(__linux__) || defined(__ANDROID__)
     const std::int64_t nowMs = NowMs();
-    if (nowMs - lastKeyframeReqMs_ < 120) return;
+    if (nowMs - lastKeyframeReqMs_ < 600) return;
     lastKeyframeReqMs_ = nowMs;
     KeyframeReqBody req{};
-    req.lastGoodFrameId = lastVideoFrameId_;
+    req.lastGoodFrameId = lastVideoFrameId_.load(std::memory_order_acquire);
     sockaddr_in ctrlAddr{};
     std::memcpy(&ctrlAddr, hostCtrlAddr_, sizeof(ctrlAddr));
     SendControl(controlSock_, ctrlAddr, PacketType::KeyframeReq, slot_, session_, ++ctrlSeq_, req);
@@ -1573,7 +1669,22 @@ void OfflineClientSession::HandleMediaPacket(const std::uint8_t* data, std::size
         if (!ValidateVideoFragment(data, len, frag)) return;
         if (reassembler_.OnFragment(frag, reassembled_)) {
             bool needsKf = false;
-            if (ApplyReassembledVideo(reassembled_, frame565_.data(), lastVideoFrameId_, needsKf)) {
+            std::uint32_t curFid = lastVideoFrameId_.load(std::memory_order_relaxed);
+            if (ApplyReassembledVideo(reassembled_, frame565_.data(), curFid, needsKf)) {
+                lastVideoFrameId_.store(curFid, std::memory_order_release);
+                if (reassembled_.frameType == VideoFrameType::Keyframe) {
+                    if (!loggedFirstKf_) {
+#if defined(__linux__) || defined(__ANDROID__)
+                        std::uint32_t whitePx = 0, zeroPx = 0;
+                        CountFrame565Stats(frame565_.data(), whitePx, zeroPx);
+                        MP_LOGI("Cliente KF#1 fid=%u codec=%d white=%u zero=%u",
+                                curFid, static_cast<int>(reassembled_.codec), whitePx, zeroPx);
+#endif
+                        loggedFirstKf_ = true;
+                    }
+                    // Confirmar Keyframe de inmediato para que el Host reanude deltas sin esperar 16 ms.
+                    SendInputPacket();
+                }
                 Frame565Callback cb;
                 {
                     std::lock_guard<std::mutex> lk(cbMutex_);
@@ -1590,7 +1701,15 @@ void OfflineClientSession::HandleMediaPacket(const std::uint8_t* data, std::size
     if (type == PacketType::Audio) {
         AudioPacket pkt{};
         if (!ValidateAudioPacket(data, len, pkt)) return;
-        lastAudioSeq_ = pkt.audioSeq;
+        if (hasAudioSeq_) {
+            const std::int32_t delta = static_cast<std::int32_t>(pkt.audioSeq - expectedAudioSeq_);
+            if (delta < 0) {
+                return; // paquete duplicado o desordenado viejo
+            }
+        }
+        hasAudioSeq_ = true;
+        expectedAudioSeq_ = pkt.audioSeq + 1u;
+        lastAudioSeq_.store(pkt.audioSeq, std::memory_order_relaxed);
         if (pkt.codec == AudioCodec::PcmAdpcm) {
             audioDelegatedSpu_.store(false, std::memory_order_release);
             std::int16_t pcm[kAudioBlockFrames * 2];
@@ -1604,16 +1723,23 @@ void OfflineClientSession::HandleMediaPacket(const std::uint8_t* data, std::size
     }
 }
 
+void OfflineClientSession::SetOutputSampleRate(int sampleRate) noexcept {
+    if (sampleRate >= 16000 && sampleRate <= 96000) {
+        outputSampleRate_.store(sampleRate, std::memory_order_release);
+    }
+}
+
 void OfflineClientSession::PushDecodedAudio(const std::int16_t* interleavedStereo, std::uint32_t frames) noexcept {
     if (!interleavedStereo || frames == 0) return;
     std::size_t wp = audioWrite_.load(std::memory_order_relaxed);
     const std::size_t rp = audioRead_.load(std::memory_order_acquire);
-    for (std::uint32_t i = 0; i < frames; ++i) {
-        const std::size_t next = (wp + 1) & (kAudioRingFrames - 1);
-        if (next == rp) break;
+    const std::size_t used = (wp - rp) & (kAudioRingFrames - 1);
+    const std::size_t freeSpace = (kAudioRingFrames - 1) - used;
+    const std::size_t toWrite = std::min<std::size_t>(frames, freeSpace);
+    for (std::size_t i = 0; i < toWrite; ++i) {
         audioRing_[wp * 2] = interleavedStereo[i * 2];
         audioRing_[wp * 2 + 1] = interleavedStereo[i * 2 + 1];
-        wp = next;
+        wp = (wp + 1) & (kAudioRingFrames - 1);
     }
     audioWrite_.store(wp, std::memory_order_release);
 }
@@ -1632,7 +1758,7 @@ void OfflineClientSession::SynthesizeDelegatedSpuAudio(std::int16_t* out, int fr
         std::fill_n(out, frames * 2, static_cast<std::int16_t>(0));
         return;
     }
-    // Sintesis ligera de canales PSG (8..13) y ruido (14..15) en el cliente sin duplicar mezcla pesada en Host.
+    // Sintesis ligera de canales PSG (8..13) y ruido (14..15) con filtro pasa-bajos suave.
     for (int f = 0; f < frames; ++f) {
         std::int32_t accL = 0;
         std::int32_t accR = 0;
@@ -1651,21 +1777,23 @@ void OfflineClientSession::SynthesizeDelegatedSpuAudio(std::int16_t* out, int fr
                 ph += step;
                 const int duty = static_cast<int>((chCnt >> 24) & 0x7);
                 const std::uint32_t thresh = static_cast<std::uint32_t>((7 - duty) * 8192u);
-                s = ((ph & 0xFFFFu) < thresh) ? 12000 : -12000;
+                s = ((ph & 0xFFFFu) < thresh) ? 10000 : -10000;
             } else {
                 const bool bit = (noiseLfsr_ & 1u) != 0;
                 noiseLfsr_ >>= 1;
                 if (bit) noiseLfsr_ ^= 0x6000u;
-                s = bit ? 4096 : -4096;
+                s = bit ? 3072 : -3072;
             }
             const std::int32_t sv = (s * vol) >> 7;
             accL += (sv * (128 - pan)) >> 7;
             accR += (sv * pan) >> 7;
         }
-        accL = std::clamp((accL * masterVol) >> 8, -32767, 32767);
-        accR = std::clamp((accR * masterVol) >> 8, -32767, 32767);
-        out[f * 2] = static_cast<std::int16_t>(accL);
-        out[f * 2 + 1] = static_cast<std::int16_t>(accR);
+        const int targetL = std::clamp((accL * masterVol) >> 8, -32767, 32767);
+        const int targetR = std::clamp((accR * masterVol) >> 8, -32767, 32767);
+        spuSmoothL_ += (targetL - spuSmoothL_) >> 1;
+        spuSmoothR_ += (targetR - spuSmoothR_) >> 1;
+        out[f * 2] = static_cast<std::int16_t>(spuSmoothL_);
+        out[f * 2 + 1] = static_cast<std::int16_t>(spuSmoothR_);
     }
 }
 
@@ -1675,31 +1803,126 @@ void OfflineClientSession::ReadAudio(std::int16_t* outInterleavedStereo, int fra
         SynthesizeDelegatedSpuAudio(outInterleavedStereo, frames);
         return;
     }
+
     std::size_t rp = audioRead_.load(std::memory_order_relaxed);
     const std::size_t wp = audioWrite_.load(std::memory_order_acquire);
+    std::size_t avail = (wp - rp) & (kAudioRingFrames - 1);
+
+    // Esperar prellenado de jitter buffer (60 ms) al inicio o tras un underrun completo.
+    if (!audioPrimed_.load(std::memory_order_acquire)) {
+        if (avail < kAudioPrefillFrames) {
+            std::fill_n(outInterleavedStereo, frames * 2, static_cast<std::int16_t>(0));
+            return;
+        }
+        audioPrimed_.store(true, std::memory_order_release);
+        audioFadeInRemaining_ = 64;
+        resamplePrimed_ = false;
+        resampleFracQ16_ = 0;
+    }
+
+    // Recortar exceso si se acumulo >140 ms por pausa/rafaga Wi-Fi, con fade-in de 64 muestras.
+    if (avail > kAudioMaxBufferedFrames) {
+        const std::size_t drop = avail - kAudioPrefillFrames;
+        rp = (rp + drop) & (kAudioRingFrames - 1);
+        avail = kAudioPrefillFrames;
+        audioFadeInRemaining_ = 64;
+        resamplePrimed_ = false;
+        resampleFracQ16_ = 0;
+    }
+
+    const int outRate = outputSampleRate_.load(std::memory_order_acquire);
     int got = 0;
-    while (got < frames && rp != wp) {
-        outInterleavedStereo[got * 2] = audioRing_[rp * 2];
-        outInterleavedStereo[got * 2 + 1] = audioRing_[rp * 2 + 1];
-        rp = (rp + 1) & (kAudioRingFrames - 1);
-        ++got;
+    if (outRate == static_cast<int>(kAudioSampleRate) || outRate <= 0) {
+        while (got < frames && rp != wp) {
+            outInterleavedStereo[got * 2] = audioRing_[rp * 2];
+            outInterleavedStereo[got * 2 + 1] = audioRing_[rp * 2 + 1];
+            rp = (rp + 1) & (kAudioRingFrames - 1);
+            ++got;
+        }
+    } else {
+        // Remuestreo lineal entero Q16 (p. ej. 48 kHz -> 44.1 kHz) sin deriva de tono ni buffer.
+        const std::uint32_t stepQ16 = static_cast<std::uint32_t>(
+            (static_cast<std::uint64_t>(kAudioSampleRate) << 16) / static_cast<std::uint32_t>(outRate));
+        if (!resamplePrimed_) {
+            if (rp == wp) {
+                std::fill_n(outInterleavedStereo, frames * 2, static_cast<std::int16_t>(0));
+                return;
+            }
+            resCurL_ = audioRing_[rp * 2];
+            resCurR_ = audioRing_[rp * 2 + 1];
+            rp = (rp + 1) & (kAudioRingFrames - 1);
+            if (rp != wp) {
+                resNextL_ = audioRing_[rp * 2];
+                resNextR_ = audioRing_[rp * 2 + 1];
+                rp = (rp + 1) & (kAudioRingFrames - 1);
+            } else {
+                resNextL_ = resCurL_;
+                resNextR_ = resCurR_;
+            }
+            resampleFracQ16_ = 0;
+            resamplePrimed_ = true;
+        }
+        while (got < frames) {
+            while (resampleFracQ16_ >= 65536u) {
+                if (rp == wp) break;
+                resampleFracQ16_ -= 65536u;
+                resCurL_ = resNextL_;
+                resCurR_ = resNextR_;
+                resNextL_ = audioRing_[rp * 2];
+                resNextR_ = audioRing_[rp * 2 + 1];
+                rp = (rp + 1) & (kAudioRingFrames - 1);
+            }
+            if (resampleFracQ16_ >= 65536u) break;
+            const std::int32_t frac = static_cast<std::int32_t>(resampleFracQ16_);
+            const std::int32_t l = resCurL_ + (((resNextL_ - resCurL_) * frac) >> 16);
+            const std::int32_t r = resCurR_ + (((resNextR_ - resCurR_) * frac) >> 16);
+            outInterleavedStereo[got * 2] = static_cast<std::int16_t>(l);
+            outInterleavedStereo[got * 2 + 1] = static_cast<std::int16_t>(r);
+            ++got;
+            resampleFracQ16_ += stepQ16;
+        }
     }
     audioRead_.store(rp, std::memory_order_release);
+
+    if (got > 0 && audioFadeInRemaining_ > 0) {
+        const int apply = std::min(audioFadeInRemaining_, got);
+        const int start = 64 - audioFadeInRemaining_;
+        for (int i = 0; i < apply; ++i) {
+            const int gain = start + i + 1;
+            outInterleavedStereo[i * 2] = static_cast<std::int16_t>(
+                (static_cast<std::int32_t>(outInterleavedStereo[i * 2]) * gain) >> 6);
+            outInterleavedStereo[i * 2 + 1] = static_cast<std::int16_t>(
+                (static_cast<std::int32_t>(outInterleavedStereo[i * 2 + 1]) * gain) >> 6);
+        }
+        audioFadeInRemaining_ -= apply;
+    }
+
     if (got > 0) {
         lastAudioL_ = outInterleavedStereo[(got - 1) * 2];
         lastAudioR_ = outInterleavedStereo[(got - 1) * 2 + 1];
     }
     const int missing = frames - got;
-    for (int i = 0; i < missing; ++i) {
-        const int factor = missing - 1 - i;
-        outInterleavedStereo[(got + i) * 2] = factor > 0
-            ? static_cast<std::int16_t>((static_cast<std::int32_t>(lastAudioL_) * factor) / missing) : 0;
-        outInterleavedStereo[(got + i) * 2 + 1] = factor > 0
-            ? static_cast<std::int16_t>((static_cast<std::int32_t>(lastAudioR_) * factor) / missing) : 0;
-    }
     if (missing > 0) {
+        const int ramp = std::min(missing, 64);
+        for (int i = 0; i < ramp; ++i) {
+            const int factor = ramp - 1 - i;
+            outInterleavedStereo[(got + i) * 2] =
+                static_cast<std::int16_t>((static_cast<std::int32_t>(lastAudioL_) * factor) / ramp);
+            outInterleavedStereo[(got + i) * 2 + 1] =
+                static_cast<std::int16_t>((static_cast<std::int32_t>(lastAudioR_) * factor) / ramp);
+        }
+        if (missing > ramp) {
+            std::fill_n(outInterleavedStereo + (got + ramp) * 2,
+                        (missing - ramp) * 2, static_cast<std::int16_t>(0));
+        }
         lastAudioL_ = 0;
         lastAudioR_ = 0;
+        if (got == 0) {
+            // Se vacio por completo: volver a prellenar suavemente en lugar de tartamudear.
+            audioPrimed_.store(false, std::memory_order_release);
+            resamplePrimed_ = false;
+            resampleFracQ16_ = 0;
+        }
     }
 }
 
@@ -1730,7 +1953,7 @@ void OfflineClientSession::NetworkLoop() {
         fds[0].events = POLLIN;
         fds[1].fd = mediaSock_;
         fds[1].events = POLLIN;
-        ::poll(fds, 2, 2);
+        ::poll(fds, 2, 1);
 
         if (fds[0].revents & POLLIN) {
             for (;;) {
@@ -1745,8 +1968,9 @@ void OfflineClientSession::NetworkLoop() {
                 if (n <= 0) break;
                 bytesInWindow += static_cast<std::uint64_t>(n);
                 HandleMediaPacket(rxBuf, static_cast<std::size_t>(n));
-                if (lastVideoFrameId_ != lastFrameCounted) {
-                    lastFrameCounted = lastVideoFrameId_;
+                const std::uint32_t curFid = lastVideoFrameId_.load(std::memory_order_relaxed);
+                if (curFid != lastFrameCounted) {
+                    lastFrameCounted = curFid;
                     ++framesInWindow;
                 }
             }
@@ -1761,7 +1985,7 @@ void OfflineClientSession::NetworkLoop() {
             status_.slot = slot_;
             status_.videoFps = static_cast<float>(framesInWindow) / secs;
             status_.kbps = (static_cast<float>(bytesInWindow) * 8.0f) / (secs * 1000.0f);
-            status_.lastFrameId = lastVideoFrameId_;
+            status_.lastFrameId = lastVideoFrameId_.load(std::memory_order_relaxed);
             status_.audioDelegatedSpu = audioDelegatedSpu_.load(std::memory_order_relaxed);
             status_.saveTransferred = saveTransferred_.load(std::memory_order_relaxed);
             status_.lastError = lastError_;
@@ -1779,7 +2003,7 @@ ClientStatus OfflineClientSession::GetStatus() const {
     copy.state = state_.load(std::memory_order_relaxed);
     copy.slot = slot_;
     copy.hostIp = cfg_.hostIp;
-    copy.lastFrameId = lastVideoFrameId_;
+    copy.lastFrameId = lastVideoFrameId_.load(std::memory_order_relaxed);
     copy.audioDelegatedSpu = audioDelegatedSpu_.load(std::memory_order_relaxed);
     copy.saveTransferred = saveTransferred_.load(std::memory_order_relaxed);
     if (!lastError_.empty()) copy.lastError = lastError_;
