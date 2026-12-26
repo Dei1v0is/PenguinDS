@@ -3,8 +3,10 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <sstream>
+#include <string>
 
 #if defined(__linux__) || defined(__ANDROID__)
 #include <dirent.h>
@@ -51,6 +53,21 @@ long long ReadSysfsLL(const char* path) noexcept {
     return v;
 }
 
+void ReadTextFile(const char* path, std::string& out) noexcept {
+    out.clear();
+    if (FILE* f = std::fopen(path, "r")) {
+        char buf[512];
+        while (std::fgets(buf, sizeof(buf), f)) {
+            out += buf;
+            if (out.size() > 1024) break;
+        }
+        std::fclose(f);
+        while (!out.empty() && (out.back() == '\n' || out.back() == '\r' || out.back() == ' ')) {
+            out.pop_back();
+        }
+    }
+}
+
 void ProbeRamMiB(std::uint64_t& totalMiB, std::uint64_t& availMiB) noexcept {
     totalMiB = 0;
     availMiB = 0;
@@ -92,7 +109,8 @@ void ProbeRamMiB(std::uint64_t& totalMiB, std::uint64_t& availMiB) noexcept {
     }
 }
 
-void ProbeCpuTopology(int& totalCores, int& fastCores, int& littleCores, std::uint64_t& maxFreqKhz) noexcept {
+void ProbeCpuTopology(int& totalCores, int& fastCores, int& littleCores, std::uint64_t& maxFreqKhz,
+                      int* outCapacity, std::uint64_t* outMaxFreqKhz, int outArrayLen) noexcept {
     long conf = ::sysconf(_SC_NPROCESSORS_ONLN);
     if (conf <= 0) conf = ::sysconf(_SC_NPROCESSORS_CONF);
     if (conf <= 0) conf = 1;
@@ -100,6 +118,8 @@ void ProbeCpuTopology(int& totalCores, int& fastCores, int& littleCores, std::ui
     fastCores = 0;
     littleCores = 0;
     maxFreqKhz = 0;
+    if (outCapacity && outArrayLen > 0) std::memset(outCapacity, 0, sizeof(int) * static_cast<std::size_t>(outArrayLen));
+    if (outMaxFreqKhz && outArrayLen > 0) std::memset(outMaxFreqKhz, 0, sizeof(std::uint64_t) * static_cast<std::size_t>(outArrayLen));
 
     const int limit = std::min(totalCores, 64);
     long long freqs[64];
@@ -123,6 +143,12 @@ void ProbeCpuTopology(int& totalCores, int& fastCores, int& littleCores, std::ui
         caps[cpu] = ReadSysfsLL(path);
         if (freqs[cpu] > 0 && static_cast<std::uint64_t>(freqs[cpu]) > maxFreqKhz) {
             maxFreqKhz = static_cast<std::uint64_t>(freqs[cpu]);
+        }
+        if (outMaxFreqKhz && cpu < outArrayLen && freqs[cpu] > 0) {
+            outMaxFreqKhz[cpu] = static_cast<std::uint64_t>(freqs[cpu]);
+        }
+        if (outCapacity && cpu < outArrayLen && caps[cpu] > 0) {
+            outCapacity[cpu] = static_cast<int>(caps[cpu]);
         }
         if (freqs[cpu] <= 0 && caps[cpu] <= 0) continue;
         online[cpu] = true;
@@ -184,9 +210,106 @@ float ProbeThermalTempC() noexcept {
 }
 #endif
 
+// ---------------------------------------------------------------------------
+// Parser minimo del JSON de extras Android
+// ---------------------------------------------------------------------------
+std::size_t JsonFindValueStart(const std::string& json, const std::string& key) noexcept
+{
+    const std::string needle = "\"" + key + "\"";
+    std::size_t pos = json.find(needle);
+    while (pos != std::string::npos) {
+        std::size_t p = pos + needle.size();
+        while (p < json.size() && (json[p] == ' ' || json[p] == '\t' || json[p] == '\n' || json[p] == '\r')) ++p;
+        if (p < json.size() && json[p] == ':') {
+            ++p;
+            while (p < json.size() && (json[p] == ' ' || json[p] == '\t' || json[p] == '\n' || json[p] == '\r')) ++p;
+            return p < json.size() ? p : std::string::npos;
+        }
+        pos = json.find(needle, pos + needle.size());
+    }
+    return std::string::npos;
+}
+
+std::string JsonReadExtrasString(const std::string& json, const std::string& key) noexcept
+{
+    const std::size_t p = JsonFindValueStart(json, key);
+    if (p == std::string::npos || json[p] != '"') return {};
+    std::string out;
+    for (std::size_t i = p + 1; i < json.size(); ++i) {
+        const char c = json[i];
+        if (c == '\\' && i + 1 < json.size()) {
+            const char e = json[++i];
+            switch (e) {
+                case 'n': out.push_back('\n'); break;
+                case 'r': out.push_back('\r'); break;
+                case 't': out.push_back('\t'); break;
+                case '"': out.push_back('"'); break;
+                case '\\': out.push_back('\\'); break;
+                default: out.push_back(e); break;
+            }
+        } else if (c == '"') {
+            return out;
+        } else {
+            out.push_back(c);
+        }
+    }
+    return {};
+}
+
+bool JsonReadExtrasBool(const std::string& json, const std::string& key, bool def = false) noexcept
+{
+    const std::size_t p = JsonFindValueStart(json, key);
+    if (p == std::string::npos) return def;
+    if (json.compare(p, 4, "true") == 0) return true;
+    if (json.compare(p, 5, "false") == 0) return false;
+    if (json[p] == '1') return true;
+    if (json[p] == '0') return false;
+    return def;
+}
+
+double JsonReadExtrasDouble(const std::string& json, const std::string& key, double def = 0.0) noexcept
+{
+    const std::size_t p = JsonFindValueStart(json, key);
+    if (p == std::string::npos) return def;
+    const std::string rest = json.substr(p, 64);
+    char* end = nullptr;
+    const double v = std::strtod(rest.c_str(), &end);
+    if (!end || end == rest.c_str()) return def;
+    return v;
+}
+
 } // namespace
 
+HardwareExtras ParseHardwareExtrasJson(const std::string& json) noexcept
+{
+    HardwareExtras e{};
+    if (json.empty() || json.find('{') == std::string::npos) return e;
+    e.deviceModel = JsonReadExtrasString(json, "deviceModel");
+    e.socModel = JsonReadExtrasString(json, "socModel");
+    e.batterySaver = JsonReadExtrasBool(json, "batterySaver", false);
+    e.thermalHeadroom = static_cast<float>(JsonReadExtrasDouble(json, "thermalHeadroom", -1.0));
+    e.avcEncoders = static_cast<int>(JsonReadExtrasDouble(json, "avcEncoders", 0.0));
+    e.avcDecoders = static_cast<int>(JsonReadExtrasDouble(json, "avcDecoders", 0.0));
+    e.avcHardwareEncoders = static_cast<int>(JsonReadExtrasDouble(json, "avcHardwareEncoders", 0.0));
+    e.avcHardwareDecoders = static_cast<int>(JsonReadExtrasDouble(json, "avcHardwareDecoders", 0.0));
+    e.avcEncoderMaxInstances = static_cast<int>(JsonReadExtrasDouble(json, "avcEncoderMaxInstances", 0.0));
+    e.avcDecoderMaxInstances = static_cast<int>(JsonReadExtrasDouble(json, "avcDecoderMaxInstances", 0.0));
+    e.avcDecoderLowLatency = JsonReadExtrasBool(json, "avcDecoderLowLatency", false);
+    e.avcEncoderName = JsonReadExtrasString(json, "avcEncoderName");
+    e.avcDecoderName = JsonReadExtrasString(json, "avcDecoderName");
+    return e;
+}
+
 HardwareInfo DetectHardwareProfile(int thermalStatusHint,
+                                   bool gles3Available,
+                                   int glesMaxTextureSize,
+                                   const std::string& gpuRenderer) noexcept {
+    return DetectHardwareProfile(HardwareExtras{}, thermalStatusHint, gles3Available,
+                                 glesMaxTextureSize, gpuRenderer);
+}
+
+HardwareInfo DetectHardwareProfile(const HardwareExtras& extras,
+                                   int thermalStatusHint,
                                    bool gles3Available,
                                    int glesMaxTextureSize,
                                    const std::string& gpuRenderer) noexcept {
@@ -197,11 +320,40 @@ HardwareInfo DetectHardwareProfile(int thermalStatusHint,
     info.gles3Available = gles3Available;
     info.glesMaxTextureSize = glesMaxTextureSize > 0 ? glesMaxTextureSize : 4096;
     info.gpuRenderer = gpuRenderer;
+    info.deviceModel = extras.deviceModel;
+    info.socModel = extras.socModel;
+#ifdef PENGUINDS_CORE_VERSION
+    info.coreVersion = PENGUINDS_CORE_VERSION;
+#else
+    info.coreVersion = "unknown";
+#endif
+#ifdef PENGUINDS_CORE_COMMIT
+    info.coreCommit = PENGUINDS_CORE_COMMIT;
+#else
+    info.coreCommit = "unknown";
+#endif
+    info.batterySaver = extras.batterySaver;
+    info.thermalHeadroom = extras.thermalHeadroom;
+    info.avcEncoders = std::max(0, extras.avcEncoders);
+    info.avcDecoders = std::max(0, extras.avcDecoders);
+    info.avcHardwareEncoders = std::max(0, extras.avcHardwareEncoders);
+    info.avcHardwareDecoders = std::max(0, extras.avcHardwareDecoders);
+    info.avcEncoderMaxInstances = std::max(0, extras.avcEncoderMaxInstances);
+    info.avcDecoderMaxInstances = std::max(0, extras.avcDecoderMaxInstances);
+    info.avcDecoderLowLatency = extras.avcDecoderLowLatency;
+    info.avcEncoderName = extras.avcEncoderName;
+    info.avcDecoderName = extras.avcDecoderName;
+    info.avcHardwareEncoderAvailable = info.avcHardwareEncoders > 0;
+    info.avcHardwareDecoderAvailable = info.avcHardwareDecoders > 0;
 
 #if defined(__linux__) || defined(__ANDROID__)
-    ProbeCpuTopology(info.totalCores, info.fastCores, info.littleCores, info.maxFreqKhz);
+    ProbeCpuTopology(info.totalCores, info.fastCores, info.littleCores, info.maxFreqKhz,
+                     info.coreCapacity, info.coreMaxFreqKhz, 64);
+    info.coreCapacityCount = std::min(info.totalCores, 64);
     ProbeRamMiB(info.totalRamMiB, info.availableRamMiB);
     info.maxTempC = ProbeThermalTempC();
+    ReadTextFile("/proc/sys/kernel/osrelease", info.kernelRelease);
+    ReadTextFile("/proc/version", info.kernelVersion);
 #else
     info.totalCores = 4;
     info.fastCores = 2;
@@ -210,6 +362,7 @@ HardwareInfo DetectHardwareProfile(int thermalStatusHint,
     info.availableRamMiB = 2048;
 #endif
 
+    // Si Android dio un estado termico real, manda; si no, se estima desde sensores.
     if (thermalStatusHint >= 0) {
         info.thermalStatus = thermalStatusHint;
     } else if (info.maxTempC >= 82.0f) {
@@ -221,6 +374,9 @@ HardwareInfo DetectHardwareProfile(int thermalStatusHint,
     } else {
         info.thermalStatus = 0;
     }
+    // Battery saver es una senal real de restriccion de rendimiento.
+    info.measured = false;
+    info.recommendationSource = "estimated";
 
     // Estimacion conservadora de invitados recomendados (1..7). NUNCA bloquea al usuario.
     int rec = 1;
@@ -286,6 +442,37 @@ HardwareInfo DetectHardwareProfile(int thermalStatusHint,
     return info;
 }
 
+SystemMetricsSnapshot SampleSystemMetrics(int thermalStatusHint, bool batterySaver,
+                                          float thermalHeadroom, bool readTempC) noexcept
+{
+    SystemMetricsSnapshot s{};
+    s.batterySaver = batterySaver;
+    s.thermalHeadroom = thermalHeadroom;
+#if defined(__linux__) || defined(__ANDROID__)
+    ProbeRamMiB(s.totalRamMiB, s.availableRamMiB);
+    // Evita consultar /sys/class/thermal cuando Android ya entrego thermalStatusHint (SELinux avc denied).
+    if (readTempC) {
+        s.maxTempC = ProbeThermalTempC();
+    }
+#else
+    (void)readTempC;
+    s.totalRamMiB = 4096;
+    s.availableRamMiB = 2048;
+#endif
+    if (thermalStatusHint >= 0) {
+        s.thermalStatus = thermalStatusHint;
+    } else if (s.maxTempC >= 82.0f) {
+        s.thermalStatus = 3;
+    } else if (s.maxTempC >= 70.0f) {
+        s.thermalStatus = 2;
+    } else if (s.maxTempC >= 58.0f) {
+        s.thermalStatus = 1;
+    } else {
+        s.thermalStatus = 0;
+    }
+    return s;
+}
+
 std::string FormatRecommendationText(const HardwareInfo& info, bool spanish) {
     const int n = std::clamp(info.recommendedMaxGuests, 1, 7);
     const char* thermalEs = "normal";
@@ -296,21 +483,21 @@ std::string FormatRecommendationText(const HardwareInfo& info, bool spanish) {
 
     std::ostringstream oss;
     if (spanish) {
-        oss << "Recomendado para tu dispositivo: hasta " << n
+        oss << "Estimado para tu dispositivo (sin calibrar): hasta " << n
             << (n == 1 ? " invitado" : " invitados")
-            << " (Host + " << n << ") — "
+            << " (Host + " << n << ") - "
             << info.abi << ", " << info.totalCores << " nucleos";
         if (info.fastCores > 0) oss << " (" << info.fastCores << " rapidos)";
         if (info.availableRamMiB > 0) oss << ", " << info.availableRamMiB << " MiB RAM libre";
-        oss << ", termico: " << thermalEs << ".";
+        oss << ", termico: " << thermalEs << ". No es una medida: calibra con tu ROM.";
     } else {
-        oss << "Recommended for your device: up to " << n
+        oss << "Estimated for your device (not calibrated): up to " << n
             << (n == 1 ? " guest" : " guests")
-            << " (Host + " << n << ") — "
+            << " (Host + " << n << ") - "
             << info.abi << ", " << info.totalCores << " cores";
         if (info.fastCores > 0) oss << " (" << info.fastCores << " fast)";
         if (info.availableRamMiB > 0) oss << ", " << info.availableRamMiB << " MiB free RAM";
-        oss << ", thermal: " << thermalEn << ".";
+        oss << ", thermal: " << thermalEn << ". This is not a measurement: calibrate with your ROM.";
     }
     return oss.str();
 }

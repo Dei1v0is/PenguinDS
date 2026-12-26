@@ -15,6 +15,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.penguinds.emu.diagnostics.DiagnosticsSettingsScreen
 import com.penguinds.emu.ui.about.AboutScreen
 import com.penguinds.emu.ui.emulator.EmulatorScreen
 import com.penguinds.emu.ui.layouteditor.LayoutEditorScreen
@@ -47,6 +48,7 @@ object PenguinDSRoutes {
     const val SETTINGS_AUDIO = "settings/audio"
     const val SETTINGS_MULTIPLAYER = "settings/multiplayer"
     const val SETTINGS_INPUT = "settings/input"
+    const val SETTINGS_DIAGNOSTICS = "settings/diagnostics"
     const val SETTINGS_CONTROL_LAYOUT = "settings/input/layout"
     const val SETTINGS_KEY_MAPPING = "settings/input/mapping"
     const val LAYOUT_EDITOR = "settings/input/layout_editor/{layoutId}"
@@ -87,6 +89,7 @@ object PenguinDSRoutes {
         SettingsCategory.AUDIO -> SETTINGS_AUDIO
         SettingsCategory.MULTIPLAYER -> SETTINGS_MULTIPLAYER
         SettingsCategory.INPUT -> SETTINGS_INPUT
+        SettingsCategory.DIAGNOSTICS -> SETTINGS_DIAGNOSTICS
     }
 
     fun layoutEditor(layoutId: String?): String =
@@ -264,6 +267,14 @@ fun PenguinDSNavGraph(
             )
         }
 
+        composable(PenguinDSRoutes.SETTINGS_DIAGNOSTICS) {
+            DiagnosticsSettingsScreen(
+                config = config,
+                viewModel = settingsViewModel,
+                onNavigateBack = { navController.popBackStack() },
+            )
+        }
+
         composable(PenguinDSRoutes.SETTINGS_CONTROL_LAYOUT) {
             ControlLayoutSettingsScreen(
                 config = config,
@@ -319,6 +330,7 @@ fun PenguinDSNavGraph(
                 onVideoFilterChange = settingsViewModel::setVideoFilter,
                 onShowFpsChange = settingsViewModel::setShowFpsCounter,
                 onFpsPositionChange = settingsViewModel::setFpsPosition,
+                onScreenArrangementChange = settingsViewModel::setScreenArrangement,
                 onRecenterControls = settingsViewModel::recenterActiveTouchLayout,
                 onDepth16BitChange = settingsViewModel::setDepth16Bit,
                 onGameProfileChange = settingsViewModel::setGameProfile,
@@ -346,6 +358,7 @@ fun PenguinDSNavGraph(
                 onVideoFilterChange = settingsViewModel::setVideoFilter,
                 onShowFpsChange = settingsViewModel::setShowFpsCounter,
                 onFpsPositionChange = settingsViewModel::setFpsPosition,
+                onScreenArrangementChange = settingsViewModel::setScreenArrangement,
                 onRecenterControls = settingsViewModel::recenterActiveTouchLayout,
                 onDepth16BitChange = settingsViewModel::setDepth16Bit,
                 onGameProfileChange = settingsViewModel::setGameProfile,
@@ -374,6 +387,7 @@ fun PenguinDSNavGraph(
                 onVideoFilterChange = settingsViewModel::setVideoFilter,
                 onShowFpsChange = settingsViewModel::setShowFpsCounter,
                 onFpsPositionChange = settingsViewModel::setFpsPosition,
+                onScreenArrangementChange = settingsViewModel::setScreenArrangement,
                 onRecenterControls = settingsViewModel::recenterActiveTouchLayout,
                 onDepth16BitChange = settingsViewModel::setDepth16Bit,
                 onGameProfileChange = settingsViewModel::setGameProfile,

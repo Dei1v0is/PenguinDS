@@ -11,11 +11,12 @@ namespace penguinds {
 #pragma pack(push, 1)
 
 static constexpr std::uint32_t kMagic = 0x53444E50u; // bytes "PNDS" en little-endian
-static constexpr std::uint8_t kVersion = 1;
+static constexpr std::uint8_t kVersion = 5; // v5: H.264/AAC HW + nombre y ajustes de sistema/video del cliente
 static constexpr std::uint16_t kControlPort = 42420;
 static constexpr std::uint16_t kMediaPort = 42421;
 static constexpr std::size_t kUdpPayloadMax = 1200;
 static constexpr std::size_t kMaxSlotsCount = 8;
+static constexpr std::size_t kMaxPlayerNameBytes = 24;
 
 struct PacketHeader {
     std::uint32_t magic;
@@ -54,11 +55,16 @@ enum class PacketType : std::uint8_t {
     SaveResult,
     Error,
     // Respuesta al paquete Reconnect (se agrega al final para conservar los valores del spec).
-    ReconnectOk
+    ReconnectOk,
+    // Retransmision selectiva de fragmentos de video (cliente -> host).
+    Nack,
+    // v3: fallback de video/audio decidido en el cliente (cliente -> host).
+    VideoFallback,
+    AudioFallback
 };
 
 static constexpr std::uint8_t kPacketTypeMin = static_cast<std::uint8_t>(PacketType::Discover);
-static constexpr std::uint8_t kPacketTypeMax = static_cast<std::uint8_t>(PacketType::ReconnectOk);
+static constexpr std::uint8_t kPacketTypeMax = static_cast<std::uint8_t>(PacketType::AudioFallback);
 
 struct InputState {
     std::uint16_t buttons; // 12 bits, 1 = pulsado (Emulator::Button)
@@ -80,7 +86,7 @@ struct InputPacket {
 static_assert(sizeof(InputPacket) == 52, "");
 
 enum class VideoFrameType : std::uint8_t { Keyframe = 0, Delta = 1 };
-enum class VideoCodec : std::uint8_t { Raw = 0, Lz4 = 1 };
+enum class VideoCodec : std::uint8_t { Raw = 0, Lz4 = 1, H264 = 2 };
 
 static constexpr std::size_t kVideoFragData = kUdpPayloadMax - 44; // 1156
 
@@ -122,10 +128,13 @@ struct DeltaHeader {
 };
 static_assert(sizeof(DeltaHeader) == 112, "");
 
-enum class AudioCodec : std::uint8_t { PcmAdpcm = 0, ClientSpu = 1 };
+enum class AudioCodec : std::uint8_t { PcmAdpcm = 0, ClientSpu = 1, Aac = 2 };
 static constexpr std::size_t kAudioBlockFrames = 960; // 20 ms @ 48 kHz
 static constexpr std::size_t kAudioAdpcmBytes = 8 + 960; // 968
 static constexpr std::uint32_t kAudioSampleRate = 48000;
+// Un access unit H.264 (Annex B) debe caber en un maximo de fragmentos UDP.
+static constexpr std::size_t kMaxH264AccessUnitBytes = 256u * 1024u; // 262144 < 256*1156
+static constexpr std::size_t kAudioAacMaxConfigBytes = 16;
 
 static constexpr std::size_t kAudioSpuStateBytes = 16 * 16 + 8; // 16 canales * 16B + SPUCNT/BIAS/VOL/MUTE
 
@@ -149,6 +158,8 @@ static constexpr std::uint8_t kProfileMax = kProfileFull;
 static constexpr std::uint16_t kCapClientSpu = 1u << 0;
 static constexpr std::uint16_t kCapGles3 = 1u << 1;
 static constexpr std::uint16_t kCapDirectRgb565 = 1u << 2;
+static constexpr std::uint16_t kCapH264 = 1u << 3;
+static constexpr std::uint16_t kCapAac = 1u << 4;
 
 static constexpr std::uint8_t kOfferResume = 1u << 0;
 static constexpr std::uint8_t kLeaveWantSave = 1u << 0;
@@ -163,8 +174,9 @@ struct OfferBody {
     std::uint16_t mediaPort;
     std::uint8_t profile;
     std::uint8_t flags;
+    char hostName[kMaxPlayerNameBytes];
 };
-static_assert(sizeof(OfferBody) == 32, "");
+static_assert(sizeof(OfferBody) == 56, "");
 
 struct JoinReqBody {
     std::uint64_t roomId;
@@ -174,8 +186,18 @@ struct JoinReqBody {
     std::uint16_t capabilities;
     std::uint16_t requestedSlot;
     std::uint16_t reserved;
+    char playerName[kMaxPlayerNameBytes];
+    // Ajustes de Sistema y Video del cliente (aplicados a su instancia invitada en el Host).
+    std::uint8_t firmwareLanguage;      // 0..5
+    std::uint8_t firmwareFavoriteColor; // 0..15
+    std::uint8_t firmwareBirthdayMonth; // 1..12
+    std::uint8_t firmwareBirthdayDay;   // 1..31
+    std::uint8_t videoFlags;            // bit0=threadedRender, bit1=edgeMarking, bit2=depth16Bit
+    std::uint8_t frameSkipMode;         // 0=none, 1=manual, 2=auto
+    std::uint8_t maxFrameSkips;         // 0..9
+    std::uint8_t pad0;
 };
-static_assert(sizeof(JoinReqBody) == 24, "");
+static_assert(sizeof(JoinReqBody) == 56, "");
 
 struct JoinAcceptBody {
     std::uint64_t roomId;
@@ -188,8 +210,9 @@ struct JoinAcceptBody {
     std::uint8_t profile;
     std::uint8_t audioCodec;
     std::uint8_t flags;
+    char hostName[kMaxPlayerNameBytes];
 };
-static_assert(sizeof(JoinAcceptBody) == 32, "");
+static_assert(sizeof(JoinAcceptBody) == 56, "");
 
 struct StartBody {
     std::uint32_t firstFrameId;
@@ -220,6 +243,14 @@ struct ReconnectOkBody {
     std::uint16_t keyframeMs;
 };
 static_assert(sizeof(ReconnectOkBody) == 32, "");
+
+struct NackBody {
+    std::uint32_t frameId;     // frame de video con fragmentos pendientes
+    std::uint16_t fragCount;   // fragCount de ese frame (para validar)
+    std::uint16_t reserved;
+    std::uint64_t missing[4];  // bit i = fragmento i pendiente (hasta 256 fragmentos)
+};
+static_assert(sizeof(NackBody) == 40, "");
 
 static constexpr std::size_t kSaveChunkBytes = 1024;
 static constexpr std::size_t kSaveWindow = 16;
@@ -303,6 +334,13 @@ struct ErrorBody {
 };
 static_assert(sizeof(ErrorBody) == 32, "");
 
+struct FallbackBody {
+    std::uint32_t lastId; // video: ultimo frameId bueno; audio: ultimo audioSeq
+    std::uint8_t reason;  // motivo reportado en diagnostico
+    std::uint8_t reserved[3];
+};
+static_assert(sizeof(FallbackBody) == 8, "");
+
 #pragma pack(pop)
 
 // Limites de validacion (compartidos por host, cliente y pruebas).
@@ -329,6 +367,8 @@ bool ValidateSaveChunkBody(const std::uint8_t* data, std::size_t len, SaveChunkB
 bool ValidateSaveAckBody(const std::uint8_t* data, std::size_t len, SaveAckBody& out) noexcept;
 bool ValidateSaveEndBody(const std::uint8_t* data, std::size_t len, SaveEndBody& out) noexcept;
 bool ValidateSaveResultBody(const std::uint8_t* data, std::size_t len, SaveResultBody& out) noexcept;
+bool ValidateNackBody(const std::uint8_t* data, std::size_t len, NackBody& out) noexcept;
+bool ValidateFallbackBody(const std::uint8_t* data, std::size_t len, FallbackBody& out) noexcept;
 
 // Helpers de construccion de cabeceras.
 inline PacketHeader MakeHeader(PacketType type, std::uint8_t slot, std::uint32_t session,

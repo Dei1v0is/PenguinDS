@@ -92,7 +92,7 @@ class LayoutEditorDragTest {
         composeRule.onNodeWithTag("layout-editor-menu-tab").assertIsDisplayed().performClick()
         listOf(
             "Propiedades",
-            "Restablecer los valores predeterminados",
+            "Restablecer",
             "Guardar y salir",
             "Salir sin guardar",
             "Cancelar",
@@ -145,7 +145,7 @@ class LayoutEditorDragTest {
     }
 
     @Test
-    fun propertiesCancel_revertsExtraButtonChangesFromSecondaryPage() {
+    fun propertiesDialog_hidesExtraButtonsSection() {
         val viewModel = SettingsViewModel(RuntimeEnvironment.getApplication(), NoOpEmulatorBridge)
         composeRule.setContent {
             PenguinDSTheme {
@@ -155,18 +155,7 @@ class LayoutEditorDragTest {
 
         composeRule.onNodeWithTag("layout-editor-menu-tab").performClick()
         composeRule.onNodeWithText("Propiedades").performClick()
-        composeRule.onNodeWithText("Botones extra").performClick()
-        val pauseSwitch = composeRule.onNodeWithTag("layout-editor-extra-button-BTN_PAUSE")
-        pauseSwitch.assertIsOn().performClick()
-        pauseSwitch.assertIsOff()
-        composeRule.onNodeWithText("Volver").performClick()
-        composeRule.onNodeWithText("Cancelar").performClick()
-
-        composeRule.onNodeWithTag("layout-editor-menu-tab").performClick()
-        composeRule.onNodeWithText("Propiedades").performClick()
-        composeRule.onNodeWithText("Botones extra").performClick()
-        composeRule.onNodeWithTag("layout-editor-extra-button-BTN_PAUSE").assertIsOn()
-        composeRule.onNodeWithText("Volver").performClick()
+        composeRule.onNodeWithText("Botones extra").assertDoesNotExist()
         composeRule.onNodeWithText("Cancelar").performClick()
     }
 

@@ -3,12 +3,11 @@
     android:height="108dp"
     android:viewportWidth="1024"
     android:viewportHeight="1024">
-    <path
-        android:fillColor="@color/penguinds_blue"
-        android:pathData="M292,72 L732,72 A220,220 0,0 1 952,292 L952,732 A220,220 0,0 1 732,952 L292,952 A220,220 0,0 1 72,732 L72,292 A220,220 0,0 1 292,72 Z" />
+    <!-- La capa <background> aporta @color/penguinds_blue; el primer plano contiene solo
+         el emblema centrado dentro de la zona segura de 66dp (radio <= 312 en viewport 1024). -->
     <group
-        android:scaleX="0.84"
-        android:scaleY="0.84"
+        android:scaleX="0.82"
+        android:scaleY="0.82"
         android:translateX="512"
         android:translateY="512">
         <path

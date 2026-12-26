@@ -11,12 +11,14 @@
 
 #include "gl_renderer.h"
 
+#include <GLES2/gl2ext.h>
 #include <android/log.h>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
@@ -76,9 +78,36 @@ void main() {
 }
 )";
 
+// Textura externa OES (SurfaceTexture del decoder H.264). Nuestros quads usan V de arriba
+// hacia abajo (0=arriba, 1=abajo), mientras que la matriz de SurfaceTexture asume V de
+// OpenGL (0=abajo, 1=arriba); invertimos aUv.y antes de aplicar uTexMatrix.
+constexpr const char* kOesVertexShaderSrc = R"(#version 300 es
+#extension GL_OES_EGL_image_external_essl3 : require
+layout(location = 0) in vec2 aPos;
+layout(location = 1) in vec2 aUv;
+uniform mat4 uTexMatrix;
+out vec2 vUv;
+void main() {
+    vUv = (uTexMatrix * vec4(aUv.x, 1.0 - aUv.y, 0.0, 1.0)).xy;
+    gl_Position = vec4(aPos, 0.0, 1.0);
+}
+)";
+
+constexpr const char* kOesFragmentShaderSrc = R"(#version 300 es
+#extension GL_OES_EGL_image_external_essl3 : require
+precision mediump float;
+uniform samplerExternalOES uTex;
+in vec2 vUv;
+out vec4 fragColor;
+void main() {
+    fragColor = texture(uTex, vUv);
+}
+)";
+
 constexpr uint32_t kShaderCacheMagic = 0x50445331u; // "PDS1"
 constexpr uint32_t kShaderCacheVersion = 1u;
 constexpr size_t kMaxProgramBinaryBytes = 4u * 1024u * 1024u;
+constexpr uint64_t kMaxShaderCacheDirBytes = 16u * 1024u * 1024u;
 
 uint16_t PackBgraToRgb565(uint32_t bgra) noexcept {
     // Little endian BGRA: byte0=B, byte1=G, byte2=R. GL_RGB565 espera R en bits 11..15.
@@ -143,10 +172,12 @@ uint64_t Fnv1a64CString(uint64_t hash, const char* text) noexcept {
     return Fnv1a64Update(hash, &sep, 1);
 }
 
-uint64_t ComputeShaderSourceHash(const std::string& appVersion, const char* fragmentSrc) noexcept {
+uint64_t ComputeShaderSourceHash(const std::string& appVersion,
+                                 const char* vertexSrc,
+                                 const char* fragmentSrc) noexcept {
     uint64_t h = 14695981039346656037ULL;
     h = Fnv1a64CString(h, appVersion.c_str());
-    h = Fnv1a64CString(h, kVertexShaderSrc);
+    h = Fnv1a64CString(h, vertexSrc);
     h = Fnv1a64CString(h, fragmentSrc);
     return h;
 }
@@ -225,7 +256,7 @@ void GlRenderer::SubmitFrame(const uint32_t* top, const uint32_t* bottom) {
         std::lock_guard<std::mutex> lk(frameMutex_);
         stagingFrame565_.swap(pendingFrame565_);
         pendingIs565_ = true;
-        hasFrame_ = true;
+        hasFrame_.store(true, std::memory_order_release);
         hasPending_ = true;
         needUpload_ = true;
     } else {
@@ -237,7 +268,7 @@ void GlRenderer::SubmitFrame(const uint32_t* top, const uint32_t* bottom) {
         std::lock_guard<std::mutex> lk(frameMutex_);
         stagingFrame_.swap(pendingFrame_);
         pendingIs565_ = false;
-        hasFrame_ = true;
+        hasFrame_.store(true, std::memory_order_release);
         hasPending_ = true;
         needUpload_ = true;
     }
@@ -252,7 +283,7 @@ void GlRenderer::SubmitFrameRgb565(const uint8_t* frame565) {
     std::lock_guard<std::mutex> lk(frameMutex_);
     stagingFrame565_.swap(pendingFrame565_);
     pendingIs565_ = true;
-    hasFrame_ = true;
+    hasFrame_.store(true, std::memory_order_release);
     hasPending_ = true;
     needUpload_ = true;
 }
@@ -262,13 +293,51 @@ std::string GlRenderer::GetGpuRendererName() const {
     return gpuRendererName_;
 }
 
+std::string GlRenderer::GetGpuVendorName() const {
+    std::lock_guard<std::mutex> lk(gpuInfoMutex_);
+    return gpuVendorName_;
+}
+
+std::string GlRenderer::GetGlVersionString() const {
+    std::lock_guard<std::mutex> lk(gpuInfoMutex_);
+    return glVersionString_;
+}
+
+std::string GlRenderer::GetGlExtensionsSummary() const {
+    std::lock_guard<std::mutex> lk(gpuInfoMutex_);
+    return glExtensionsSummary_;
+}
+
+GlStatsSnapshot GlRenderer::GetStats() const noexcept {
+    GlStatsSnapshot s{};
+    s.drawCalls = statDrawCalls_.load(std::memory_order_relaxed);
+    s.texUploads = statTexUploads_.load(std::memory_order_relaxed);
+    s.shaderCompiles = statShaderCompiles_.load(std::memory_order_relaxed);
+    s.shaderFailures = statShaderFailures_.load(std::memory_order_relaxed);
+    s.shaderCacheHits = statShaderCacheHits_.load(std::memory_order_relaxed);
+    s.shaderCacheMisses = statShaderCacheMisses_.load(std::memory_order_relaxed);
+    s.glErrors = statGlErrors_.load(std::memory_order_relaxed);
+    s.estTextureBytes = statEstTextureBytes_.load(std::memory_order_relaxed);
+    s.estFboBytes = 0;
+    return s;
+}
+
+void GlRenderer::RecordGlErrors(const char* stage) noexcept {
+    for (int i = 0; i < 4; ++i) {
+        const GLenum err = glGetError();
+        if (err == GL_NO_ERROR) break;
+        statGlErrors_.fetch_add(1, std::memory_order_relaxed);
+        LOGE("%s glError=0x%X", stage, err);
+    }
+}
+
 void GlRenderer::SetLowBandwidthRgb565(bool enabled) {
     lowBandwidthRgb565_.store(enabled, std::memory_order_release);
 }
 
 void GlRenderer::ResetFrames() {
     std::lock_guard<std::mutex> lk(frameMutex_);
-    hasFrame_ = false;
+    hasFrame_.store(false, std::memory_order_release);
     hasPending_ = false;
     needUpload_ = false;
     screenshotCaptureReady_ = false;
@@ -286,8 +355,7 @@ void GlRenderer::ClearRenderRequest() {
 }
 
 bool GlRenderer::HasFrame() const noexcept {
-    std::lock_guard<std::mutex> lk(const_cast<std::mutex&>(frameMutex_));
-    return hasFrame_;
+    return hasFrame_.load(std::memory_order_acquire);
 }
 
 void GlRenderer::SetFilterLinear(bool linear) {
@@ -315,7 +383,8 @@ void GlRenderer::SetScreenRects(
     geomDirty_.store(true, std::memory_order_release);
 }
 
-void GlRenderer::SetScreenTransforms(const float* packedTransforms, int length) {
+void GlRenderer::SetScreenTransforms(const float* packedTransforms, int length,
+                                     int baseWidth, int baseHeight) {
     if (!packedTransforms || length < 1 || !std::isfinite(packedTransforms[0])) return;
     const int count = static_cast<int>(packedTransforms[0]);
     if (count < 1 || count > 3 || length < 1 + count * 7) return;
@@ -332,6 +401,8 @@ void GlRenderer::SetScreenTransforms(const float* packedTransforms, int length) 
         packedTransforms_.fill(0.0f);
         std::copy(packedTransforms, packedTransforms + 1 + count * 7, packedTransforms_.begin());
         screenTransformCount_ = count;
+        transformBaseW_ = baseWidth > 0 ? baseWidth : 0;
+        transformBaseH_ = baseHeight > 0 ? baseHeight : 0;
         useScreenTransforms_ = true;
     }
     geomDirty_.store(true, std::memory_order_release);
@@ -343,7 +414,11 @@ void GlRenderer::BuildScreenVertices(float outVerts[72]) const {
         std::fill(outVerts + 48, outVerts + 72, 0.0f);
         return;
     }
-    if (viewWidth_ <= 0 || viewHeight_ <= 0) {
+    // Usa la resolucion base con la que se calcularon las matrices para evitar estiramientos
+    // o recortes durante la ventana transitoria entre onSurfaceChanged() y onLayout() al rotar.
+    const int baseW = transformBaseW_ > 0 ? transformBaseW_ : viewWidth_.load(std::memory_order_relaxed);
+    const int baseH = transformBaseH_ > 0 ? transformBaseH_ : viewHeight_.load(std::memory_order_relaxed);
+    if (baseW <= 0 || baseH <= 0) {
         std::fill(outVerts, outVerts + 72, 0.0f);
         return;
     }
@@ -364,8 +439,8 @@ void GlRenderer::BuildScreenVertices(float outVerts[72]) const {
             const float u = srcX / 256.0f;
             const float v = v0 + (srcY / 192.0f) * (v1 - v0);
             const int output = screen * 24 + vertex * 4;
-            outVerts[output] = (x / viewWidth_) * 2.0f - 1.0f;
-            outVerts[output + 1] = 1.0f - (y / viewHeight_) * 2.0f;
+            outVerts[output] = (x / static_cast<float>(baseW)) * 2.0f - 1.0f;
+            outVerts[output + 1] = 1.0f - (y / static_cast<float>(baseH)) * 2.0f;
             outVerts[output + 2] = u;
             outVerts[output + 3] = v;
         }
@@ -502,14 +577,138 @@ bool GlRenderer::SaveProgramBinary(
     const std::string tempPath = cachePath + ".tmp";
     FILE* f = std::fopen(tempPath.c_str(), "wb");
     if (!f) return false;
-    const bool ok =
+    const bool writeOk =
         std::fwrite(&header, sizeof(header), 1, f) == 1 &&
         std::fwrite(binary.data(), 1, binary.size(), f) == binary.size() &&
-        std::fflush(f) == 0;
-    std::fclose(f);
-    if (!ok || std::rename(tempPath.c_str(), cachePath.c_str()) != 0) {
+        std::fflush(f) == 0 &&
+        ::fsync(::fileno(f)) == 0;
+    const bool closeOk = std::fclose(f) == 0;
+    if (!writeOk || !closeOk || std::rename(tempPath.c_str(), cachePath.c_str()) != 0) {
         ::unlink(tempPath.c_str());
         return false;
+    }
+    return true;
+}
+
+void GlRenderer::PruneShaderCacheDir(const std::string& cacheDir) {
+    if (cacheDir.empty()) return;
+    DIR* dir = ::opendir(cacheDir.c_str());
+    if (!dir) return;
+    struct Entry {
+        std::string path;
+        uint64_t size;
+        time_t mtime;
+    };
+    std::vector<Entry> entries;
+    uint64_t totalBytes = 0;
+    while (struct dirent* ent = ::readdir(dir)) {
+        if (ent->d_name[0] == '.') continue;
+        const std::string name = ent->d_name;
+        const std::string full = cacheDir + "/" + name;
+        if (name.size() > 4 && name.compare(name.size() - 4, 4, ".tmp") == 0) {
+            ::unlink(full.c_str());
+            continue;
+        }
+        struct stat st{};
+        if (::stat(full.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) continue;
+        const uint64_t sz = static_cast<uint64_t>(st.st_size > 0 ? st.st_size : 0);
+        entries.push_back({full, sz, st.st_mtime});
+        totalBytes += sz;
+    }
+    ::closedir(dir);
+    if (totalBytes <= kMaxShaderCacheDirBytes) return;
+    std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
+        return a.mtime < b.mtime;
+    });
+    for (const auto& e : entries) {
+        if (totalBytes <= kMaxShaderCacheDirBytes) break;
+        if (::unlink(e.path.c_str()) == 0) {
+            totalBytes = totalBytes >= e.size ? totalBytes - e.size : 0;
+        }
+    }
+}
+
+bool GlRenderer::CreateOesProgram(GLuint& outProgram, GLint& outTexMatrixLoc, bool& outSavedToCache) {
+    std::string cacheDir;
+    std::string appVersion;
+    {
+        std::lock_guard<std::mutex> lk(shaderCacheMutex_);
+        cacheDir = shaderCacheDir_;
+        appVersion = shaderCacheVersion_;
+    }
+    const bool binarySupported = !supportedBinaryFormats_.empty();
+    std::string cachePath;
+    if (binarySupported && !cacheDir.empty()) {
+        ::mkdir(cacheDir.c_str(), 0700);
+        cachePath = cacheDir + "/present_program_oes_v1.bin";
+    }
+    const uint64_t sourceHash = ComputeShaderSourceHash(appVersion, kOesVertexShaderSrc, kOesFragmentShaderSrc);
+
+    GLuint prog = glCreateProgram();
+    if (!prog) {
+        statShaderFailures_.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+
+    bool loadedFromCache = false;
+    if (binarySupported && !cachePath.empty()) {
+        loadedFromCache = TryLoadProgramBinary(prog, sourceHash, shaderMetaHash_, cachePath);
+        if (!loadedFromCache) {
+            glDeleteProgram(prog);
+            prog = glCreateProgram();
+            if (!prog) {
+                statShaderFailures_.fetch_add(1, std::memory_order_relaxed);
+                return false;
+            }
+        }
+    }
+
+    bool saved = loadedFromCache;
+    if (loadedFromCache) {
+        statShaderCacheHits_.fetch_add(1, std::memory_order_relaxed);
+    } else {
+        statShaderCacheMisses_.fetch_add(1, std::memory_order_relaxed);
+        statShaderCompiles_.fetch_add(1, std::memory_order_relaxed);
+        GLuint vs = CompileShader(GL_VERTEX_SHADER, kOesVertexShaderSrc);
+        GLuint fs = CompileShader(GL_FRAGMENT_SHADER, kOesFragmentShaderSrc);
+        if (!vs || !fs) {
+            if (vs) glDeleteShader(vs);
+            if (fs) glDeleteShader(fs);
+            glDeleteProgram(prog);
+            statShaderFailures_.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        if (binarySupported) {
+            glProgramParameteri(prog, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
+        }
+        glAttachShader(prog, vs);
+        glAttachShader(prog, fs);
+        glLinkProgram(prog);
+        glDeleteShader(vs);
+        glDeleteShader(fs);
+        GLint linked = 0;
+        glGetProgramiv(prog, GL_LINK_STATUS, &linked);
+        if (!linked) {
+            char logBuf[512];
+            glGetProgramInfoLog(prog, sizeof(logBuf), nullptr, logBuf);
+            LOGE("OES program link failed: %s", logBuf);
+            glDeleteProgram(prog);
+            statShaderFailures_.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        if (binarySupported && !cachePath.empty()) {
+            saved = SaveProgramBinary(prog, sourceHash, shaderMetaHash_, cachePath);
+        }
+    }
+
+    outProgram = prog;
+    outTexMatrixLoc = glGetUniformLocation(prog, "uTexMatrix");
+    outSavedToCache = saved;
+    const GLint texLoc = glGetUniformLocation(prog, "uTex");
+    if (texLoc >= 0) {
+        glUseProgram(prog);
+        glUniform1i(texLoc, 0);
+        glUseProgram(0);
     }
     return true;
 }
@@ -535,10 +734,13 @@ bool GlRenderer::CreateProgramVariant(
         cachePath = cacheDir + (rgb565 ? "/present_program_565_v1.bin" : "/present_program_v1.bin");
     }
     const char* fragmentSrc = rgb565 ? kFragmentShader565Src : kFragmentShaderSrc;
-    const uint64_t sourceHash = ComputeShaderSourceHash(appVersion, fragmentSrc);
+    const uint64_t sourceHash = ComputeShaderSourceHash(appVersion, kVertexShaderSrc, fragmentSrc);
 
     GLuint prog = glCreateProgram();
-    if (!prog) return false;
+    if (!prog) {
+        statShaderFailures_.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
 
     bool loadedFromCache = false;
     if (binarySupported && !cachePath.empty()) {
@@ -546,18 +748,26 @@ bool GlRenderer::CreateProgramVariant(
         if (!loadedFromCache) {
             glDeleteProgram(prog);
             prog = glCreateProgram();
-            if (!prog) return false;
+            if (!prog) {
+                statShaderFailures_.fetch_add(1, std::memory_order_relaxed);
+                return false;
+            }
         }
     }
 
     bool saved = loadedFromCache;
-    if (!loadedFromCache) {
+    if (loadedFromCache) {
+        statShaderCacheHits_.fetch_add(1, std::memory_order_relaxed);
+    } else {
+        statShaderCacheMisses_.fetch_add(1, std::memory_order_relaxed);
+        statShaderCompiles_.fetch_add(1, std::memory_order_relaxed);
         GLuint vs = CompileShader(GL_VERTEX_SHADER, kVertexShaderSrc);
         GLuint fs = CompileShader(GL_FRAGMENT_SHADER, fragmentSrc);
         if (!vs || !fs) {
             if (vs) glDeleteShader(vs);
             if (fs) glDeleteShader(fs);
             glDeleteProgram(prog);
+            statShaderFailures_.fetch_add(1, std::memory_order_relaxed);
             return false;
         }
 
@@ -577,6 +787,7 @@ bool GlRenderer::CreateProgramVariant(
             glGetProgramInfoLog(prog, sizeof(logBuf), nullptr, logBuf);
             LOGE("Program link failed (%s): %s", rgb565 ? "RGB565" : "RGBA8", logBuf);
             glDeleteProgram(prog);
+            statShaderFailures_.fetch_add(1, std::memory_order_relaxed);
             return false;
         }
         if (binarySupported && !cachePath.empty()) {
@@ -616,16 +827,24 @@ void GlRenderer::SavePendingShaderBinaries() {
     if (cacheDir.empty()) return;
     ::mkdir(cacheDir.c_str(), 0700);
     if (!rgbaCacheSaved_ && programRgba_) {
-        const uint64_t hash = ComputeShaderSourceHash(appVersion, kFragmentShaderSrc);
+        const uint64_t hash = ComputeShaderSourceHash(appVersion, kVertexShaderSrc, kFragmentShaderSrc);
         rgbaCacheSaved_ = SaveProgramBinary(
             programRgba_, hash, shaderMetaHash_, cacheDir + "/present_program_v1.bin");
     }
     if (!rgb565CacheSaved_ && program565_) {
-        const uint64_t hash = ComputeShaderSourceHash(appVersion, kFragmentShader565Src);
+        const uint64_t hash = ComputeShaderSourceHash(appVersion, kVertexShaderSrc, kFragmentShader565Src);
         rgb565CacheSaved_ = SaveProgramBinary(
             program565_, hash, shaderMetaHash_, cacheDir + "/present_program_565_v1.bin");
     }
-    if ((rgbaCacheSaved_ || !programRgba_) && (rgb565CacheSaved_ || !program565_)) {
+    if (!oesCacheSaved_ && programOes_) {
+        const uint64_t hash = ComputeShaderSourceHash(appVersion, kOesVertexShaderSrc, kOesFragmentShaderSrc);
+        oesCacheSaved_ = SaveProgramBinary(
+            programOes_, hash, shaderMetaHash_, cacheDir + "/present_program_oes_v1.bin");
+    }
+    if ((rgbaCacheSaved_ || !programRgba_) &&
+        (rgb565CacheSaved_ || !program565_) &&
+        (oesCacheSaved_ || !programOes_)) {
+        PruneShaderCacheDir(cacheDir);
         shaderCacheSavePending_.store(false, std::memory_order_release);
     }
 }
@@ -665,6 +884,19 @@ void GlRenderer::UploadScreenGeometryIfDirty() {
     glBindBuffer(GL_ARRAY_BUFFER, 0);
 }
 
+void GlRenderer::SetVideoOesTransform(const float matrix[16]) noexcept {
+    if (!matrix) return;
+    for (int i = 0; i < 16; ++i) videoOesMatrix_[static_cast<std::size_t>(i)] = matrix[i];
+    static std::atomic<bool> loggedMat{false};
+    if (!loggedMat.exchange(true, std::memory_order_relaxed)) {
+        LOGI("OES uTexMatrix=[%.3f,%.3f,%.3f,%.3f | %.3f,%.3f,%.3f,%.3f | %.3f,%.3f,%.3f,%.3f | %.3f,%.3f,%.3f,%.3f]",
+             matrix[0], matrix[1], matrix[2], matrix[3],
+             matrix[4], matrix[5], matrix[6], matrix[7],
+             matrix[8], matrix[9], matrix[10], matrix[11],
+             matrix[12], matrix[13], matrix[14], matrix[15]);
+    }
+}
+
 void GlRenderer::CreateTexture(bool rgb565) {
     glGenTextures(1, &texture_);
     glBindTexture(GL_TEXTURE_2D, texture_);
@@ -679,8 +911,12 @@ void GlRenderer::CreateTexture(bool rgb565) {
     glTexStorage2D(GL_TEXTURE_2D, 1, rgb565 ? GL_RGB565 : GL_RGBA8, kW, kH * 2);
     const GLenum texErr = glGetError();
     if (texErr != GL_NO_ERROR) {
+        statGlErrors_.fetch_add(1, std::memory_order_relaxed);
         LOGE("CreateTexture(rgb565=%d) glError=0x%X", rgb565 ? 1 : 0, texErr);
     }
+    statEstTextureBytes_.store(
+        static_cast<uint64_t>(kW) * static_cast<uint64_t>(kH * 2) * (rgb565 ? 2u : 4u),
+        std::memory_order_relaxed);
     glBindTexture(GL_TEXTURE_2D, 0);
     appliedRgb565_ = rgb565;
 }
@@ -705,15 +941,27 @@ void GlRenderer::OnSurfaceCreated() {
     texUniformRgba_ = -1;
     program565_ = 0;
     texUniform565_ = -1;
+    programOes_ = 0;
+    texMatrixOes_ = -1;
+    oesTexture_ = 0;
     rgbaCacheSaved_ = false;
     rgb565CacheSaved_ = false;
+    oesCacheSaved_ = false;
     vao_ = 0;
     vbo_ = 0;
     texture_ = 0;
+    statEstTextureBytes_.store(0, std::memory_order_relaxed);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
     glDisable(GL_CULL_FACE);
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+
+    {
+        std::lock_guard<std::mutex> lk(shaderCacheMutex_);
+        if (!shaderCacheDir_.empty()) {
+            PruneShaderCacheDir(shaderCacheDir_);
+        }
+    }
 
     supportedBinaryFormats_.clear();
     GLint numFormats = 0;
@@ -724,46 +972,77 @@ void GlRenderer::OnSurfaceCreated() {
     }
     shaderMetaHash_ = ComputeGlMetadataHash();
 
-    // Precargar ambas variantes (RGBA8 y RGB565) en el arranque para evitar
-    // cualquier tiron de compilacion si el usuario alterna el modo de banda ancha.
+    // Precargar las tres variantes (RGBA8, RGB565 y OES H.264) al crear el contexto para evitar
+    // cualquier tiron de compilacion durante la partida o al entrar en multijugador LAN.
     const bool rgbaOk = CreateProgramVariant(false, programRgba_, texUniformRgba_, rgbaCacheSaved_);
     const bool rgb565Ok = CreateProgramVariant(true, program565_, texUniform565_, rgb565CacheSaved_);
+    const bool oesOk = CreateOesProgram(programOes_, texMatrixOes_, oesCacheSaved_);
     if (!supportedBinaryFormats_.empty() &&
-        ((rgbaOk && !rgbaCacheSaved_) || (rgb565Ok && !rgb565CacheSaved_))) {
+        ((rgbaOk && !rgbaCacheSaved_) || (rgb565Ok && !rgb565CacheSaved_) || (oesOk && !oesCacheSaved_))) {
         shaderCacheSavePending_.store(true, std::memory_order_release);
     } else {
         shaderCacheSavePending_.store(false, std::memory_order_release);
     }
 
+    if (oesOk && programOes_) {
+        glGenTextures(1, &oesTexture_);
+        if (oesTexture_) {
+            glBindTexture(GL_TEXTURE_EXTERNAL_OES, oesTexture_);
+            const bool initLinear = filterLinear_.load(std::memory_order_acquire);
+            const GLint initMode = initLinear ? GL_LINEAR : GL_NEAREST;
+            glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, initMode);
+            glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, initMode);
+            appliedOesFilterLinear_ = initLinear;
+            glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glBindTexture(GL_TEXTURE_EXTERNAL_OES, 0);
+        }
+    }
+    if (!programOes_ || !oesTexture_) {
+        LOGE("Ruta OES no disponible (program=%u tex=%u); fallback a pipeline CPU",
+             programOes_, oesTexture_);
+    }
+
     const bool use565 = lowBandwidthRgb565_.load(std::memory_order_acquire);
-    if (!(use565 ? rgb565Ok : rgbaOk)) return;
     CreateGeometry();
-    CreateTexture(use565);
+    if (use565 ? rgb565Ok : rgbaOk) CreateTexture(use565);
 
     GLint maxTex = 4096;
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTex);
     maxTextureSize_.store(maxTex > 0 ? maxTex : 4096, std::memory_order_relaxed);
     const char* rendStr = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+    const char* vendStr = reinterpret_cast<const char*>(glGetString(GL_VENDOR));
+    const char* verStr = reinterpret_cast<const char*>(glGetString(GL_VERSION));
+    const char* extStr = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
+    std::string extSummary;
+    if (extStr) {
+        extSummary.assign(extStr, std::min<size_t>(std::strlen(extStr), 1024));
+    }
     {
         std::lock_guard<std::mutex> lk(gpuInfoMutex_);
         gpuRendererName_ = rendStr ? rendStr : "";
+        gpuVendorName_ = vendStr ? vendStr : "";
+        glVersionString_ = verStr ? verStr : "";
+        glExtensionsSummary_ = std::move(extSummary);
     }
+    RecordGlErrors("OnSurfaceCreated");
     gles3Ready_.store(true, std::memory_order_release);
 
     // Si ya habia un frame listo antes de recrear el contexto, forzamos re-subida.
     {
         std::lock_guard<std::mutex> lk(frameMutex_);
-        if (hasFrame_) needUpload_ = true;
+        if (hasFrame_.load(std::memory_order_relaxed)) needUpload_ = true;
     }
 
-    LOGI("GLES 3.0 initialized: renderer=%s | version=%s | format=%s | preloaded=(rgba=%d,565=%d)",
-         glGetString(GL_RENDERER), glGetString(GL_VERSION), use565 ? "RGB565" : "RGBA8",
-         rgbaOk ? 1 : 0, rgb565Ok ? 1 : 0);
+    LOGI("GLES 3.0 initialized: renderer=%s | version=%s | format=%s | preloaded=(rgba=%d,565=%d,oes=%d)",
+         rendStr ? rendStr : "?", verStr ? verStr : "?", use565 ? "RGB565" : "RGBA8",
+         rgbaOk ? 1 : 0, rgb565Ok ? 1 : 0, oesOk ? 1 : 0);
 }
 
 void GlRenderer::OnSurfaceChanged(int width, int height) {
-    viewWidth_ = width;
-    viewHeight_ = height;
+    if (width <= 0 || height <= 0) return;
+    viewWidth_.store(width, std::memory_order_relaxed);
+    viewHeight_.store(height, std::memory_order_relaxed);
     geomDirty_.store(true, std::memory_order_release);
     glViewport(0, 0, width, height);
 }
@@ -825,16 +1104,19 @@ int64_t GlRenderer::OnDrawFrame() {
             glTexSubImage2D(
                 GL_TEXTURE_2D, 0, 0, 0, kW, kH * 2,
                 GL_RGB, GL_UNSIGNED_SHORT_5_6_5, uploadFrame565_.data());
+            statTexUploads_.fetch_add(1, std::memory_order_relaxed);
         } else if (!uploadAs565 && uploadFrame_.size() == kScreenPixels * 2) {
             glTexSubImage2D(
                 GL_TEXTURE_2D, 0, 0, 0, kW, kH * 2,
                 GL_RGBA, GL_UNSIGNED_BYTE, uploadFrame_.data());
+            statTexUploads_.fetch_add(1, std::memory_order_relaxed);
         }
         static std::atomic<bool> loggedUploadErr{false};
         if (!loggedUploadErr.load(std::memory_order_relaxed)) {
             const GLenum err = glGetError();
             if (err != GL_NO_ERROR) {
                 loggedUploadErr.store(true, std::memory_order_relaxed);
+                statGlErrors_.fetch_add(1, std::memory_order_relaxed);
                 LOGE("glTexSubImage2D(rgb565=%d) glError=0x%X", uploadAs565 ? 1 : 0, err);
             }
         }
@@ -864,6 +1146,38 @@ int64_t GlRenderer::OnDrawFrame() {
     }
 
     glClear(GL_COLOR_BUFFER_BIT);
+
+    const bool useOes = videoOesActive_.load(std::memory_order_acquire) &&
+                        programOes_ != 0 && oesTexture_ != 0 && vao_ != 0;
+    if (useOes) {
+        UploadScreenGeometryIfDirty();
+        const bool desiredLinear = filterLinear_.load(std::memory_order_acquire);
+        int vertexCount = 12;
+        {
+            std::lock_guard<std::mutex> lk(geomMutex_);
+            if (useScreenTransforms_) vertexCount = screenTransformCount_ * 6;
+        }
+        glUseProgram(programOes_);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_EXTERNAL_OES, oesTexture_);
+        if (desiredLinear != appliedOesFilterLinear_) {
+            const GLint mode = desiredLinear ? GL_LINEAR : GL_NEAREST;
+            glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, mode);
+            glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, mode);
+            appliedOesFilterLinear_ = desiredLinear;
+        }
+        if (texMatrixOes_ >= 0) {
+            glUniformMatrix4fv(texMatrixOes_, 1, GL_FALSE, videoOesMatrix_.data());
+        }
+        glBindVertexArray(vao_);
+        glDrawArrays(GL_TRIANGLES, 0, vertexCount);
+        statDrawCalls_.fetch_add(1, std::memory_order_relaxed);
+        glBindVertexArray(0);
+        glBindTexture(GL_TEXTURE_EXTERNAL_OES, 0);
+        const auto t1 = steady_clock::now();
+        return duration_cast<nanoseconds>(t1 - t0).count();
+    }
+
     const GLuint activeProgram = ActiveProgram();
     if (!glHasFrame_ || !activeProgram || !vao_ || !texture_) {
         return 0;
@@ -883,6 +1197,7 @@ int64_t GlRenderer::OnDrawFrame() {
     glBindTexture(GL_TEXTURE_2D, texture_);
     glBindVertexArray(vao_);
     glDrawArrays(GL_TRIANGLES, 0, vertexCount);
+    statDrawCalls_.fetch_add(1, std::memory_order_relaxed);
     glBindVertexArray(0);
 
     const auto t1 = steady_clock::now();

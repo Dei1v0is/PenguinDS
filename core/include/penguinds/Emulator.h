@@ -155,11 +155,16 @@ public:
     bool ReplaceSaveBytes(const uint8_t* data, uint32_t size);
     const std::string& GetSavePath() const noexcept { return savePath_; }
     void SetDelegateAudioSpu(bool enabled) noexcept;
+    // Ajusta temporalmente render 3D del Host (Depth16 + sin edge marking) en SoCs con <=2 cores
+    // rapidos o salas con multiples invitados, sin modificar las preferencias guardadas del usuario.
+    void SetHostMultiplayerBoost(bool enabled) noexcept;
 
     // --- Audio (llamado desde el hilo de audio) ---
     void SetAudioActive(bool active, int bufferFrames);
     void SetAudioSampleRate(int sampleRate);
     void ReadAudio(int16_t* out, int frames);   // estereo intercalado, s16
+    // Solo consume si hay al menos `frames` disponibles; devuelve 0 sin relleno ni underrun falso.
+    int TryReadAudioBlock(int16_t* out, int frames);
 
     // --- Microfono (llamado desde Platform::Mic_*) ---
     void OnMicStart();
@@ -185,6 +190,25 @@ public:
     uint64_t GetPeakRssKb() const { return peakRssKb_.load(std::memory_order_relaxed); }
     uint64_t GetCurrentRssKb() const { return currentRssKb_.load(std::memory_order_relaxed); }
     bool IsAudioActive() const { return audioActive_.load(std::memory_order_relaxed); }
+    int GetAudioSampleRate() const { return audioSampleRate_.load(std::memory_order_relaxed); }
+    bool IsPaused() const { return paused_.load(std::memory_order_acquire); }
+    MicSource GetMicSource() const { return static_cast<MicSource>(micSource_.load(std::memory_order_relaxed)); }
+
+    struct CoreDiagCounters {
+        uint64_t texHits = 0;
+        uint64_t texMisses = 0;
+        uint64_t texEvictions = 0;
+        uint64_t texInvalidations = 0;
+        uint64_t texBytes = 0;
+        uint64_t texEntries = 0;
+        uint64_t jitCompiled = 0;
+        uint64_t jitRestored = 0;
+        uint64_t jitInvalidations = 0;
+        uint64_t jitResets = 0;
+        uint64_t jitCompileTimeNs = 0;
+        bool jitEnabled = false;
+    };
+    CoreDiagCounters GetDiagCounters() noexcept;
 
     // --- Llamadas desde Platform (no usar directamente) ---
     void OnNdsSaveWrite(const uint8_t* data, uint32_t len, uint32_t offset, uint32_t writeLen);
@@ -240,11 +264,14 @@ private:
 
     std::mutex lifecycleMutex_; // serializa Start()/Stop() frente al hilo de emulacion
     std::thread thread_;
+    std::thread::id emuThreadId_{};
     std::atomic<bool> running_{false};
     std::atomic<bool> paused_{false};
+    bool inFrame_ = false;      // protegido por pauseMutex_
     std::atomic<bool> fastForward_{false};
     std::mutex pauseMutex_;
     std::condition_variable pauseCv_;
+    std::condition_variable pauseAckCv_;
 
     std::atomic<uint32_t> buttons_{0};
     std::atomic<int> touchX_{0}, touchY_{0};
@@ -257,6 +284,8 @@ private:
     std::atomic<int> nifiSlot_{0};
     std::atomic<bool> clientSkipRequested_{false};
     std::atomic<bool> delegateAudioSpu_{false};
+    std::atomic<bool> hostMpBoost_{false};
+    bool isHeadlessGuest_ = false;
 
     FrameCallback frameCb_;
     std::mutex cbMutex_;

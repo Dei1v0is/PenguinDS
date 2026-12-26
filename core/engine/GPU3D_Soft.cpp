@@ -78,17 +78,31 @@ void SoftRenderer3D::StopBandWorker()
 
 void SoftRenderer3D::StopRenderThread()
 {
-    if (RenderThreadRunning.load(std::memory_order_relaxed))
+    if (RenderThreadRunning.load(std::memory_order_acquire))
     {
         // Tell the render thread to stop drawing new frames, and finish up the current one.
-        RenderThreadRunning = false;
+        RenderThreadRunning.store(false, std::memory_order_release);
         PublishReadyScanlines(192);
 
-        Platform::Semaphore_Post(Sema_RenderStart);
+        {
+            std::lock_guard<std::mutex> lk(RenderJobMutex);
+            RenderJobStop = true;
+            RenderJobPending = false;
+        }
+        RenderJobCv.notify_all();
 
-        Platform::Thread_Wait(RenderThread);
-        Platform::Thread_Free(RenderThread);
-        RenderThread = nullptr;
+        if (RenderThread)
+        {
+            Platform::Thread_Wait(RenderThread);
+            Platform::Thread_Free(RenderThread);
+            RenderThread = nullptr;
+        }
+        {
+            std::lock_guard<std::mutex> lk(RenderJobMutex);
+            RenderJobStop = false;
+            RenderJobPending = false;
+            RenderJobActive = false;
+        }
     }
     // Detener el hilo auxiliar solo despues de que RenderThread haya salido:
     // asi RenderPolygons nunca queda esperando Sema_BandDone de un hilo muerto.
@@ -99,32 +113,29 @@ void SoftRenderer3D::SetupRenderThread()
 {
     if (Threaded)
     {
-        if (!RenderThreadRunning.load(std::memory_order_relaxed))
-        { // If the render thread isn't already running...
-            RenderThreadRunning = true; // "Time for work, render thread!"
+        if (!RenderThreadRunning.load(std::memory_order_acquire))
+        {
+            {
+                std::lock_guard<std::mutex> lk(RenderJobMutex);
+                RenderJobStop = false;
+                RenderJobPending = false;
+                RenderJobActive = false;
+            }
+            RenderThreadRunning.store(true, std::memory_order_release);
             RenderThread = Platform::Thread_Create([this]() {
                 RenderThreadFunc();
             });
         }
 
-        // "Be on standby, but don't start rendering until I tell you to!"
-        Platform::Semaphore_Reset(Sema_RenderStart);
-
-        // "Oh, sorry, were you already in the middle of a frame from the last iteration?"
-        if (RenderThreadRendering)
-            // "Tell me when you're done, I'll wait here."
-            Platform::Semaphore_Wait(Sema_RenderDone);
-
-        // "All good? Okay, let me give you your training."
-        // "(Maybe you're still the same thread, but I have to tell you this stuff anyway.)"
-
-        // "This is the signal you'll send when you're done with a frame."
-        // "I'll listen for it when I need to show something to the frontend."
-        Platform::Semaphore_Reset(Sema_RenderDone);
-
-        // "This is the signal I'll send when I want you to start rendering."
-        // "Don't do anything until you get the message."
-        Platform::Semaphore_Reset(Sema_RenderStart);
+        // Cancelar cualquier frame pendiente no iniciado y esperar de forma determinista a que
+        // termine cualquier render en curso. Elimina la carrera de Semaphore_Reset/RenderThreadRendering.
+        {
+            std::unique_lock<std::mutex> lk(RenderJobMutex);
+            RenderJobPending = false;
+            RenderJobCv.wait(lk, [this]() {
+                return !RenderJobActive || !RenderThreadRunning.load(std::memory_order_acquire);
+            });
+        }
 
         ReadyScanlines.store(0, std::memory_order_release);
     }
@@ -136,10 +147,15 @@ void SoftRenderer3D::SetupRenderThread()
 
 void SoftRenderer3D::EnableRenderThread()
 {
-    if (Threaded && Sema_RenderStart)
+    if (Threaded)
     {
         ReadyScanlines.store(0, std::memory_order_release);
-        Platform::Semaphore_Post(Sema_RenderStart);
+        {
+            std::lock_guard<std::mutex> lk(RenderJobMutex);
+            if (!RenderThreadRunning.load(std::memory_order_acquire)) return;
+            RenderJobPending = true;
+        }
+        RenderJobCv.notify_one();
     }
 }
 
@@ -147,12 +163,9 @@ SoftRenderer3D::SoftRenderer3D(melonDS::GPU3D& gpu3D, SoftRenderer& parent) noex
     : Renderer3D(gpu3D), Parent(parent)
 {
     DepthBuffer = std::make_unique<u32[]>(BufferSize * 2);
-    Sema_RenderStart = Platform::Semaphore_Create();
-    Sema_RenderDone = Platform::Semaphore_Create();
 
     AllowParallelBands.store(false, std::memory_order_relaxed);
     RenderThreadRunning = false;
-    RenderThreadRendering = false;
     RenderThread = nullptr;
 }
 
@@ -160,8 +173,6 @@ SoftRenderer3D::~SoftRenderer3D()
 {
     StopRenderThread();
 
-    Platform::Semaphore_Free(Sema_RenderStart);
-    Platform::Semaphore_Free(Sema_RenderDone);
     if (Sema_BandStart) Platform::Semaphore_Free(Sema_BandStart);
     if (Sema_BandDone) Platform::Semaphore_Free(Sema_BandDone);
 }
@@ -398,7 +409,20 @@ void SoftRenderer3D::ClearTextureCache() noexcept
     CacheFrame = 0;
     CacheUseTick = 0;
     LastResolvedValid = false;
+    LastResolvedPtr = nullptr;
     LastResolvedTex.reset();
+    std::fill_n(L1TexFrame, kL1TexCacheSize, 0u);
+    std::fill_n(L1TexPtr, kL1TexCacheSize, nullptr);
+    L1TexHitsPending = 0;
+}
+
+void SoftRenderer3D::FlushL1TexCacheStats() noexcept
+{
+    if (L1TexHitsPending > 0)
+    {
+        TexCacheHits.fetch_add(L1TexHitsPending, std::memory_order_relaxed);
+        L1TexHitsPending = 0;
+    }
 }
 
 void SoftRenderer3D::InvalidateTextureCache(
@@ -408,9 +432,13 @@ void SoftRenderer3D::InvalidateTextureCache(
 {
     std::lock_guard<std::mutex> lock(CacheMutex);
 
+    FlushL1TexCacheStats();
     CacheFrame++;
     LastResolvedValid = false;
+    LastResolvedPtr = nullptr;
     LastResolvedTex.reset();
+    std::fill_n(L1TexFrame, kL1TexCacheSize, 0u);
+    std::fill_n(L1TexPtr, kL1TexCacheSize, nullptr);
 
     if (TexCache.empty() || (!textureChanged && !texPalChanged))
         return;
@@ -487,6 +515,7 @@ void SoftRenderer3D::InvalidateTextureCache(
             if (it->second.use_count() == 1)
                 RecycleEntryLocked(std::move(it->second));
             it = TexCache.erase(it);
+            TexCacheInvalidations.fetch_add(1, std::memory_order_relaxed);
         }
         else
         {
@@ -498,6 +527,8 @@ void SoftRenderer3D::InvalidateTextureCache(
         }
     }
 
+    TexCacheBytesAtomic.store(TexCacheBytes, std::memory_order_relaxed);
+    TexCacheEntriesAtomic.store(TexCache.size(), std::memory_order_relaxed);
     memcpy(TexCacheCoverageSummary, newTexSummary, sizeof(newTexSummary));
     memcpy(PalCacheCoverageSummary, newPalSummary, sizeof(newPalSummary));
     CoverageSummaryValid = true;
@@ -777,6 +808,177 @@ void SoftRenderer3D::DecodeTexture(DecodedTexture& tex, u32 texparam, u32 texpal
     }
 }
 
+const SoftRenderer3D::DecodedTexture* SoftRenderer3D::ResolveTextureFast(
+    const Polygon* polygon, std::shared_ptr<const DecodedTexture>& outOwned)
+{
+    const u32 texparam = polygon->TexParam;
+    const u32 fmt = (texparam >> 26) & 0x7;
+
+    if (!(GPU3D.RenderDispCnt & (1u << 0)) || fmt == 0)
+        return nullptr;
+
+    const u32 width = 8u << ((texparam >> 20) & 0x7);
+    const u32 height = 8u << ((texparam >> 23) & 0x7);
+    if ((u64)width * height > CacheMaxTexels)
+        return nullptr;
+
+    const u32 texpal = polygon->TexPalette & 0x1FFFu;
+    u32 normalized = texparam & 0x3FFFFFFFu;
+    if (fmt != 2 && fmt != 3 && fmt != 4)
+        normalized &= ~(1u << 29);
+
+    u64 key = normalized;
+    if (fmt != 7)
+        key |= (u64)texpal << 32;
+
+    if (LastResolvedValid && LastResolvedKey == key && LastResolvedFrame == CacheFrame && LastResolvedPtr)
+    {
+        ++L1TexHitsPending;
+        return LastResolvedPtr;
+    }
+
+    const size_t l1Idx = static_cast<size_t>(key ^ (key >> 11) ^ (key >> 32)) & kL1TexCacheMask;
+    if (L1TexFrame[l1Idx] == CacheFrame && L1TexKey[l1Idx] == key && L1TexPtr[l1Idx])
+    {
+        LastResolvedKey = key;
+        LastResolvedFrame = CacheFrame;
+        LastResolvedPtr = L1TexPtr[l1Idx];
+        LastResolvedTex.reset();
+        LastResolvedValid = true;
+        ++L1TexHitsPending;
+        return L1TexPtr[l1Idx];
+    }
+
+    const size_t texelCount = (size_t)width * height;
+    const size_t entryCost = sizeof(DecodedTexture) + texelCount * sizeof(u32);
+    const int recycleBucket = RecycleBucketForTexels(texelCount);
+    std::shared_ptr<DecodedTexture> recycled;
+    u32 frameNow = 0;
+    {
+        std::lock_guard<std::mutex> lock(CacheMutex);
+        frameNow = CacheFrame;
+        if (entryCost > CacheBudgetBytes)
+            return nullptr;
+        auto it = TexCache.find(key);
+        if (it != TexCache.end())
+        {
+            if (it->second->LastFrame != CacheFrame)
+            {
+                it->second->LastFrame = CacheFrame;
+                it->second->LastUse = ++CacheUseTick;
+                TexLru.splice(TexLru.end(), TexLru, it->second->LruIt);
+            }
+            const DecodedTexture* raw = it->second.get();
+            TexCacheHits.fetch_add(1, std::memory_order_relaxed);
+            L1TexKey[l1Idx] = key;
+            L1TexFrame[l1Idx] = CacheFrame;
+            L1TexPtr[l1Idx] = raw;
+            LastResolvedKey = key;
+            LastResolvedFrame = CacheFrame;
+            LastResolvedPtr = raw;
+            LastResolvedTex.reset();
+            LastResolvedValid = true;
+            return raw;
+        }
+        TexCacheMisses.fetch_add(1, std::memory_order_relaxed);
+        if (recycleBucket >= 0 && !TexRecyclePools[recycleBucket].empty())
+        {
+            recycled = std::move(TexRecyclePools[recycleBucket].back());
+            TexRecyclePools[recycleBucket].pop_back();
+            --TexRecycleTotalCount;
+        }
+    }
+
+    auto entry = recycled ? std::move(recycled) : std::make_shared<DecodedTexture>();
+    DecodeTexture(*entry, texparam, texpal);
+
+    std::lock_guard<std::mutex> lock(CacheMutex);
+    auto existing = TexCache.find(key);
+    if (existing != TexCache.end())
+    {
+        if (existing->second->LastFrame != CacheFrame)
+        {
+            existing->second->LastFrame = CacheFrame;
+            existing->second->LastUse = ++CacheUseTick;
+            TexLru.splice(TexLru.end(), TexLru, existing->second->LruIt);
+        }
+        RecycleEntryLocked(std::move(entry));
+        const DecodedTexture* raw = existing->second.get();
+        L1TexKey[l1Idx] = key;
+        L1TexFrame[l1Idx] = CacheFrame;
+        L1TexPtr[l1Idx] = raw;
+        LastResolvedKey = key;
+        LastResolvedFrame = CacheFrame;
+        LastResolvedPtr = raw;
+        LastResolvedTex.reset();
+        LastResolvedValid = true;
+        return raw;
+    }
+
+    while (TexCacheBytes + entryCost > CacheBudgetBytes || TexCache.size() >= CacheMaxEntries)
+    {
+        if (TexLru.empty())
+        {
+            outOwned = entry;
+            LastResolvedKey = key;
+            LastResolvedFrame = frameNow;
+            LastResolvedPtr = entry.get();
+            LastResolvedTex = entry;
+            LastResolvedValid = true;
+            return entry.get();
+        }
+        auto lit = TexLru.begin();
+        auto vit = TexCache.find(*lit);
+        if (vit == TexCache.end())
+        {
+            TexLru.pop_front();
+            continue;
+        }
+        if (vit->second->LastFrame == CacheFrame)
+        {
+            outOwned = entry;
+            LastResolvedKey = key;
+            LastResolvedFrame = frameNow;
+            LastResolvedPtr = entry.get();
+            LastResolvedTex = entry;
+            LastResolvedValid = true;
+            return entry.get();
+        }
+        TexCacheBytes -= sizeof(DecodedTexture) + vit->second->Pixels.size() * sizeof(u32);
+        if (vit->second.use_count() == 1)
+            RecycleEntryLocked(std::move(vit->second));
+        TexCache.erase(vit);
+        TexLru.pop_front();
+        TexCacheEvictions.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    entry->LastFrame = CacheFrame;
+    entry->LastUse = ++CacheUseTick;
+    TexCacheBytes += entryCost;
+    constexpr u32 kTexWords = (512*1024/VRAMDirtyGranularity)/64;
+    constexpr u32 kPalWords = (128*1024/VRAMDirtyGranularity)/64;
+    for (u32 i = 0; i < kTexWords; i++)
+        TexCacheCoverageSummary[i] |= entry->TexCoverage[i];
+    for (u32 i = 0; i < kPalWords; i++)
+        PalCacheCoverageSummary[i] |= entry->PalCoverage[i];
+    TexLru.push_back(key);
+    entry->LruIt = std::prev(TexLru.end());
+    const DecodedTexture* raw = entry.get();
+    TexCache.emplace(key, std::move(entry));
+    TexCacheBytesAtomic.store(TexCacheBytes, std::memory_order_relaxed);
+    TexCacheEntriesAtomic.store(TexCache.size(), std::memory_order_relaxed);
+
+    L1TexKey[l1Idx] = key;
+    L1TexFrame[l1Idx] = CacheFrame;
+    L1TexPtr[l1Idx] = raw;
+    LastResolvedKey = key;
+    LastResolvedFrame = CacheFrame;
+    LastResolvedPtr = raw;
+    LastResolvedTex.reset();
+    LastResolvedValid = true;
+    return raw;
+}
+
 std::shared_ptr<SoftRenderer3D::DecodedTexture> SoftRenderer3D::ResolveTexture(const Polygon* polygon)
 {
     const u32 texparam = polygon->TexParam;
@@ -823,12 +1025,14 @@ std::shared_ptr<SoftRenderer3D::DecodedTexture> SoftRenderer3D::ResolveTexture(c
                 it->second->LastUse = ++CacheUseTick;
                 TexLru.splice(TexLru.end(), TexLru, it->second->LruIt);
             }
+            TexCacheHits.fetch_add(1, std::memory_order_relaxed);
             LastResolvedKey = key;
             LastResolvedFrame = CacheFrame;
             LastResolvedTex = it->second;
             LastResolvedValid = true;
             return it->second;
         }
+        TexCacheMisses.fetch_add(1, std::memory_order_relaxed);
         if (recycleBucket >= 0 && !TexRecyclePools[recycleBucket].empty())
         {
             recycled = std::move(TexRecyclePools[recycleBucket].back());
@@ -893,6 +1097,7 @@ std::shared_ptr<SoftRenderer3D::DecodedTexture> SoftRenderer3D::ResolveTexture(c
             RecycleEntryLocked(std::move(vit->second));
         TexCache.erase(vit);
         TexLru.pop_front();
+        TexCacheEvictions.fetch_add(1, std::memory_order_relaxed);
     }
 
     entry->LastFrame = CacheFrame;
@@ -907,6 +1112,8 @@ std::shared_ptr<SoftRenderer3D::DecodedTexture> SoftRenderer3D::ResolveTexture(c
     TexLru.push_back(key);
     entry->LruIt = std::prev(TexLru.end());
     TexCache.emplace(key, entry);
+    TexCacheBytesAtomic.store(TexCacheBytes, std::memory_order_relaxed);
+    TexCacheEntriesAtomic.store(TexCache.size(), std::memory_order_relaxed);
 
     LastResolvedKey = key;
     LastResolvedFrame = CacheFrame;
@@ -1760,8 +1967,7 @@ void SoftRenderer3D::RenderPolygonScanline(RendererPolygon* rp, s32 y)
     {
         if (!rp->TexResolved)
         {
-            rp->DecodedTex = ResolveTexture(polygon);
-            rp->DecodedTexPtr = rp->DecodedTex.get();
+            rp->DecodedTexPtr = ResolveTextureFast(polygon, rp->DecodedTex);
             rp->TexResolved = true;
         }
         decodedTex = rp->DecodedTexPtr;
@@ -2355,8 +2561,25 @@ void SoftRenderer3D::ScanlineFinalPassImpl(s32 y)
     {
         // edge marking
         // only applied to topmost pixels
-
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+        const uint32x4_t edgeMask = vdupq_n_u32(0xFu);
+        for (int bx = 0; bx < 256; bx += 4)
+        {
+            const u32 baseAddr = FirstPixelOffset + (y * ScanlineWidth) + bx;
+            const uint32x4_t hit = vandq_u32(vld1q_u32(&AttrBuffer[baseAddr]), edgeMask);
+#if defined(__aarch64__)
+            if (vmaxvq_u32(hit) == 0)
+                continue;
+#else
+            uint32x2_t pair = vorr_u32(vget_low_u32(hit), vget_high_u32(hit));
+            pair = vpmax_u32(pair, pair);
+            if (vget_lane_u32(pair, 0) == 0)
+                continue;
+#endif
+            for (int x = bx; x < bx + 4; x++)
+#else
         for (int x = 0; x < 256; x++)
+#endif
         {
             u32 pixeladdr = FirstPixelOffset + (y*ScanlineWidth) + x;
 
@@ -2382,6 +2605,9 @@ void SoftRenderer3D::ScanlineFinalPassImpl(s32 y)
                 AttrBuffer[pixeladdr] = (AttrBuffer[pixeladdr] & 0xFFFFE0FF) | 0x00001000;
             }
         }
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+        }
+#endif
     }
 
     if (dispCnt & (1<<7))
@@ -2868,8 +3094,7 @@ void SoftRenderer3D::RenderPolygons(bool threaded, Polygon** polygons, int npoly
             if (poly->YBottom < 0 || poly->YTop >= 192) continue;
             if (!rp->TexResolved)
             {
-                rp->DecodedTex = ResolveTexture(poly);
-                rp->DecodedTexPtr = rp->DecodedTex.get();
+                rp->DecodedTexPtr = ResolveTextureFast(poly, rp->DecodedTex);
                 rp->TexResolved = true;
             }
             const bool activeInBand1 =
@@ -2924,6 +3149,7 @@ void SoftRenderer3D::RenderPolygons(bool threaded, Polygon** polygons, int npoly
         ScanlineFinalPass(BandSplitY - 1);
         ScanlineFinalPass(BandSplitY);
         PrevIsShadowMask = false;
+        FlushL1TexCacheStats();
         PublishReadyScanlines(192);
         return;
     }
@@ -2940,6 +3166,7 @@ void SoftRenderer3D::RenderPolygons(bool threaded, Polygon** polygons, int npoly
     }
 
     ScanlineFinalPass(191);
+    FlushL1TexCacheStats();
 
     if (threaded)
         PublishReadyScanlines(192);
@@ -2947,8 +3174,14 @@ void SoftRenderer3D::RenderPolygons(bool threaded, Polygon** polygons, int npoly
 
 void SoftRenderer3D::FinishRendering()
 {
-    if (RenderThreadRunning.load(std::memory_order_relaxed) && !GPU3D.AbortFrame)
-        Platform::Semaphore_Wait(Sema_RenderDone);
+    if (RenderThreadRunning.load(std::memory_order_acquire) && !GPU3D.AbortFrame)
+    {
+        std::unique_lock<std::mutex> lk(RenderJobMutex);
+        RenderJobCv.wait(lk, [this]() {
+            return (!RenderJobPending && !RenderJobActive) ||
+                   !RenderThreadRunning.load(std::memory_order_acquire);
+        });
+    }
 }
 
 void SoftRenderer3D::RenderFrame()
@@ -2965,11 +3198,14 @@ void SoftRenderer3D::RenderFrame()
     FrameIdentical = !(textureChanged || texPalChanged) && GPU3D.RenderFrameIdentical
         && BufferValid;
 
-    if (RenderThreadRunning.load(std::memory_order_relaxed))
+    if (RenderThreadRunning.load(std::memory_order_acquire))
     {
         ReadyScanlines.store(0, std::memory_order_release);
-        // "Render thread, you're up! Get moving."
-        Platform::Semaphore_Post(Sema_RenderStart);
+        {
+            std::lock_guard<std::mutex> lk(RenderJobMutex);
+            RenderJobPending = true;
+        }
+        RenderJobCv.notify_one();
         BufferValid = true;
     }
     else if (!FrameIdentical)
@@ -3007,17 +3243,18 @@ void SoftRenderer3D::RenderThreadFunc()
 {
     for (;;)
     {
-        // Wait for a notice from the main thread to start rendering (or to stop entirely).
-        Platform::Semaphore_Wait(Sema_RenderStart);
-        if (!RenderThreadRunning) return;
+        {
+            std::unique_lock<std::mutex> lk(RenderJobMutex);
+            RenderJobCv.wait(lk, [this]() {
+                return RenderJobPending || RenderJobStop ||
+                       !RenderThreadRunning.load(std::memory_order_acquire);
+            });
+            if (RenderJobStop || !RenderThreadRunning.load(std::memory_order_acquire))
+                return;
+            RenderJobPending = false;
+            RenderJobActive = true;
+        }
 
-        // Protect the GPU state from the main thread.
-        // Some melonDS frontends (though not ours)
-        // will repeatedly save or load states;
-        // if they do so while the render thread is busy here,
-        // the ensuing race conditions may cause a crash
-        // (since some of the GPU state includes pointers).
-        RenderThreadRendering = true;
         if (FrameIdentical)
         { // If no rendering is needed, just say we're done.
             PublishReadyScanlines(192);
@@ -3028,11 +3265,11 @@ void SoftRenderer3D::RenderThreadFunc()
             RenderPolygons(true, &GPU3D.RenderPolygonRAM[0], GPU3D.RenderNumPolygons);
         }
 
-        // Tell the main thread that we're done rendering
-        // and that it's safe to access the GPU state again.
-        Platform::Semaphore_Post(Sema_RenderDone);
-
-        RenderThreadRendering = false;
+        {
+            std::lock_guard<std::mutex> lk(RenderJobMutex);
+            RenderJobActive = false;
+        }
+        RenderJobCv.notify_all();
     }
 }
 

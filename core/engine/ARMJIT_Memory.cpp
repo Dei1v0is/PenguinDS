@@ -226,14 +226,16 @@ void ARMJIT_Memory::SigsegvHandler(int sig, siginfo_t* info, void* rawContext)
         return;
     }
     u8* curArea = (u8*)(NDS::Current->CurCPU == 0 ? NDS::Current->JIT.Memory.FastMem9Start : NDS::Current->JIT.Memory.FastMem7Start);
-
-    desc.EmulatedFaultAddr = (u8*)info->si_addr - curArea;
-    desc.FaultPC = (u8*)context->CONTEXT_PC;
-
-    if (FaultHandler(desc, *NDS::Current))
+    if (curArea)
     {
-        context->CONTEXT_PC = (u64)desc.FaultPC;
-        return;
+        desc.EmulatedFaultAddr = (u8*)info->si_addr - curArea;
+        desc.FaultPC = (u8*)context->CONTEXT_PC;
+
+        if (FaultHandler(desc, *NDS::Current))
+        {
+            context->CONTEXT_PC = (u64)desc.FaultPC;
+            return;
+        }
     }
 
     struct sigaction* oldSa;
@@ -300,7 +302,9 @@ bool ARMJIT_Memory::MapIntoRange(u32 addr, u32 num, u32 offset, u32 size) noexce
     CHECK_ALIGNED(offset);
     CHECK_ALIGNED(size);
 
-    u8* dst = (u8*)(num == 0 ? FastMem9Start : FastMem7Start) + addr;
+    u8* base = (u8*)(num == 0 ? FastMem9Start : FastMem7Start);
+    if (!base) return false;
+    u8* dst = base + addr;
 #ifdef __SWITCH__
     Result r = (svcMapProcessMemory(dst, envGetOwnProcessHandle(),
         (u64)(MemoryBaseCodeMem + offset), size));
@@ -358,7 +362,9 @@ bool ARMJIT_Memory::UnmapFromRange(u32 addr, u32 num, u32 offset, u32 size) noex
     CHECK_ALIGNED(offset);
     CHECK_ALIGNED(size);
 
-    u8* dst = (u8*)(num == 0 ? FastMem9Start : FastMem7Start) + addr;
+    u8* base = (u8*)(num == 0 ? FastMem9Start : FastMem7Start);
+    if (!base) return false;
+    u8* dst = base + addr;
 #ifdef __SWITCH__
     Result r = svcUnmapProcessMemory(dst, envGetOwnProcessHandle(),
         (u64)(MemoryBaseCodeMem + offset), size);
@@ -416,7 +422,9 @@ void ARMJIT_Memory::SetCodeProtectionRange(u32 addr, u32 size, u32 num, int prot
     CHECK_ALIGNED(addr);
     CHECK_ALIGNED(size);
 
-    u8* dst = (u8*)(num == 0 ? FastMem9Start : FastMem7Start) + addr;
+    u8* base = (u8*)(num == 0 ? FastMem9Start : FastMem7Start);
+    if (!base) return;
+    u8* dst = base + addr;
 #if defined(_WIN32)
     DWORD winProtection, oldProtection;
     if (protection == 0)
@@ -644,6 +652,8 @@ void ARMJIT_Memory::RemapSWRAM() noexcept
 
 bool ARMJIT_Memory::MapAtAddress(u32 addr) noexcept
 {
+    if (!FastMem9Start || !FastMem7Start)
+        return false;
     u32 num = NDS.CurCPU;
 
     int region = num == 0
@@ -902,6 +912,16 @@ ARMJIT_Memory::ARMJIT_Memory(melonDS::NDS& nds) : NDS(nds)
     }
 #else
     MemoryBase = (u8*)mmap(nullptr, VirtmemAreaSize, PROT_NONE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    if (MemoryBase == MAP_FAILED)
+    {
+        Log(LogLevel::Error, "Failed to reserve fastmem address space! (%s)", strerror(errno));
+        MemoryBase = new u8[MemoryTotalSize]();
+        MemoryBaseIsMmap = false;
+        MemoryFile = -1;
+        FastMem9Start = nullptr;
+        FastMem7Start = nullptr;
+        return;
+    }
 
 #if defined(__ANDROID__)
     Libandroid = Platform::DynamicLibrary_Load("libandroid.so");
@@ -915,8 +935,11 @@ ARMJIT_Memory::ARMJIT_Memory(melonDS::NDS& nds) : NDS(nds)
     else
     {
         int fd = open(ASHMEM_DEVICE, O_RDWR);
-        ioctl(fd, ASHMEM_SET_NAME, "melondsfastmem");
-        ioctl(fd, ASHMEM_SET_SIZE, MemoryTotalSize);
+        if (fd >= 0)
+        {
+            ioctl(fd, ASHMEM_SET_NAME, "melondsfastmem");
+            ioctl(fd, ASHMEM_SET_SIZE, MemoryTotalSize);
+        }
         MemoryFile = fd;
     }
 #else
@@ -929,12 +952,46 @@ ARMJIT_Memory::ARMJIT_Memory(melonDS::NDS& nds) : NDS(nds)
     }
     shm_unlink(fastmemPidName);
 #endif
+    if (MemoryFile < 0)
+    {
+        Log(LogLevel::Error, "Fastmem backing file unavailable (%s); falling back to heap RAM.", strerror(errno));
+        munmap(MemoryBase, VirtmemAreaSize);
+        MemoryBase = new u8[MemoryTotalSize]();
+        MemoryBaseIsMmap = false;
+        FastMem9Start = nullptr;
+        FastMem7Start = nullptr;
+        return;
+    }
+#if !defined(__ANDROID__)
+    // En Android, ASharedMemory_create/ASHMEM_SET_SIZE ya fijan el tamano;
+    // llamar a ftruncate sobre un fd de ashmem devuelve EINVAL.
     if (ftruncate(MemoryFile, MemoryTotalSize) < 0)
     {
         Log(LogLevel::Error, "Failed to allocate memory using ftruncate! (%s)", strerror(errno));
+        close(MemoryFile);
+        MemoryFile = -1;
+        munmap(MemoryBase, VirtmemAreaSize);
+        MemoryBase = new u8[MemoryTotalSize]();
+        MemoryBaseIsMmap = false;
+        FastMem9Start = nullptr;
+        FastMem7Start = nullptr;
+        return;
     }
+#endif
 
-    mmap(MemoryBase, MemoryTotalSize, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, MemoryFile, 0);
+    if (mmap(MemoryBase, MemoryTotalSize, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, MemoryFile, 0) == MAP_FAILED)
+    {
+        Log(LogLevel::Error, "Failed to map fastmem base RAM! (%s)", strerror(errno));
+        close(MemoryFile);
+        MemoryFile = -1;
+        munmap(MemoryBase, VirtmemAreaSize);
+        MemoryBase = new u8[MemoryTotalSize]();
+        MemoryBaseIsMmap = false;
+        FastMem9Start = nullptr;
+        FastMem7Start = nullptr;
+        return;
+    }
+    MemoryBaseIsMmap = true;
 #endif
     FastMem9Start = MemoryBase+MemoryTotalSize;
     FastMem7Start = static_cast<u8*>(FastMem9Start)+AddrSpaceSize;
@@ -987,8 +1044,12 @@ ARMJIT_Memory::~ARMJIT_Memory() noexcept
 #else
     if (MemoryBase)
     {
-        munmap(MemoryBase, VirtmemAreaSize);
+        if (MemoryBaseIsMmap)
+            munmap(MemoryBase, VirtmemAreaSize);
+        else
+            delete[] MemoryBase;
         MemoryBase = nullptr;
+        MemoryBaseIsMmap = false;
         FastMem9Start = nullptr;
         FastMem7Start = nullptr;
     }

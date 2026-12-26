@@ -6,7 +6,7 @@
 
     <style name="Theme.PenguinDS.Starting" parent="Theme.SplashScreen">
         <item name="windowSplashScreenBackground">@color/penguinds_splash</item>
-        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_logo</item>
         <item name="postSplashScreenTheme">@style/Theme.PenguinDS</item>
     </style>
 </resources>

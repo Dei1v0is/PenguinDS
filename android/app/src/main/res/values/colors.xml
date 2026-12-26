@@ -63,8 +63,8 @@
     <color name="penguinds_dark_text">#E6EDF9</color>
     <color name="penguinds_dark_text_secondary">#9AA9C4</color>
     <color name="penguinds_dark_text_disabled">#5B6882</color>
-    <color name="penguinds_dark_divider">#232F4A</color>
-    <color name="penguinds_dark_outline">#5B6882</color>
+    <color name="penguinds_dark_divider">#283757</color>
+    <color name="penguinds_dark_outline">#627392</color>
     <color name="penguinds_dark_error">#FF6B78</color>
     <color name="penguinds_dark_on_error">#450A0A</color>
     <color name="penguinds_dark_error_container">#B83445</color>

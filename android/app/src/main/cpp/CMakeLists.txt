@@ -34,6 +34,7 @@ add_library(penguinds_android SHARED
     audio_oboe.cpp
     gl_renderer.cpp
     ScreenLayout.cpp
+    diagnostics_native.cpp
 )
 
 set_property(TARGET penguinds_android PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
@@ -46,4 +47,5 @@ target_link_libraries(penguinds_android PRIVATE
     android
     dl
     log
+    mediandk
 )

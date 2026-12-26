@@ -90,6 +90,23 @@ endif()
 
 add_subdirectory("${MELONDS_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/engine" EXCLUDE_FROM_ALL)
 
+# Version y commit del nucleo para invalidar calibraciones cuando cambia el motor/codigo.
+set(PENGUINDS_CORE_VERSION "0.1.7" CACHE STRING "PenguinDS core version")
+set(PENGUINDS_CORE_COMMIT "unknown")
+find_package(Git QUIET)
+if(GIT_FOUND)
+    execute_process(
+        COMMAND "${GIT_EXECUTABLE}" rev-parse --short HEAD
+        WORKING_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/.."
+        OUTPUT_VARIABLE _PENGUINDS_GIT_COMMIT
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET
+    )
+    if(_PENGUINDS_GIT_COMMIT)
+        set(PENGUINDS_CORE_COMMIT "${_PENGUINDS_GIT_COMMIT}")
+    endif()
+endif()
+
 # --- Nuestra libreria -------------------------------------------------------
 add_library(penguinds_core STATIC
     src/Emulator.cpp
@@ -97,8 +114,15 @@ add_library(penguinds_core STATIC
     src/OfflineProtocol.cpp
     src/MediaCodec.cpp
     src/HardwareProfile.cpp
+    src/HardwareVideo.cpp
+    src/Capacity.cpp
+    src/Benchmark.cpp
     src/NiFiHub.cpp
     src/OfflineMultiplayer.cpp
+)
+target_compile_definitions(penguinds_core PUBLIC
+    PENGUINDS_CORE_VERSION="${PENGUINDS_CORE_VERSION}"
+    PENGUINDS_CORE_COMMIT="${PENGUINDS_CORE_COMMIT}"
 )
 if(ANDROID)
     if(ANDROID_ABI STREQUAL "arm64-v8a")
@@ -123,4 +147,7 @@ endif()
 if(NOT ANDROID AND PENGUINDS_BUILD_TESTS)
     add_executable(penguinds_headless tests/headless_main.cpp)
     target_link_libraries(penguinds_headless PRIVATE penguinds_core)
+
+    add_executable(penguinds_capacity_tests tests/capacity_tests.cpp)
+    target_link_libraries(penguinds_capacity_tests PRIVATE penguinds_core)
 endif()

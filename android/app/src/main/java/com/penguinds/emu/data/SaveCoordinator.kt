@@ -25,13 +25,35 @@ class SaveCoordinator(context: Context) {
         val targetTreeUri: String?,
     )
 
+    private fun sanitizeSaveFileName(romFileName: String): String {
+        val baseOnly = romFileName.substringAfterLast('/').substringAfterLast('\\')
+            .replace('\u0000', '_')
+            .substringBeforeLast('.')
+            .trim()
+        val safeBase = baseOnly
+            .replace(Regex("[^\\p{L}\\p{N}._ ()-]"), "_")
+            .trim('.', ' ')
+            .take(120)
+            .ifBlank { "game" }
+        return "$safeBase.sav"
+    }
+
+    private fun resolveContainedFile(dir: File, fileName: String): File {
+        val canonicalDir = dir.canonicalFile
+        val target = File(canonicalDir, fileName).canonicalFile
+        val dirPath = canonicalDir.path.let { if (it.endsWith(File.separator)) it else it + File.separator }
+        if (!target.path.startsWith(dirPath)) {
+            throw SecurityException("Save path escapes target directory")
+        }
+        return target
+    }
+
     fun prepareSaveBinding(
         romFileName: String,
         config: PenguinDSConfig,
         romUriString: String? = null,
     ): ActiveSaveBinding {
-        val baseName = romFileName.substringBeforeLast('.')
-        val saveFileName = "$baseName.sav"
+        val saveFileName = sanitizeSaveFileName(romFileName)
 
         if (config.useRomFolderForSaves && !romUriString.isNullOrBlank()) {
             val romUri = romUriString.toUri()
@@ -40,7 +62,7 @@ class SaveCoordinator(context: Context) {
                     ?: throw IllegalArgumentException("Invalid local ROM file URI")
                 val romDirectory = if (romFile.isDirectory) romFile else romFile.parentFile
                     ?: throw IllegalArgumentException("Local ROM has no parent directory")
-                val saveFile = File(romDirectory, saveFileName)
+                val saveFile = resolveContainedFile(romDirectory, saveFileName)
                 return ActiveSaveBinding(
                     localPath = saveFile.absolutePath,
                     romFileName = romFileName,
@@ -56,7 +78,7 @@ class SaveCoordinator(context: Context) {
         }
 
         if (targetTreeUri.isNullOrBlank()) {
-            val directFile = File(defaultSaveDir, saveFileName)
+            val directFile = resolveContainedFile(defaultSaveDir, saveFileName)
             return ActiveSaveBinding(
                 localPath = directFile.absolutePath,
                 romFileName = romFileName,
@@ -64,16 +86,23 @@ class SaveCoordinator(context: Context) {
             )
         }
 
-        val stagedFile = File(stagingDir, saveFileName)
-        // Importar .sav existente desde SAF antes de iniciar la ROM
+        val stagedFile = resolveContainedFile(stagingDir, saveFileName)
+        // Importar .sav existente desde SAF antes de iniciar la ROM (escritura atomica).
         runCatching {
             val tree = DocumentFile.fromTreeUri(appContext, targetTreeUri.toUri())
             val existing = tree?.findFile(saveFileName)
             if (existing != null && existing.exists()) {
+                val tmp = File(stagingDir, "$saveFileName.tmp")
                 appContext.contentResolver.openInputStream(existing.uri)?.use { input ->
-                    stagedFile.outputStream().use { output ->
+                    tmp.outputStream().use { output ->
                         input.copyTo(output)
+                        output.flush()
+                        output.fd.sync()
                     }
+                }
+                if (tmp.exists() && !tmp.renameTo(stagedFile)) {
+                    tmp.copyTo(stagedFile, overwrite = true)
+                    tmp.delete()
                 }
             }
         }
@@ -91,7 +120,7 @@ class SaveCoordinator(context: Context) {
         val localFile = File(binding.localPath)
         if (!localFile.exists() || localFile.length() <= 0L) return
 
-        val saveFileName = binding.romFileName.substringBeforeLast('.') + ".sav"
+        val saveFileName = sanitizeSaveFileName(binding.romFileName)
         runCatching {
             val tree = DocumentFile.fromTreeUri(appContext, treeUri.toUri()) ?: return
             val existing = tree.findFile(saveFileName)

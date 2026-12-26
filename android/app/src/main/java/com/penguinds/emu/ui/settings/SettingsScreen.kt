@@ -63,8 +63,8 @@ import com.penguinds.emu.data.AudioInterpolationMode
 import com.penguinds.emu.data.AudioBitDepthMode
 import com.penguinds.emu.data.AudioLatencyMode
 import com.penguinds.emu.data.BiosFileKind
+import com.penguinds.emu.data.ControllerSkin
 import com.penguinds.emu.data.CustomBiosStatus
-import com.penguinds.emu.data.FastForwardSpeed
 import com.penguinds.emu.data.FrameSkipMode
 import com.penguinds.emu.data.FpsCounterPosition
 import com.penguinds.emu.data.MicSourceMode
@@ -72,6 +72,7 @@ import com.penguinds.emu.data.PenguinDSConfig
 import com.penguinds.emu.data.ScreenArrangement
 import com.penguinds.emu.data.ThemeMode
 import com.penguinds.emu.data.VideoFilterMode
+import com.penguinds.emu.diagnostics.DiagnosticsSettingsPane
 import com.penguinds.emu.ui.about.AboutContent
 import com.penguinds.emu.ui.about.GplLicenseDialog
 import com.penguinds.emu.ui.about.ThirdPartyNoticesDialog
@@ -99,6 +100,7 @@ enum class SettingsCategory {
     AUDIO,
     MULTIPLAYER,
     INPUT,
+    DIAGNOSTICS,
 }
 
 enum class SettingsPane {
@@ -110,6 +112,7 @@ enum class SettingsPane {
     AUDIO,
     MULTIPLAYER,
     INPUT,
+    DIAGNOSTICS,
     ABOUT,
 }
 
@@ -122,6 +125,7 @@ private fun SettingsPane.toCategory(): SettingsCategory = when (this) {
     SettingsPane.AUDIO -> SettingsCategory.AUDIO
     SettingsPane.MULTIPLAYER -> SettingsCategory.MULTIPLAYER
     SettingsPane.INPUT -> SettingsCategory.INPUT
+    SettingsPane.DIAGNOSTICS -> SettingsCategory.DIAGNOSTICS
     SettingsPane.ABOUT -> SettingsCategory.GENERAL
 }
 
@@ -204,10 +208,9 @@ fun SettingsScreen(
                     snackbarHostState.showSnackbar(context.getString(R.string.settings_bios_read_failed))
                 SettingsMessage.KeyMappingsReset ->
                     snackbarHostState.showSnackbar(context.getString(R.string.settings_input_keys_reset_done))
-                SettingsMessage.LowEndPresetApplied ->
-                    snackbarHostState.showSnackbar(context.getString(R.string.settings_video_low_end_preset_applied))
                 SettingsMessage.TouchLayoutRecentered ->
                     snackbarHostState.showSnackbar(context.getString(R.string.settings_input_layout_recenter_done))
+                else -> Unit
             }
         }
     }
@@ -226,8 +229,6 @@ fun SettingsScreen(
         onOpenAbout = onOpenAbout,
         onNavigateBack = onNavigateBack,
         onSetThemeMode = viewModel::setThemeMode,
-        onSetFastForwardMultiplier = viewModel::setFastForwardMultiplier,
-        onSetShowFastForwardIndicator = viewModel::setShowFastForwardIndicator,
         onSetSustainedPerformanceMode = viewModel::setSustainedPerformanceMode,
         onSetReceiveUpdates = viewModel::setReceiveUpdates,
         onPickRomDirectory = { romDirPicker.launch(null) },
@@ -266,16 +267,13 @@ fun SettingsScreen(
         onSetDepth16Bit = viewModel::setDepth16Bit,
         onSetLowBandwidthRgb565 = viewModel::setLowBandwidthRgb565,
         onSetAdaptivePerformance = viewModel::setAdaptivePerformance,
-        onSetFastForwardFrameSkip = viewModel::setFastForwardFrameSkip,
         onSetFrameSkipMode = viewModel::setFrameSkipMode,
         onSetMaxConsecutiveFrameSkips = viewModel::setMaxConsecutiveFrameSkips,
         onSetSafeFrameSkip = viewModel::setSafeFrameSkip,
-        onApplyLowEndPreset = viewModel::applyLowEndPreset,
         onSetVideoFilter = viewModel::setVideoFilter,
         onSetShowFpsCounter = viewModel::setShowFpsCounter,
         onSetFpsPosition = viewModel::setFpsPosition,
         onSetScreenArrangement = viewModel::setScreenArrangement,
-        onSetKeepMainScreenTop = viewModel::setKeepMainScreenTop,
         onSetAudioVolume = viewModel::setAudioVolume,
         onPreviewAudioVolume = {
             if (NativeEmulatorBridge.isAvailable) {
@@ -302,10 +300,10 @@ fun SettingsScreen(
             }
         },
         onSetLeftHandedMode = viewModel::setLeftHandedMode,
+        onSetControllerSkin = viewModel::setControllerSkin,
         onSetHideControlsWithGamepad = viewModel::setHideControlsWithGamepad,
         onSetHapticFeedback = viewModel::setHapticFeedback,
         onSetDisableBackButton = viewModel::setDisableBackButton,
-        onSetDisableMenuButton = viewModel::setDisableMenuButton,
         onOpenControlLayout = onOpenControlLayout,
         onOpenKeyMapping = onOpenKeyMapping,
         onViewLicense = { showLicenseDialog = true },
@@ -338,8 +336,6 @@ fun SettingsScreenContent(
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     initialPane: SettingsPane = SettingsPane.GENERAL,
     onSetThemeMode: (ThemeMode) -> Unit = {},
-    onSetFastForwardMultiplier: (Int) -> Unit = {},
-    onSetShowFastForwardIndicator: (Boolean) -> Unit = {},
     onSetSustainedPerformanceMode: (Boolean) -> Unit = {},
     onSetReceiveUpdates: (Boolean) -> Unit = {},
     onPickRomDirectory: () -> Unit = {},
@@ -367,7 +363,6 @@ fun SettingsScreenContent(
     onSetShowFpsCounter: (Boolean) -> Unit = {},
     onSetFpsPosition: (FpsCounterPosition) -> Unit = {},
     onSetScreenArrangement: (ScreenArrangement) -> Unit = {},
-    onSetKeepMainScreenTop: (Boolean) -> Unit = {},
     onSetAudioVolume: (Int) -> Unit = {},
     onPreviewAudioVolume: (Float) -> Unit = {},
     onSetAudioEnabled: (Boolean) -> Unit = {},
@@ -376,10 +371,10 @@ fun SettingsScreenContent(
     onSetAudioBitDepth: (AudioBitDepthMode) -> Unit = {},
     onSelectMicSource: (MicSourceMode) -> Unit = {},
     onSetLeftHandedMode: (Boolean) -> Unit = {},
+    onSetControllerSkin: (ControllerSkin) -> Unit = {},
     onSetHideControlsWithGamepad: (Boolean) -> Unit = {},
     onSetHapticFeedback: (Boolean) -> Unit = {},
     onSetDisableBackButton: (Boolean) -> Unit = {},
-    onSetDisableMenuButton: (Boolean) -> Unit = {},
     onOpenControlLayout: () -> Unit = {},
     onOpenKeyMapping: () -> Unit = {},
     onViewLicense: () -> Unit = {},
@@ -393,7 +388,6 @@ fun SettingsScreenContent(
     onSetDepth16Bit: (Boolean) -> Unit = {},
     onSetLowBandwidthRgb565: (Boolean) -> Unit = {},
     onSetAdaptivePerformance: (Boolean) -> Unit = {},
-    onSetFastForwardFrameSkip: (Boolean) -> Unit = {},
     viewModel: SettingsViewModel? = null,
     onLaunchMpHost: (String, String) -> Unit = { _, _ -> },
     onLaunchClientSession: (String, Long) -> Unit = { _, _ -> },
@@ -520,8 +514,6 @@ fun SettingsScreenContent(
                             )
                             SettingsPane.VIDEO -> VideoSettingsPane(
                                 config = config,
-                                onSetFastForwardMultiplier = onSetFastForwardMultiplier,
-                                onSetShowFastForwardIndicator = onSetShowFastForwardIndicator,
                                 onSetThreadedRender = onSetThreadedRender,
                                 onSetFrameSkipMode = onSetFrameSkipMode,
                                 onSetMaxConsecutiveFrameSkips = onSetMaxConsecutiveFrameSkips,
@@ -529,14 +521,11 @@ fun SettingsScreenContent(
                                 onSetShowFpsCounter = onSetShowFpsCounter,
                                 onSetFpsPosition = onSetFpsPosition,
                                 onSetScreenArrangement = onSetScreenArrangement,
-                                onSetKeepMainScreenTop = onSetKeepMainScreenTop,
                                 onSetEdgeMarkingEnabled = onSetEdgeMarkingEnabled,
                                 onSetDepth16Bit = onSetDepth16Bit,
                                 onSetLowBandwidthRgb565 = onSetLowBandwidthRgb565,
                                 onSetAdaptivePerformance = onSetAdaptivePerformance,
-                                onSetFastForwardFrameSkip = onSetFastForwardFrameSkip,
                                 onSetSafeFrameSkip = onSetSafeFrameSkip,
-                                onApplyLowEndPreset = onApplyLowEndPreset,
                                 contentPadding = rightPadding,
                             )
                             SettingsPane.AUDIO -> AudioSettingsPane(
@@ -560,14 +549,22 @@ fun SettingsScreenContent(
                             SettingsPane.INPUT -> InputSettingsPane(
                                 config = config,
                                 onSetLeftHanded = onSetLeftHandedMode,
+                                onSetControllerSkin = onSetControllerSkin,
                                 onSetHideGamepad = onSetHideControlsWithGamepad,
                                 onSetHaptic = onSetHapticFeedback,
                                 onSetDisableBackButton = onSetDisableBackButton,
-                                onSetDisableMenuButton = onSetDisableMenuButton,
                                 onOpenControlLayout = onOpenControlLayout,
                                 onOpenKeyMapping = onOpenKeyMapping,
                                 contentPadding = rightPadding,
                             )
+                            SettingsPane.DIAGNOSTICS -> if (viewModel != null) {
+                                DiagnosticsSettingsPane(
+                                    config = config,
+                                    viewModel = viewModel,
+                                    snackbarHostState = snackbarHostState,
+                                    contentPadding = rightPadding,
+                                )
+                            }
                             SettingsPane.ABOUT -> AboutContent(
                                 contentPadding = rightPadding,
                                 onViewLicense = onViewLicense,
@@ -594,88 +591,113 @@ fun SettingsListContent(
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.lg),
     ) {
-        item {
+        item(key = "sec_app") {
             PenguinDSMaxWidthContainer {
-                PenguinDSCard {
-                    SettingsCategoryRow(
-                        title = stringResource(id = R.string.settings_cat_general),
-                        subtitle = stringResource(id = R.string.settings_cat_general_sub),
-                        iconPainter = painterResource(id = R.drawable.ic_settings),
-                        selected = selectedPane == SettingsPane.GENERAL,
-                        onClick = { onSelectPane(SettingsPane.GENERAL) },
-                    )
-                    SettingsCategoryRow(
-                        title = stringResource(id = R.string.settings_cat_roms),
-                        subtitle = stringResource(id = R.string.settings_cat_roms_sub),
-                        iconPainter = painterResource(id = R.drawable.ic_folder_open),
-                        selected = selectedPane == SettingsPane.ROMS,
-                        onClick = { onSelectPane(SettingsPane.ROMS) },
-                    )
-                    SettingsCategoryRow(
-                        title = stringResource(id = R.string.settings_cat_saves),
-                        subtitle = stringResource(id = R.string.settings_cat_saves_sub),
-                        iconPainter = painterResource(id = R.drawable.ic_save),
-                        selected = selectedPane == SettingsPane.SAVES,
-                        onClick = { onSelectPane(SettingsPane.SAVES) },
-                    )
-                    SettingsCategoryRow(
-                        title = stringResource(id = R.string.settings_cat_system),
-                        subtitle = stringResource(id = R.string.settings_cat_system_sub),
-                        iconPainter = painterResource(id = R.drawable.ic_chip),
-                        selected = selectedPane == SettingsPane.SYSTEM,
-                        onClick = { onSelectPane(SettingsPane.SYSTEM) },
-                    )
-                    SettingsCategoryRow(
-                        title = stringResource(id = R.string.settings_cat_video),
-                        subtitle = stringResource(id = R.string.settings_cat_video_sub),
-                        iconPainter = painterResource(id = R.drawable.ic_display),
-                        selected = selectedPane == SettingsPane.VIDEO,
-                        onClick = { onSelectPane(SettingsPane.VIDEO) },
-                    )
-                    SettingsCategoryRow(
-                        title = stringResource(id = R.string.settings_cat_audio),
-                        subtitle = stringResource(id = R.string.settings_cat_audio_sub),
-                        iconPainter = painterResource(id = R.drawable.ic_volume_up),
-                        selected = selectedPane == SettingsPane.AUDIO,
-                        showDivider = true,
-                        onClick = { onSelectPane(SettingsPane.AUDIO) },
-                    )
-                    SettingsCategoryRow(
-                        title = stringResource(id = R.string.settings_cat_multiplayer),
-                        subtitle = stringResource(id = R.string.settings_cat_multiplayer_sub),
-                        iconPainter = painterResource(id = R.drawable.ic_multiplayer_mp),
-                        selected = selectedPane == SettingsPane.MULTIPLAYER,
-                        showDivider = false,
-                        onClick = { onSelectPane(SettingsPane.MULTIPLAYER) },
-                    )
+                Column {
+                    SettingsSectionHeader(title = stringResource(id = R.string.settings_group_app))
+                    PenguinDSCard {
+                        SettingsCategoryRow(
+                            title = stringResource(id = R.string.settings_cat_general),
+                            subtitle = stringResource(id = R.string.settings_cat_general_sub),
+                            iconPainter = painterResource(id = R.drawable.ic_settings),
+                            selected = selectedPane == SettingsPane.GENERAL,
+                            onClick = { onSelectPane(SettingsPane.GENERAL) },
+                        )
+                        SettingsCategoryRow(
+                            title = stringResource(id = R.string.settings_cat_roms),
+                            subtitle = stringResource(id = R.string.settings_cat_roms_sub),
+                            iconPainter = painterResource(id = R.drawable.ic_folder_open),
+                            selected = selectedPane == SettingsPane.ROMS,
+                            onClick = { onSelectPane(SettingsPane.ROMS) },
+                        )
+                        SettingsCategoryRow(
+                            title = stringResource(id = R.string.settings_cat_saves),
+                            subtitle = stringResource(id = R.string.settings_cat_saves_sub),
+                            iconPainter = painterResource(id = R.drawable.ic_save),
+                            selected = selectedPane == SettingsPane.SAVES,
+                            showDivider = false,
+                            onClick = { onSelectPane(SettingsPane.SAVES) },
+                        )
+                    }
                 }
             }
         }
-        item {
+        item(key = "sec_emu") {
             PenguinDSMaxWidthContainer {
-                PenguinDSCard {
-                    SettingsCategoryRow(
-                        title = stringResource(id = R.string.settings_cat_input),
-                        subtitle = stringResource(id = R.string.settings_cat_input_sub),
-                        iconPainter = painterResource(id = R.drawable.ic_gamepad),
-                        selected = selectedPane == SettingsPane.INPUT,
-                        showDivider = false,
-                        onClick = { onSelectPane(SettingsPane.INPUT) },
-                    )
+                Column {
+                    SettingsSectionHeader(title = stringResource(id = R.string.settings_group_emulation))
+                    PenguinDSCard {
+                        SettingsCategoryRow(
+                            title = stringResource(id = R.string.settings_cat_system),
+                            subtitle = stringResource(id = R.string.settings_cat_system_sub),
+                            iconPainter = painterResource(id = R.drawable.ic_chip),
+                            selected = selectedPane == SettingsPane.SYSTEM,
+                            onClick = { onSelectPane(SettingsPane.SYSTEM) },
+                        )
+                        SettingsCategoryRow(
+                            title = stringResource(id = R.string.settings_cat_video),
+                            subtitle = stringResource(id = R.string.settings_cat_video_sub),
+                            iconPainter = painterResource(id = R.drawable.ic_display),
+                            selected = selectedPane == SettingsPane.VIDEO,
+                            onClick = { onSelectPane(SettingsPane.VIDEO) },
+                        )
+                        SettingsCategoryRow(
+                            title = stringResource(id = R.string.settings_cat_audio),
+                            subtitle = stringResource(id = R.string.settings_cat_audio_sub),
+                            iconPainter = painterResource(id = R.drawable.ic_volume_up),
+                            selected = selectedPane == SettingsPane.AUDIO,
+                            showDivider = false,
+                            onClick = { onSelectPane(SettingsPane.AUDIO) },
+                        )
+                    }
                 }
             }
         }
-        item {
+        item(key = "sec_controls") {
             PenguinDSMaxWidthContainer {
-                PenguinDSCard {
-                    SettingsCategoryRow(
-                        title = stringResource(id = R.string.about_title),
-                        subtitle = stringResource(id = R.string.about_subtitle),
-                        iconPainter = painterResource(id = R.drawable.ic_info),
-                        selected = selectedPane == SettingsPane.ABOUT,
-                        showDivider = false,
-                        onClick = { onSelectPane(SettingsPane.ABOUT) },
-                    )
+                Column {
+                    SettingsSectionHeader(title = stringResource(id = R.string.settings_group_controls_net))
+                    PenguinDSCard {
+                        SettingsCategoryRow(
+                            title = stringResource(id = R.string.settings_cat_input),
+                            subtitle = stringResource(id = R.string.settings_cat_input_sub),
+                            iconPainter = painterResource(id = R.drawable.ic_gamepad),
+                            selected = selectedPane == SettingsPane.INPUT,
+                            onClick = { onSelectPane(SettingsPane.INPUT) },
+                        )
+                        SettingsCategoryRow(
+                            title = stringResource(id = R.string.settings_cat_multiplayer),
+                            subtitle = stringResource(id = R.string.settings_cat_multiplayer_sub),
+                            iconPainter = painterResource(id = R.drawable.ic_multiplayer_mp),
+                            selected = selectedPane == SettingsPane.MULTIPLAYER,
+                            showDivider = false,
+                            onClick = { onSelectPane(SettingsPane.MULTIPLAYER) },
+                        )
+                    }
+                }
+            }
+        }
+        item(key = "sec_info") {
+            PenguinDSMaxWidthContainer {
+                Column {
+                    SettingsSectionHeader(title = stringResource(id = R.string.settings_group_info))
+                    PenguinDSCard {
+                        SettingsCategoryRow(
+                            title = stringResource(id = R.string.settings_cat_diagnostics),
+                            subtitle = stringResource(id = R.string.settings_cat_diagnostics_sub),
+                            iconPainter = painterResource(id = R.drawable.ic_speed),
+                            selected = selectedPane == SettingsPane.DIAGNOSTICS,
+                            onClick = { onSelectPane(SettingsPane.DIAGNOSTICS) },
+                        )
+                        SettingsCategoryRow(
+                            title = stringResource(id = R.string.about_title),
+                            subtitle = stringResource(id = R.string.about_subtitle),
+                            iconPainter = painterResource(id = R.drawable.ic_info),
+                            selected = selectedPane == SettingsPane.ABOUT,
+                            showDivider = false,
+                            onClick = { onSelectPane(SettingsPane.ABOUT) },
+                        )
+                    }
                 }
             }
         }
@@ -737,68 +759,60 @@ fun GeneralSettingsPane(
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.lg),
     ) {
-        item {
+        item(key = "gen_ui") {
             PenguinDSMaxWidthContainer {
-                PenguinDSCard {
-                    val themeLabel = when (config.themeMode) {
-                        ThemeMode.SYSTEM -> stringResource(id = R.string.settings_theme_system)
-                        ThemeMode.LIGHT -> stringResource(id = R.string.settings_theme_light)
-                        ThemeMode.DARK -> stringResource(id = R.string.settings_theme_dark)
+                Column {
+                    SettingsSectionHeader(title = stringResource(id = R.string.settings_group_interface))
+                    PenguinDSCard {
+                        val themeLabel = when (config.themeMode) {
+                            ThemeMode.SYSTEM -> stringResource(id = R.string.settings_theme_system)
+                            ThemeMode.LIGHT -> stringResource(id = R.string.settings_theme_light)
+                            ThemeMode.DARK -> stringResource(id = R.string.settings_theme_dark)
+                        }
+                        SettingsClickItem(
+                            title = stringResource(id = R.string.settings_theme_title),
+                            subtitle = themeLabel,
+                            iconPainter = painterResource(id = R.drawable.ic_palette),
+                            onClick = { showThemeDialog = true },
+                        )
+                        SettingsClickItem(
+                            title = stringResource(R.string.settings_app_language_title),
+                            subtitle = selectedLanguage.nativeName,
+                            iconPainter = painterResource(R.drawable.ic_language),
+                            showDivider = false,
+                            onClick = { showLanguageDialog = true },
+                        )
                     }
-                    SettingsClickItem(
-                        title = stringResource(id = R.string.settings_theme_title),
-                        subtitle = themeLabel,
-                        iconPainter = painterResource(id = R.drawable.ic_palette),
-                        showDivider = false,
-                        onClick = { showThemeDialog = true },
-                    )
                 }
             }
         }
-        item {
+        item(key = "gen_perf") {
             PenguinDSMaxWidthContainer {
-                PenguinDSCard {
-                    SettingsSwitchItem(
-                        title = stringResource(id = R.string.settings_sustained_perf_title),
-                        subtitle = if (isSustainedPerformanceSupported) {
-                            stringResource(id = R.string.settings_sustained_perf_sub)
-                        } else {
-                            stringResource(id = R.string.settings_sustained_perf_unsupported)
-                        },
-                        iconPainter = painterResource(id = R.drawable.ic_speed),
-                        checked = config.sustainedPerformanceMode && isSustainedPerformanceSupported,
-                        enabled = isSustainedPerformanceSupported,
-                        showDivider = false,
-                        onCheckedChange = onSetSustainedPerformanceMode,
-                    )
-                }
-            }
-        }
-        item {
-            PenguinDSMaxWidthContainer {
-                PenguinDSCard {
-                    SettingsClickItem(
-                        title = stringResource(R.string.settings_app_language_title),
-                        subtitle = selectedLanguage.nativeName,
-                        iconPainter = painterResource(R.drawable.ic_language),
-                        showDivider = false,
-                        onClick = { showLanguageDialog = true },
-                    )
-                }
-            }
-        }
-        item {
-            PenguinDSMaxWidthContainer {
-                PenguinDSCard {
-                    SettingsSwitchItem(
-                        title = stringResource(id = R.string.settings_updates_title),
-                        subtitle = stringResource(id = R.string.settings_updates_version, appVersion),
-                        iconPainter = painterResource(id = R.drawable.ic_refresh),
-                        checked = config.receiveUpdates,
-                        wrapText = true,
-                        showDivider = false,
-                        onCheckedChange = onSetReceiveUpdates,
-                    )
+                Column {
+                    SettingsSectionHeader(title = stringResource(id = R.string.settings_group_perf))
+                    PenguinDSCard {
+                        SettingsSwitchItem(
+                            title = stringResource(id = R.string.settings_sustained_perf_title),
+                            subtitle = if (isSustainedPerformanceSupported) {
+                                stringResource(id = R.string.settings_sustained_perf_sub)
+                            } else {
+                                stringResource(id = R.string.settings_sustained_perf_unsupported)
+                            },
+                            iconPainter = painterResource(id = R.drawable.ic_speed),
+                            checked = config.sustainedPerformanceMode && isSustainedPerformanceSupported,
+                            enabled = isSustainedPerformanceSupported,
+                            onCheckedChange = onSetSustainedPerformanceMode,
+                        )
+                        SettingsSwitchItem(
+                            title = stringResource(id = R.string.settings_updates_title),
+                            subtitle = stringResource(id = R.string.settings_updates_version, appVersion),
+                            iconPainter = painterResource(id = R.drawable.ic_refresh),
+                            checked = config.receiveUpdates,
+                            wrapText = true,
+                            showDivider = false,
+                            onCheckedChange = onSetReceiveUpdates,
+                        )
+                    }
                 }
             }
         }
@@ -902,38 +916,44 @@ fun RomsSettingsPane(
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.lg),
     ) {
-        item {
+        item(key = "roms_lib") {
             PenguinDSMaxWidthContainer {
-                PenguinDSCard {
-                    SettingsClickItem(
-                        title = stringResource(id = R.string.settings_roms_dir_title),
-                        subtitle = formatTreeUriLabel(config.romDirectoryUri)
-                            ?: stringResource(id = R.string.settings_roms_dir_unset),
-                        iconPainter = painterResource(id = R.drawable.ic_folder_open),
-                        onClick = onPickRomDirectory,
-                    )
-                    SettingsClickItem(
-                        title = stringResource(id = R.string.rom_list_refresh),
-                        subtitle = stringResource(id = R.string.settings_roms_refresh_sub),
-                        iconPainter = painterResource(id = R.drawable.ic_refresh),
-                        enabled = !config.romDirectoryUri.isNullOrBlank(),
-                        showDivider = false,
-                        onClick = onRefreshRomList,
-                    )
+                Column {
+                    SettingsSectionHeader(title = stringResource(id = R.string.settings_group_library))
+                    PenguinDSCard {
+                        SettingsClickItem(
+                            title = stringResource(id = R.string.settings_roms_dir_title),
+                            subtitle = formatTreeUriLabel(config.romDirectoryUri)
+                                ?: stringResource(id = R.string.settings_roms_dir_unset),
+                            iconPainter = painterResource(id = R.drawable.ic_folder_open),
+                            onClick = onPickRomDirectory,
+                        )
+                        SettingsClickItem(
+                            title = stringResource(id = R.string.rom_list_refresh),
+                            subtitle = stringResource(id = R.string.settings_roms_refresh_sub),
+                            iconPainter = painterResource(id = R.drawable.ic_refresh),
+                            enabled = !config.romDirectoryUri.isNullOrBlank(),
+                            showDivider = false,
+                            onClick = onRefreshRomList,
+                        )
+                    }
                 }
             }
         }
-        item {
+        item(key = "roms_maint") {
             PenguinDSMaxWidthContainer {
-                PenguinDSCard {
-                    SettingsClickItem(
-                        title = stringResource(id = R.string.settings_roms_clear_cache_title),
-                        subtitle = stringResource(id = R.string.settings_roms_clear_cache_sub),
-                        iconPainter = painterResource(id = R.drawable.ic_delete),
-                        isDestructive = true,
-                        showDivider = false,
-                        onClick = { showClearCacheConfirm = true },
-                    )
+                Column {
+                    SettingsSectionHeader(title = stringResource(id = R.string.settings_group_maintenance))
+                    PenguinDSCard {
+                        SettingsClickItem(
+                            title = stringResource(id = R.string.settings_roms_clear_cache_title),
+                            subtitle = stringResource(id = R.string.settings_roms_clear_cache_sub),
+                            iconPainter = painterResource(id = R.drawable.ic_delete),
+                            isDestructive = true,
+                            showDivider = false,
+                            onClick = { showClearCacheConfirm = true },
+                        )
+                    }
                 }
             }
         }
@@ -1014,87 +1034,86 @@ fun SavesSettingsPane(
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.lg),
     ) {
-        item {
+        item(key = "saves_paths") {
             PenguinDSMaxWidthContainer {
-                PenguinDSCard {
-                    SettingsSwitchItem(
-                        title = stringResource(id = R.string.settings_saves_use_rom_dir_title),
-                        subtitle = stringResource(id = R.string.settings_saves_use_rom_dir_sub),
-                        iconPainter = painterResource(id = R.drawable.ic_folder_open),
-                        checked = config.useRomFolderForSaves,
-                        onCheckedChange = onSetUseRomFolderForSaves,
-                    )
-                    val saveSub = formatTreeUriLabel(config.saveDirectoryUri)
-                        ?: stringResource(id = R.string.settings_dir_default, defaultSavesPath)
-                    SettingsClickItem(
-                        title = stringResource(id = R.string.settings_saves_dir_title),
-                        subtitle = saveSub,
-                        iconPainter = painterResource(id = R.drawable.ic_save),
-                        enabled = !config.useRomFolderForSaves,
-                        showDivider = false,
-                        footer = if (!config.saveDirectoryUri.isNullOrBlank() && !config.useRomFolderForSaves) {
-                            {
-                                PenguinDSSecondaryButton(
-                                    text = stringResource(id = R.string.settings_dir_reset),
-                                    onClick = onClearCustomSaveDirectory,
-                                    outlined = true,
-                                )
-                            }
-                        } else null,
-                        onClick = onPickSaveDirectory,
-                    )
+                Column {
+                    SettingsSectionHeader(title = stringResource(id = R.string.settings_group_paths))
+                    PenguinDSCard {
+                        SettingsSwitchItem(
+                            title = stringResource(id = R.string.settings_saves_use_rom_dir_title),
+                            subtitle = stringResource(id = R.string.settings_saves_use_rom_dir_sub),
+                            iconPainter = painterResource(id = R.drawable.ic_folder_open),
+                            checked = config.useRomFolderForSaves,
+                            onCheckedChange = onSetUseRomFolderForSaves,
+                        )
+                        val saveSub = formatTreeUriLabel(config.saveDirectoryUri)
+                            ?: stringResource(id = R.string.settings_dir_default, defaultSavesPath)
+                        SettingsClickItem(
+                            title = stringResource(id = R.string.settings_saves_dir_title),
+                            subtitle = saveSub,
+                            iconPainter = painterResource(id = R.drawable.ic_save),
+                            enabled = !config.useRomFolderForSaves,
+                            footer = if (!config.saveDirectoryUri.isNullOrBlank() && !config.useRomFolderForSaves) {
+                                {
+                                    PenguinDSSecondaryButton(
+                                        text = stringResource(id = R.string.settings_dir_reset),
+                                        onClick = onClearCustomSaveDirectory,
+                                        outlined = true,
+                                    )
+                                }
+                            } else null,
+                            onClick = onPickSaveDirectory,
+                        )
+                        val stateSub = formatTreeUriLabel(config.savestateDirectoryUri)
+                            ?: stringResource(id = R.string.settings_dir_default, defaultStatesPath)
+                        SettingsClickItem(
+                            title = stringResource(id = R.string.settings_states_dir_title),
+                            subtitle = stateSub,
+                            iconPainter = painterResource(id = R.drawable.ic_layers),
+                            showDivider = false,
+                            footer = if (!config.savestateDirectoryUri.isNullOrBlank()) {
+                                {
+                                    PenguinDSSecondaryButton(
+                                        text = stringResource(id = R.string.settings_dir_reset),
+                                        onClick = onClearCustomSavestateDirectory,
+                                        outlined = true,
+                                    )
+                                }
+                            } else null,
+                            onClick = onPickSavestateDirectory,
+                        )
+                    }
                 }
             }
         }
-        item {
+        item(key = "saves_states") {
             PenguinDSMaxWidthContainer {
-                PenguinDSCard {
-                    SettingsSwitchItem(
-                        title = stringResource(id = R.string.settings_saves_confirm_overwrite_title),
-                        subtitle = stringResource(id = R.string.settings_saves_confirm_overwrite_sub),
-                        iconPainter = painterResource(id = R.drawable.ic_save),
-                        checked = config.confirmSavestateOverwrite,
-                        onCheckedChange = onSetConfirmSavestateOverwrite,
-                    )
-                    SettingsSwitchItem(
-                        title = stringResource(id = R.string.settings_saves_confirm_load_title),
-                        subtitle = stringResource(id = R.string.settings_saves_confirm_load_sub),
-                        iconPainter = painterResource(id = R.drawable.ic_layers),
-                        checked = config.confirmSavestateLoad,
-                        onCheckedChange = onSetConfirmSavestateLoad,
-                    )
-                    SettingsSwitchItem(
-                        title = stringResource(id = R.string.settings_saves_include_sram_title),
-                        subtitle = stringResource(id = R.string.settings_saves_include_sram_sub),
-                        iconPainter = painterResource(id = R.drawable.ic_save),
-                        checked = config.includeSavestateSram,
-                        showDivider = false,
-                        onCheckedChange = onSetIncludeSavestateSram,
-                    )
-                }
-            }
-        }
-        item {
-            PenguinDSMaxWidthContainer {
-                PenguinDSCard {
-                    val stateSub = formatTreeUriLabel(config.savestateDirectoryUri)
-                        ?: stringResource(id = R.string.settings_dir_default, defaultStatesPath)
-                    SettingsClickItem(
-                        title = stringResource(id = R.string.settings_states_dir_title),
-                        subtitle = stateSub,
-                        iconPainter = painterResource(id = R.drawable.ic_layers),
-                        showDivider = false,
-                        footer = if (!config.savestateDirectoryUri.isNullOrBlank()) {
-                            {
-                                PenguinDSSecondaryButton(
-                                    text = stringResource(id = R.string.settings_dir_reset),
-                                    onClick = onClearCustomSavestateDirectory,
-                                    outlined = true,
-                                )
-                            }
-                        } else null,
-                        onClick = onPickSavestateDirectory,
-                    )
+                Column {
+                    SettingsSectionHeader(title = stringResource(id = R.string.settings_group_savestates))
+                    PenguinDSCard {
+                        SettingsSwitchItem(
+                            title = stringResource(id = R.string.settings_saves_confirm_overwrite_title),
+                            subtitle = stringResource(id = R.string.settings_saves_confirm_overwrite_sub),
+                            iconPainter = painterResource(id = R.drawable.ic_save),
+                            checked = config.confirmSavestateOverwrite,
+                            onCheckedChange = onSetConfirmSavestateOverwrite,
+                        )
+                        SettingsSwitchItem(
+                            title = stringResource(id = R.string.settings_saves_confirm_load_title),
+                            subtitle = stringResource(id = R.string.settings_saves_confirm_load_sub),
+                            iconPainter = painterResource(id = R.drawable.ic_layers),
+                            checked = config.confirmSavestateLoad,
+                            onCheckedChange = onSetConfirmSavestateLoad,
+                        )
+                        SettingsSwitchItem(
+                            title = stringResource(id = R.string.settings_saves_include_sram_title),
+                            subtitle = stringResource(id = R.string.settings_saves_include_sram_sub),
+                            iconPainter = painterResource(id = R.drawable.ic_chip),
+                            checked = config.includeSavestateSram,
+                            showDivider = false,
+                            onCheckedChange = onSetIncludeSavestateSram,
+                        )
+                    }
                 }
             }
         }
@@ -1107,25 +1126,12 @@ fun VideoSettingsScreen(
     viewModel: SettingsViewModel,
     onNavigateBack: () -> Unit,
 ) {
-    val context = LocalContext.current
-    val snackbarHostState = remember { SnackbarHostState() }
-    LaunchedEffect(Unit) {
-        viewModel.messages.collect { msg ->
-            if (msg == SettingsMessage.LowEndPresetApplied) {
-                snackbarHostState.showSnackbar(context.getString(R.string.settings_video_low_end_preset_applied))
-            }
-        }
-    }
     SettingsScaffold(
         title = stringResource(id = R.string.settings_cat_video),
-        snackbarHostState = snackbarHostState,
         onNavigateBack = onNavigateBack,
     ) { innerPadding ->
         VideoSettingsPane(
             config = config,
-            onSetFastForwardMultiplier = viewModel::setFastForwardMultiplier,
-            onSetFastForwardFrameSkip = viewModel::setFastForwardFrameSkip,
-            onSetShowFastForwardIndicator = viewModel::setShowFastForwardIndicator,
             onSetThreadedRender = viewModel::setThreadedRender,
             onSetFrameSkipMode = viewModel::setFrameSkipMode,
             onSetMaxConsecutiveFrameSkips = viewModel::setMaxConsecutiveFrameSkips,
@@ -1133,13 +1139,11 @@ fun VideoSettingsScreen(
             onSetShowFpsCounter = viewModel::setShowFpsCounter,
             onSetFpsPosition = viewModel::setFpsPosition,
             onSetScreenArrangement = viewModel::setScreenArrangement,
-            onSetKeepMainScreenTop = viewModel::setKeepMainScreenTop,
             onSetEdgeMarkingEnabled = viewModel::setEdgeMarkingEnabled,
             onSetDepth16Bit = viewModel::setDepth16Bit,
             onSetLowBandwidthRgb565 = viewModel::setLowBandwidthRgb565,
             onSetAdaptivePerformance = viewModel::setAdaptivePerformance,
             onSetSafeFrameSkip = viewModel::setSafeFrameSkip,
-            onApplyLowEndPreset = viewModel::applyLowEndPreset,
             contentPadding = settingsContentPadding(innerPadding),
             modifier = Modifier.consumeWindowInsets(innerPadding),
         )
@@ -1151,8 +1155,6 @@ fun VideoSettingsScreen(
 fun VideoSettingsPane(
     config: PenguinDSConfig,
     onSetThreadedRender: (Boolean) -> Unit,
-    onSetFastForwardMultiplier: (Int) -> Unit = {},
-    onSetShowFastForwardIndicator: (Boolean) -> Unit = {},
     onSetVideoFilter: (VideoFilterMode) -> Unit,
     onSetShowFpsCounter: (Boolean) -> Unit,
     onSetFpsPosition: (FpsCounterPosition) -> Unit,
@@ -1161,14 +1163,11 @@ fun VideoSettingsPane(
     onSetFrameSkipMode: (FrameSkipMode) -> Unit = {},
     onSetMaxConsecutiveFrameSkips: (Int) -> Unit = {},
     onSetScreenArrangement: (ScreenArrangement) -> Unit = {},
-    onSetKeepMainScreenTop: (Boolean) -> Unit = {},
     onSetEdgeMarkingEnabled: (Boolean) -> Unit = {},
     onSetSafeFrameSkip: (Boolean) -> Unit = {},
-    onApplyLowEndPreset: () -> Unit = {},
     onSetDepth16Bit: (Boolean) -> Unit = {},
     onSetLowBandwidthRgb565: (Boolean) -> Unit = {},
     onSetAdaptivePerformance: (Boolean) -> Unit = {},
-    onSetFastForwardFrameSkip: (Boolean) -> Unit = {},
     viewModel: SettingsViewModel? = null,
     onLaunchMpHost: (String, String) -> Unit = { _, _ -> },
     onLaunchClientSession: (String, Long) -> Unit = { _, _ -> },
@@ -1178,218 +1177,155 @@ fun VideoSettingsPane(
     var showFrameSkipModeDialog by rememberSaveable { mutableStateOf(false) }
     var showFrameSkipLimitDialog by rememberSaveable { mutableStateOf(false) }
     var showArrangementDialog by rememberSaveable { mutableStateOf(false) }
-    var showFastForwardSpeedDialog by rememberSaveable { mutableStateOf(false) }
+    val normalizedArrangement = if (config.screenArrangement == ScreenArrangement.HORIZONTAL) {
+        ScreenArrangement.HORIZONTAL
+    } else {
+        ScreenArrangement.VERTICAL
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.lg),
     ) {
-        item {
+        item(key = "vid_screen") {
             PenguinDSMaxWidthContainer {
-                PenguinDSCard {
-                    SettingsClickItem(
-                        title = stringResource(id = R.string.settings_video_low_end_preset_title),
-                        subtitle = stringResource(id = R.string.settings_video_low_end_preset_sub),
-                        iconPainter = painterResource(id = R.drawable.ic_speed),
-                        showDivider = false,
-                        onClick = onApplyLowEndPreset,
-                    )
-                }
-            }
-        }
-
-        item {
-            PenguinDSMaxWidthContainer {
-                PenguinDSCard {
-                    val arrangementLabel = when (config.screenArrangement) {
-                        ScreenArrangement.NATURAL -> stringResource(id = R.string.screen_arrangement_natural)
-                        ScreenArrangement.VERTICAL -> stringResource(id = R.string.screen_arrangement_vertical)
-                        ScreenArrangement.HORIZONTAL -> stringResource(id = R.string.screen_arrangement_horizontal)
-                        ScreenArrangement.HYBRID -> stringResource(id = R.string.screen_arrangement_hybrid)
-                        ScreenArrangement.SINGLE_SCREEN -> stringResource(id = R.string.screen_arrangement_single)
-                    }
-                    SettingsClickItem(
-                        title = stringResource(id = R.string.settings_screen_arrangement_title),
-                        subtitle = arrangementLabel,
-                        iconPainter = painterResource(id = R.drawable.ic_layers),
-                        onClick = { showArrangementDialog = true },
-                    )
-                    SettingsSwitchItem(
-                        title = stringResource(id = R.string.settings_keep_main_screen_top_title),
-                        subtitle = stringResource(id = R.string.settings_keep_main_screen_top_sub),
-                        iconPainter = painterResource(id = R.drawable.ic_layers),
-                        checked = config.keepMainScreenTop,
-                        showDivider = false,
-                        onCheckedChange = onSetKeepMainScreenTop,
-                    )
-                }
-            }
-        }
-
-        item {
-            PenguinDSMaxWidthContainer {
-                PenguinDSCard {
-                    SettingsSwitchItem(
-                        title = stringResource(id = R.string.settings_video_fps_title),
-                        subtitle = stringResource(id = R.string.settings_video_fps_sub),
-                        iconPainter = painterResource(id = R.drawable.ic_speed),
-                        checked = config.showFpsCounter,
-                        onCheckedChange = onSetShowFpsCounter,
-                    )
-                    val posLabel = when (config.fpsPosition) {
-                        FpsCounterPosition.TOP_LEFT -> stringResource(id = R.string.settings_fps_top_left)
-                        FpsCounterPosition.TOP_RIGHT -> stringResource(id = R.string.settings_fps_top_right)
-                        FpsCounterPosition.BOTTOM_LEFT -> stringResource(id = R.string.settings_fps_bottom_left)
-                        FpsCounterPosition.BOTTOM_RIGHT -> stringResource(id = R.string.settings_fps_bottom_right)
-                    }
-                    SettingsClickItem(
-                        title = stringResource(id = R.string.settings_video_fps_pos_title),
-                        subtitle = posLabel,
-                        iconPainter = painterResource(id = R.drawable.ic_layers),
-                        enabled = config.showFpsCounter,
-                        showDivider = false,
-                        onClick = { showFpsPosDialog = true },
-                    )
-                }
-            }
-        }
-
-        item {
-            PenguinDSMaxWidthContainer {
-                PenguinDSCard {
-                    val speedLabel = when (config.fastForwardMultiplier) {
-                        50 -> stringResource(id = R.string.settings_ff_50)
-                        150 -> stringResource(id = R.string.settings_ff_150)
-                        200 -> stringResource(id = R.string.settings_ff_200)
-                        300 -> stringResource(id = R.string.settings_ff_300)
-                        400 -> stringResource(id = R.string.settings_ff_400)
-                        else -> stringResource(id = R.string.settings_ff_unlimited)
-                    }
-                    SettingsClickItem(
-                        title = stringResource(id = R.string.settings_ff_multiplier_title),
-                        subtitle = speedLabel,
-                        iconPainter = painterResource(id = R.drawable.ic_fast_forward),
-                        onClick = { showFastForwardSpeedDialog = true },
-                    )
-                    SettingsSwitchItem(
-                        title = stringResource(id = R.string.settings_ff_frame_skip_title),
-                        subtitle = stringResource(id = R.string.settings_ff_frame_skip_sub),
-                        iconPainter = painterResource(id = R.drawable.ic_speed),
-                        checked = config.fastForwardFrameSkip,
-                        onCheckedChange = onSetFastForwardFrameSkip,
-                    )
-                    SettingsSwitchItem(
-                        title = stringResource(id = R.string.settings_ff_indicator_title),
-                        subtitle = stringResource(id = R.string.settings_ff_indicator_sub),
-                        iconPainter = painterResource(id = R.drawable.ic_fast_forward),
-                        checked = config.showFastForwardIndicator,
-                        showDivider = false,
-                        onCheckedChange = onSetShowFastForwardIndicator,
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = PenguinDSSpacing.lg, vertical = PenguinDSSpacing.sm),
-                    ) {
-                        Text(
-                            text = stringResource(id = R.string.settings_ff_physics_warning),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                Column {
+                    SettingsSectionHeader(title = stringResource(id = R.string.settings_group_screen))
+                    PenguinDSCard {
+                        val arrangementLabel = if (normalizedArrangement == ScreenArrangement.HORIZONTAL) {
+                            stringResource(id = R.string.screen_arrangement_horizontal)
+                        } else {
+                            stringResource(id = R.string.screen_arrangement_vertical)
+                        }
+                        SettingsClickItem(
+                            title = stringResource(id = R.string.settings_screen_arrangement_title),
+                            subtitle = arrangementLabel,
+                            iconPainter = painterResource(id = R.drawable.ic_layers),
+                            onClick = { showArrangementDialog = true },
+                        )
+                        val filterLabel = when (config.videoFilter) {
+                            VideoFilterMode.NEAREST -> stringResource(id = R.string.settings_video_filter_nearest)
+                            VideoFilterMode.LINEAR -> stringResource(id = R.string.settings_video_filter_linear)
+                        }
+                        SettingsClickItem(
+                            title = stringResource(id = R.string.settings_video_filter_title),
+                            subtitle = filterLabel,
+                            iconPainter = painterResource(id = R.drawable.ic_palette),
+                            onClick = { showFilterDialog = true },
+                        )
+                        SettingsSwitchItem(
+                            title = stringResource(id = R.string.settings_video_fps_title),
+                            subtitle = stringResource(id = R.string.settings_video_fps_sub),
+                            iconPainter = painterResource(id = R.drawable.ic_speed),
+                            checked = config.showFpsCounter,
+                            onCheckedChange = onSetShowFpsCounter,
+                        )
+                        val posLabel = when (config.fpsPosition) {
+                            FpsCounterPosition.TOP_LEFT -> stringResource(id = R.string.settings_fps_top_left)
+                            FpsCounterPosition.TOP_RIGHT -> stringResource(id = R.string.settings_fps_top_right)
+                            FpsCounterPosition.BOTTOM_LEFT -> stringResource(id = R.string.settings_fps_bottom_left)
+                            FpsCounterPosition.BOTTOM_RIGHT -> stringResource(id = R.string.settings_fps_bottom_right)
+                        }
+                        SettingsClickItem(
+                            title = stringResource(id = R.string.settings_video_fps_pos_title),
+                            subtitle = posLabel,
+                            iconPainter = painterResource(id = R.drawable.ic_tune),
+                            enabled = config.showFpsCounter,
+                            showDivider = false,
+                            onClick = { showFpsPosDialog = true },
                         )
                     }
                 }
             }
         }
-
-        item {
+        item(key = "vid_perf") {
             PenguinDSMaxWidthContainer {
-                PenguinDSAccordionSection(
-                    title = stringResource(id = R.string.settings_advanced_options),
-                    subtitle = stringResource(id = R.string.settings_video_advanced_sub),
-                    iconPainter = painterResource(id = R.drawable.ic_tune),
-                ) {
-                    SettingsSwitchItem(
-                        title = stringResource(id = R.string.settings_video_threaded_title),
-                        subtitle = stringResource(id = R.string.settings_video_threaded_sub),
-                        iconPainter = painterResource(id = R.drawable.ic_chip),
-                        checked = config.threadedRender,
-                        badges = {
-                            PenguinDSBadge(
-                                text = stringResource(id = R.string.badge_recommended),
-                                tone = PenguinDSBadgeTone.SUCCESS,
-                            )
-                        },
-                        onCheckedChange = onSetThreadedRender,
-                    )
-                    val frameSkipModeLabel = when (config.frameSkipMode) {
-                        FrameSkipMode.NONE -> stringResource(id = R.string.settings_video_frame_skip_none)
-                        FrameSkipMode.MANUAL -> stringResource(id = R.string.settings_video_frame_skip_manual)
-                        FrameSkipMode.AUTOMATIC -> stringResource(id = R.string.settings_video_frame_skip_automatic)
+                Column {
+                    SettingsSectionHeader(title = stringResource(id = R.string.settings_group_perf))
+                    PenguinDSCard {
+                        SettingsSwitchItem(
+                            title = stringResource(id = R.string.settings_video_threaded_title),
+                            subtitle = stringResource(id = R.string.settings_video_threaded_sub),
+                            iconPainter = painterResource(id = R.drawable.ic_chip),
+                            checked = config.threadedRender,
+                            badges = {
+                                PenguinDSBadge(
+                                    text = stringResource(id = R.string.badge_recommended),
+                                    tone = PenguinDSBadgeTone.SUCCESS,
+                                )
+                            },
+                            onCheckedChange = onSetThreadedRender,
+                        )
+                        SettingsSwitchItem(
+                            title = stringResource(id = R.string.settings_video_adaptive_perf_title),
+                            subtitle = stringResource(id = R.string.settings_video_adaptive_perf_sub),
+                            iconPainter = painterResource(id = R.drawable.ic_speed),
+                            checked = config.adaptivePerformance,
+                            onCheckedChange = onSetAdaptivePerformance,
+                        )
+                        val frameSkipModeLabel = when (config.frameSkipMode) {
+                            FrameSkipMode.NONE -> stringResource(id = R.string.settings_video_frame_skip_none)
+                            FrameSkipMode.MANUAL -> stringResource(id = R.string.settings_video_frame_skip_manual)
+                            FrameSkipMode.AUTOMATIC -> stringResource(id = R.string.settings_video_frame_skip_automatic)
+                        }
+                        SettingsClickItem(
+                            title = stringResource(id = R.string.settings_video_frame_skip_mode_title),
+                            subtitle = frameSkipModeLabel,
+                            iconPainter = painterResource(id = R.drawable.ic_speed),
+                            onClick = { showFrameSkipModeDialog = true },
+                        )
+                        SettingsClickItem(
+                            title = stringResource(id = R.string.settings_video_frame_skip_limit_title),
+                            subtitle = stringResource(
+                                id = R.string.settings_video_frame_skip_limit_value,
+                                config.maxConsecutiveFrameSkips,
+                            ),
+                            iconPainter = painterResource(id = R.drawable.ic_layers),
+                            enabled = config.frameSkipMode != FrameSkipMode.NONE,
+                            onClick = { showFrameSkipLimitDialog = true },
+                        )
+                        SettingsSwitchItem(
+                            title = stringResource(id = R.string.settings_video_safe_frame_skip_title),
+                            subtitle = stringResource(id = R.string.settings_video_safe_frame_skip_sub),
+                            iconPainter = painterResource(id = R.drawable.ic_speed),
+                            checked = config.safeFrameSkip,
+                            enabled = config.frameSkipMode != FrameSkipMode.NONE,
+                            showDivider = false,
+                            onCheckedChange = onSetSafeFrameSkip,
+                        )
                     }
-                    SettingsClickItem(
-                        title = stringResource(id = R.string.settings_video_frame_skip_mode_title),
-                        subtitle = frameSkipModeLabel,
-                        iconPainter = painterResource(id = R.drawable.ic_speed),
-                        onClick = { showFrameSkipModeDialog = true },
-                    )
-                    SettingsClickItem(
-                        title = stringResource(id = R.string.settings_video_frame_skip_limit_title),
-                        subtitle = stringResource(
-                            id = R.string.settings_video_frame_skip_limit_value,
-                            config.maxConsecutiveFrameSkips,
-                        ),
-                        iconPainter = painterResource(id = R.drawable.ic_layers),
-                        enabled = config.frameSkipMode != FrameSkipMode.NONE,
-                        onClick = { showFrameSkipLimitDialog = true },
-                    )
-                    SettingsSwitchItem(
-                        title = stringResource(id = R.string.settings_video_safe_frame_skip_title),
-                        subtitle = stringResource(id = R.string.settings_video_safe_frame_skip_sub),
-                        iconPainter = painterResource(id = R.drawable.ic_speed),
-                        checked = config.safeFrameSkip,
-                        enabled = config.frameSkipMode != FrameSkipMode.NONE,
-                        onCheckedChange = onSetSafeFrameSkip,
-                    )
-                    SettingsSwitchItem(
-                        title = stringResource(id = R.string.settings_video_edge_marking_title),
-                        subtitle = stringResource(id = R.string.settings_video_edge_marking_sub),
-                        iconPainter = painterResource(id = R.drawable.ic_display),
-                        checked = config.edgeMarkingEnabled,
-                        onCheckedChange = onSetEdgeMarkingEnabled,
-                    )
-                    SettingsSwitchItem(
-                        title = stringResource(id = R.string.settings_video_depth_16bit_title),
-                        subtitle = stringResource(id = R.string.settings_video_depth_16bit_sub),
-                        iconPainter = painterResource(id = R.drawable.ic_layers),
-                        checked = config.depth16Bit,
-                        onCheckedChange = onSetDepth16Bit,
-                    )
-                    SettingsSwitchItem(
-                        title = stringResource(id = R.string.settings_video_rgb565_title),
-                        subtitle = stringResource(id = R.string.settings_video_rgb565_sub),
-                        iconPainter = painterResource(id = R.drawable.ic_display),
-                        checked = config.lowBandwidthRgb565,
-                        onCheckedChange = onSetLowBandwidthRgb565,
-                    )
-                    SettingsSwitchItem(
-                        title = stringResource(id = R.string.settings_video_adaptive_perf_title),
-                        subtitle = stringResource(id = R.string.settings_video_adaptive_perf_sub),
-                        iconPainter = painterResource(id = R.drawable.ic_speed),
-                        checked = config.adaptivePerformance,
-                        onCheckedChange = onSetAdaptivePerformance,
-                    )
-                    val filterLabel = when (config.videoFilter) {
-                        VideoFilterMode.NEAREST -> stringResource(id = R.string.settings_video_filter_nearest)
-                        VideoFilterMode.LINEAR -> stringResource(id = R.string.settings_video_filter_linear)
+                }
+            }
+        }
+        item(key = "vid_quality") {
+            PenguinDSMaxWidthContainer {
+                Column {
+                    SettingsSectionHeader(title = stringResource(id = R.string.settings_group_quality))
+                    PenguinDSCard {
+                        SettingsSwitchItem(
+                            title = stringResource(id = R.string.settings_video_edge_marking_title),
+                            subtitle = stringResource(id = R.string.settings_video_edge_marking_sub),
+                            iconPainter = painterResource(id = R.drawable.ic_display),
+                            checked = config.edgeMarkingEnabled,
+                            onCheckedChange = onSetEdgeMarkingEnabled,
+                        )
+                        SettingsSwitchItem(
+                            title = stringResource(id = R.string.settings_video_depth_16bit_title),
+                            subtitle = stringResource(id = R.string.settings_video_depth_16bit_sub),
+                            iconPainter = painterResource(id = R.drawable.ic_layers),
+                            checked = config.depth16Bit,
+                            onCheckedChange = onSetDepth16Bit,
+                        )
+                        SettingsSwitchItem(
+                            title = stringResource(id = R.string.settings_video_rgb565_title),
+                            subtitle = stringResource(id = R.string.settings_video_rgb565_sub),
+                            iconPainter = painterResource(id = R.drawable.ic_display),
+                            checked = config.lowBandwidthRgb565,
+                            showDivider = false,
+                            onCheckedChange = onSetLowBandwidthRgb565,
+                        )
                     }
-                    SettingsClickItem(
-                        title = stringResource(id = R.string.settings_video_filter_title),
-                        subtitle = filterLabel,
-                        iconPainter = painterResource(id = R.drawable.ic_palette),
-                        showDivider = false,
-                        onClick = { showFilterDialog = true },
-                    )
                 }
             }
         }
@@ -1443,34 +1379,12 @@ fun VideoSettingsPane(
         SingleChoiceDialog(
             title = stringResource(id = R.string.settings_screen_arrangement_title),
             options = listOf(
-                ScreenArrangement.NATURAL to stringResource(id = R.string.screen_arrangement_natural),
                 ScreenArrangement.VERTICAL to stringResource(id = R.string.screen_arrangement_vertical),
                 ScreenArrangement.HORIZONTAL to stringResource(id = R.string.screen_arrangement_horizontal),
-                ScreenArrangement.HYBRID to stringResource(id = R.string.screen_arrangement_hybrid),
-                ScreenArrangement.SINGLE_SCREEN to stringResource(id = R.string.screen_arrangement_single),
             ),
-            selected = config.screenArrangement,
+            selected = normalizedArrangement,
             onDismiss = { showArrangementDialog = false },
             onSelect = onSetScreenArrangement,
-        )
-    }
-
-    if (showFastForwardSpeedDialog) {
-        SingleChoiceDialog(
-            title = stringResource(id = R.string.settings_ff_multiplier_title),
-            options = FastForwardSpeed.options.map { percent ->
-                percent to when (percent) {
-                    50 -> stringResource(id = R.string.settings_ff_50)
-                    150 -> stringResource(id = R.string.settings_ff_150)
-                    200 -> stringResource(id = R.string.settings_ff_200)
-                    300 -> stringResource(id = R.string.settings_ff_300)
-                    400 -> stringResource(id = R.string.settings_ff_400)
-                    else -> stringResource(id = R.string.settings_ff_unlimited)
-                }
-            },
-            selected = config.fastForwardMultiplier,
-            onDismiss = { showFastForwardSpeedDialog = false },
-            onSelect = onSetFastForwardMultiplier,
         )
     }
 
@@ -1575,90 +1489,99 @@ fun AudioSettingsPane(
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.lg),
     ) {
-        item {
+        item(key = "aud_out") {
             PenguinDSMaxWidthContainer {
-                PenguinDSCard {
-                    SettingsSwitchItem(
-                        title = stringResource(id = R.string.settings_audio_enabled_title),
-                        subtitle = stringResource(id = R.string.settings_audio_enabled_sub),
-                        checked = config.audioEnabled,
-                        iconPainter = painterResource(id = R.drawable.ic_volume_up),
-                        onCheckedChange = onSetAudioEnabled,
-                    )
-                    SnoSlider(
-                        title = stringResource(id = R.string.settings_audio_volume_title),
-                        value = config.audioVolume.toFloat(),
-                        valueRange = 0f..100f,
-                        formatValue = { "${it.roundToInt()}%" },
-                        iconPainter = painterResource(id = R.drawable.ic_equalizer),
-                        enabled = config.audioEnabled,
-                        showDivider = false,
-                        onValueChangeFinished = { onSetAudioVolume(it.roundToInt()) },
-                        onPreviewValueChange = onPreviewAudioVolume,
-                    )
+                Column {
+                    SettingsSectionHeader(title = stringResource(id = R.string.settings_group_audio_out))
+                    PenguinDSCard {
+                        SettingsSwitchItem(
+                            title = stringResource(id = R.string.settings_audio_enabled_title),
+                            subtitle = stringResource(id = R.string.settings_audio_enabled_sub),
+                            checked = config.audioEnabled,
+                            iconPainter = painterResource(id = R.drawable.ic_volume_up),
+                            onCheckedChange = onSetAudioEnabled,
+                        )
+                        SnoSlider(
+                            title = stringResource(id = R.string.settings_audio_volume_title),
+                            value = config.audioVolume.toFloat(),
+                            valueRange = 0f..100f,
+                            formatValue = { "${it.roundToInt()}%" },
+                            iconPainter = painterResource(id = R.drawable.ic_equalizer),
+                            enabled = config.audioEnabled,
+                            onValueChangeFinished = { onSetAudioVolume(it.roundToInt()) },
+                            onPreviewValueChange = onPreviewAudioVolume,
+                        )
+                        val latencyLabel = when (config.audioLatency) {
+                            AudioLatencyMode.LOW -> stringResource(id = R.string.settings_audio_latency_low)
+                            AudioLatencyMode.MEDIUM -> stringResource(id = R.string.settings_audio_latency_medium)
+                            AudioLatencyMode.HIGH -> stringResource(id = R.string.settings_audio_latency_high)
+                        }
+                        SettingsClickItem(
+                            title = stringResource(id = R.string.settings_audio_latency_title),
+                            subtitle = latencyLabel,
+                            iconPainter = painterResource(id = R.drawable.ic_schedule),
+                            enabled = config.audioEnabled,
+                            showDivider = false,
+                            onClick = { showLatencyDialog = true },
+                        )
+                    }
                 }
             }
         }
-        item {
+        item(key = "aud_synth") {
             PenguinDSMaxWidthContainer {
-                PenguinDSCard {
-                    val latencyLabel = when (config.audioLatency) {
-                        AudioLatencyMode.LOW -> stringResource(id = R.string.settings_audio_latency_low)
-                        AudioLatencyMode.MEDIUM -> stringResource(id = R.string.settings_audio_latency_medium)
-                        AudioLatencyMode.HIGH -> stringResource(id = R.string.settings_audio_latency_high)
+                Column {
+                    SettingsSectionHeader(title = stringResource(id = R.string.settings_group_audio_synth))
+                    PenguinDSCard {
+                        val interpLabel = when (config.audioInterpolation) {
+                            AudioInterpolationMode.NONE -> stringResource(id = R.string.settings_audio_interp_none)
+                            AudioInterpolationMode.LINEAR -> stringResource(id = R.string.settings_audio_interp_linear)
+                            AudioInterpolationMode.COSINE -> stringResource(id = R.string.settings_audio_interp_cosine)
+                            AudioInterpolationMode.CUBIC -> stringResource(id = R.string.settings_audio_interp_cubic)
+                        }
+                        SettingsClickItem(
+                            title = stringResource(id = R.string.settings_audio_interp_title),
+                            subtitle = interpLabel,
+                            iconPainter = painterResource(id = R.drawable.ic_waves),
+                            enabled = config.audioEnabled,
+                            onClick = { showInterpDialog = true },
+                        )
+                        val bitDepthLabel = when (config.audioBitDepth) {
+                            AudioBitDepthMode.AUTOMATIC -> stringResource(id = R.string.settings_audio_bit_depth_auto)
+                            AudioBitDepthMode.BITS_10 -> stringResource(id = R.string.settings_audio_bit_depth_10)
+                            AudioBitDepthMode.BITS_16 -> stringResource(id = R.string.settings_audio_bit_depth_16)
+                        }
+                        SettingsClickItem(
+                            title = stringResource(id = R.string.settings_audio_bit_depth_title),
+                            subtitle = bitDepthLabel,
+                            iconPainter = painterResource(id = R.drawable.ic_tune),
+                            enabled = config.audioEnabled,
+                            showDivider = false,
+                            onClick = { showBitDepthDialog = true },
+                        )
                     }
-                    SettingsClickItem(
-                        title = stringResource(id = R.string.settings_audio_latency_title),
-                        subtitle = latencyLabel,
-                        iconPainter = painterResource(id = R.drawable.ic_schedule),
-                        enabled = config.audioEnabled,
-                        onClick = { showLatencyDialog = true },
-                    )
-                    val interpLabel = when (config.audioInterpolation) {
-                        AudioInterpolationMode.NONE -> stringResource(id = R.string.settings_audio_interp_none)
-                        AudioInterpolationMode.LINEAR -> stringResource(id = R.string.settings_audio_interp_linear)
-                        AudioInterpolationMode.COSINE -> stringResource(id = R.string.settings_audio_interp_cosine)
-                        AudioInterpolationMode.CUBIC -> stringResource(id = R.string.settings_audio_interp_cubic)
-                    }
-                    SettingsClickItem(
-                        title = stringResource(id = R.string.settings_audio_interp_title),
-                        subtitle = interpLabel,
-                        iconPainter = painterResource(id = R.drawable.ic_waves),
-                        enabled = config.audioEnabled,
-                        onClick = { showInterpDialog = true },
-                    )
-                    val bitDepthLabel = when (config.audioBitDepth) {
-                        AudioBitDepthMode.AUTOMATIC -> stringResource(id = R.string.settings_audio_bit_depth_auto)
-                        AudioBitDepthMode.BITS_10 -> stringResource(id = R.string.settings_audio_bit_depth_10)
-                        AudioBitDepthMode.BITS_16 -> stringResource(id = R.string.settings_audio_bit_depth_16)
-                    }
-                    SettingsClickItem(
-                        title = stringResource(id = R.string.settings_audio_bit_depth_title),
-                        subtitle = bitDepthLabel,
-                        iconPainter = painterResource(id = R.drawable.ic_tune),
-                        enabled = config.audioEnabled,
-                        showDivider = false,
-                        onClick = { showBitDepthDialog = true },
-                    )
                 }
             }
         }
-        item {
+        item(key = "aud_mic") {
             PenguinDSMaxWidthContainer {
-                PenguinDSCard {
-                    val micLabel = when (config.micSource) {
-                        MicSourceMode.SILENCE -> stringResource(id = R.string.settings_mic_silence)
-                        MicSourceMode.WHITE_NOISE -> stringResource(id = R.string.settings_mic_noise)
-                        MicSourceMode.DEVICE_MIC -> stringResource(id = R.string.settings_mic_device)
+                Column {
+                    SettingsSectionHeader(title = stringResource(id = R.string.settings_group_audio_mic))
+                    PenguinDSCard {
+                        val micLabel = when (config.micSource) {
+                            MicSourceMode.SILENCE -> stringResource(id = R.string.settings_mic_silence)
+                            MicSourceMode.WHITE_NOISE -> stringResource(id = R.string.settings_mic_noise)
+                            MicSourceMode.DEVICE_MIC -> stringResource(id = R.string.settings_mic_device)
+                        }
+                        SettingsClickItem(
+                            title = stringResource(id = R.string.settings_audio_mic_title),
+                            subtitle = micLabel,
+                            iconPainter = painterResource(id = R.drawable.ic_mic),
+                            enabled = true,
+                            showDivider = false,
+                            onClick = { showMicDialog = true },
+                        )
                     }
-                    SettingsClickItem(
-                        title = stringResource(id = R.string.settings_audio_mic_title),
-                        subtitle = micLabel,
-                        iconPainter = painterResource(id = R.drawable.ic_mic),
-                        enabled = config.audioEnabled,
-                        showDivider = false,
-                        onClick = { showMicDialog = true },
-                    )
                 }
             }
         }

@@ -57,11 +57,11 @@ private:
     u32 InputBufferReadPos = 0;
     u32 InputBufferLevel = 0;
 
-    u8 OpenMask;
-    u32 CycleCount;
-    s16 CurSample;
-    u8 StopMask;
-    u32 StopCount[3];
+    u8 OpenMask = 0;
+    u32 CycleCount = 0;
+    s16 CurSample = 0;
+    u8 StopMask = 0;
+    u32 StopCount[3] {};
 
     void DoStop(MicSource source);
     void FeedBuffer();

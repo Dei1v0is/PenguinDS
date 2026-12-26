@@ -61,6 +61,10 @@ public:
     void SyncVRAMCapture(u32 bank, u32 start, u32 len, bool complete) override {};
 
     bool GetFramebuffers(void** top, void** bottom) override;
+    SoftRenderer3D::TexCacheStats GetTexCacheStats() const noexcept {
+        return Rend3D ? static_cast<const SoftRenderer3D*>(Rend3D.get())->GetTexCacheStats()
+                      : SoftRenderer3D::TexCacheStats{};
+    }
 
 private:
     friend class SoftRenderer2D;

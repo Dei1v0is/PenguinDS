@@ -57,8 +57,23 @@ class BiosManager(context: Context) {
         if (useCustom) getFileIfValid(BiosFileKind.FIRMWARE)?.absolutePath else null
 
     suspend fun importFile(kind: BiosFileKind, uri: Uri): BiosImportResult = withContext(Dispatchers.IO) {
+        val maxAllowed = kind.validSizes.maxOrNull() ?: return@withContext BiosImportResult.ReadFailed
         val bytes = runCatching {
-            appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            appContext.contentResolver.openInputStream(uri)?.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0L
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total > maxAllowed + 1L) {
+                        return@use ByteArray(maxAllowed.toInt() + 1)
+                    }
+                    out.write(buf, 0, read)
+                }
+                out.toByteArray()
+            }
         }.getOrNull() ?: return@withContext BiosImportResult.ReadFailed
 
         val len = bytes.size.toLong()
@@ -68,7 +83,17 @@ class BiosManager(context: Context) {
 
         val target = File(biosDir, kind.fileName)
         runCatching {
-            target.writeBytes(bytes)
+            biosDir.mkdirs()
+            val tmp = File(biosDir, "${kind.fileName}.tmp")
+            tmp.outputStream().use {
+                it.write(bytes)
+                it.flush()
+                it.fd.sync()
+            }
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
         }.fold(
             onSuccess = { BiosImportResult.Success },
             onFailure = { BiosImportResult.ReadFailed },

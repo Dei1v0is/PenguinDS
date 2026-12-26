@@ -69,6 +69,7 @@ object NativeBridge {
     )
     external fun getScreenTransforms(): FloatArray?
     external fun setScreenTransforms(transforms: FloatArray)
+    external fun setScreenTransformsWithViewport(transforms: FloatArray, baseWidth: Int, baseHeight: Int)
     external fun getTouchCoords(x: Float, y: Float, clamp: Boolean, out: FloatArray): Boolean
     external fun setScreenRects(
         topL: Float,
@@ -83,6 +84,10 @@ object NativeBridge {
     external fun setAudioVolume(volumePercent: Int)
     external fun setAudioLatency(latencyMode: Int)
     external fun setMicSource(micSource: Int)
+    external fun setMicPermissionGranted(granted: Boolean)
+    external fun onMicFallbackStateChanged(active: Boolean, errorCode: Int)
+    external fun getMicStatusCode(): Int
+    external fun pushMicSamples(samples: ShortArray, count: Int, sampleRate: Int)
     external fun getEmuFps(): Float
     external fun getPresentFps(): Float
     external fun getFrameTimeAverageMs(): Float
@@ -128,6 +133,76 @@ object NativeBridge {
 
     external fun setFastForward(on: Boolean)
     external fun getHardwareSummaryJson(thermalStatusHint: Int): String
+    external fun getHardwareSummaryJsonExt(thermalStatusHint: Int, extrasJson: String): String
+    external fun capacityRomHash(fd: Int): Long
+    external fun capacityCheckGate(
+        charging: Boolean,
+        batteryPercent: Float,
+        batterySaver: Boolean,
+        thermalStatus: Int,
+        singlePlayerActive: Boolean,
+    ): String
+    external fun capacityStartBenchmark(
+        fd: Int,
+        romName: String,
+        saveDir: String,
+        userMaxGuests: Int,
+        gameMaxPlayers: Int,
+        maxGuests: Int,
+        netProfile: Int,
+        bitrateKbps: Int,
+        keyframeMs: Int,
+        delegateAudioSpu: Boolean,
+        videoFilter: Int,
+        lowBandwidthRgb565: Boolean,
+        warmupSec: Int,
+        stepSec: Int,
+        confirmSec: Int,
+        radioProbeMs: Int,
+        thermalStatusHint: Int,
+        extrasJson: String,
+        batterySaver: Boolean,
+        batteryPercent: Float,
+        charging: Boolean,
+        singlePlayerActive: Boolean,
+        thermalHeadroom: Float,
+        notes: String,
+    ): String
+    external fun capacityCancelBenchmark()
+    external fun capacityStopBenchmark()
+    external fun capacityUpdateThermalHint(
+        thermalStatus: Int,
+        headroom: Float,
+        batterySaver: Boolean,
+    )
+    external fun capacityGetBenchmarkStatusJson(): String
+    external fun capacityValidateCalibration(
+        recordJson: String,
+        romHash: Long,
+        videoFilter: Int,
+        netProfile: Int,
+        bitrateKbps: Int,
+        keyframeMs: Int,
+        delegateAudioSpu: Boolean,
+        lowBandwidthRgb565: Boolean,
+        extrasJson: String,
+        thermalStatusHint: Int,
+    ): String
+    external fun capacitySelectGuests(
+        recordJson: String,
+        romHash: Long,
+        videoFilter: Int,
+        netProfile: Int,
+        bitrateKbps: Int,
+        keyframeMs: Int,
+        delegateAudioSpu: Boolean,
+        lowBandwidthRgb565: Boolean,
+        extrasJson: String,
+        thermalStatusHint: Int,
+        userMaxGuests: Int,
+        gameMaxPlayers: Int,
+    ): String
+    external fun capacityHardwareCsv(extrasJson: String, thermalStatusHint: Int): String
     external fun mpStartHost(
         fd: Int,
         romName: String,
@@ -142,6 +217,8 @@ object NativeBridge {
     external fun mpStopHost()
     external fun mpIsHostActive(): Boolean
     external fun mpGetHostStatusJson(): String
+    external fun mpUpdateThermalHint(thermalStatus: Int, headroom: Float)
+    external fun mpDrainSessionEventsJsonl(): String
     external fun mpStartDiscovery()
     external fun mpGetDiscoveredRoomsJson(): String
     external fun mpConnectClient(
@@ -153,6 +230,12 @@ object NativeBridge {
     external fun mpDisconnectClient(requestSave: Boolean)
     external fun mpIsClientActive(): Boolean
     external fun mpGetClientStatusJson(): String
+    external fun diagSetEnabled(enabled: Boolean)
+    external fun diagInstallCrashHandler(crashLogPath: String): Boolean
+    external fun diagRecordEvent(kind: Int, code: Int, tag: String, detail: String)
+    external fun diagDrainEventsJsonl(): String
+    external fun diagGetGpuInfoJson(): String
+    external fun diagGetSnapshotJson(): String
     external fun destroy()
 }
 

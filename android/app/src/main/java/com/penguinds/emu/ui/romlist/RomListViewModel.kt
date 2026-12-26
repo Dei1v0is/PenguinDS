@@ -9,6 +9,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.penguinds.emu.data.AppPreferences
+import com.penguinds.emu.data.RomCoverLoader
 import com.penguinds.emu.data.RomEntry
 import com.penguinds.emu.data.RomGameCategory
 import com.penguinds.emu.data.RomGameCategoryCatalog
@@ -61,9 +62,13 @@ class RomListViewModel(
 
     private val preferences = AppPreferences(application)
     private val repository = RomRepository(application)
+    private val coverLoader = RomCoverLoader(application)
+    private val _coverRetryEpoch = MutableStateFlow(0)
+    val coverRetryEpoch: StateFlow<Int> = _coverRetryEpoch
     private val searchQuery = MutableStateFlow(savedState.get<String>("rom_search_query").orEmpty())
     private val categories = MutableStateFlow<Map<String, RomGameCategory>>(emptyMap())
     private var currentDirectoryUri: String? = null
+    private var prewarmJob: kotlinx.coroutines.Job? = null
 
     val uiState: StateFlow<RomListUiState> = combine(
         repository.state,
@@ -144,6 +149,23 @@ class RomListViewModel(
                     repository.loadForDirectory(uriString)
                 }
         }
+        viewModelScope.launch {
+            repository.state.collect { loadState ->
+                if (loadState is RomLibraryLoadState.Ready && !loadState.isScanning && loadState.roms.isNotEmpty()) {
+                    prewarmMissingCovers(loadState.roms)
+                }
+            }
+        }
+    }
+
+    private fun prewarmMissingCovers(roms: List<RomEntry>) {
+        prewarmJob?.cancel()
+        prewarmJob = viewModelScope.launch(Dispatchers.IO) {
+            for (rom in roms) {
+                if (coverLoader.getMemoryCover(rom) != null) continue
+                launch { coverLoader.loadCover(rom) }
+            }
+        }
     }
 
     fun onSearchQueryChange(query: String) {
@@ -191,6 +213,10 @@ class RomListViewModel(
     fun refreshList() {
         val dir = currentDirectoryUri ?: return
         viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                coverLoader.clearMisses()
+            }
+            _coverRetryEpoch.value += 1
             repository.loadForDirectory(dir)
         }
     }
@@ -204,5 +230,9 @@ class RomListViewModel(
         if (cacheKey == null) return null
         return repository.cache.getMemoryIcon(cacheKey)
     }
+
+    fun getCachedCover(rom: RomEntry): ImageBitmap? = coverLoader.getMemoryCover(rom)
+
+    suspend fun loadRomCover(rom: RomEntry): ImageBitmap? = coverLoader.loadCover(rom)
 
 }

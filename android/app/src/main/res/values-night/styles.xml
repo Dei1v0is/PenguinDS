@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.PenguinDS" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:backgroundDimAmount">0.6</item>
+    </style>
+
+    <style name="Theme.PenguinDS.Starting" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/penguinds_splash</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_logo</item>
+        <item name="postSplashScreenTheme">@style/Theme.PenguinDS</item>
+    </style>
+</resources>

@@ -38,10 +38,76 @@ object NdsBannerParser {
     private const val TITLE_OFFSET_ES = 0x740
     private const val TITLE_BYTE_LEN = 256
 
+    private val PRESERVED_UPPERCASE_WORDS = setOf(
+        "DS", "2D", "3D", "HD", "DX", "EX", "VS", "TV",
+        "II", "III", "IV", "VI", "VII", "VIII", "IX", "XI", "XII",
+        "RPG", "FPS", "USA", "EUR", "JPN", "PAL",
+        "WWE", "NBA", "NFL", "FIFA", "NHL", "MLB", "GTA", "LEGO", "SNK", "UFC",
+        "GT", "DJ", "OK", "VR", "AR", "XP", "SP", "GX",
+        "UK", "EU", "JP", "KO", "ZH", "ES", "FR", "DE", "IT",
+        "NES", "SNES", "N64", "GBA", "GBC", "GCN", "PSP", "PS1", "PS2",
+    )
+
+    private val MINOR_WORDS = setOf(
+        "of", "the", "and", "in", "on", "at", "to", "for", "an", "by", "a",
+        "de", "del", "la", "el", "los", "las", "en", "con", "sin", "por", "para", "y", "e", "o",
+    )
+
+    private val TOKEN_REGEX = Regex("[\\p{L}\\p{N}]+(?:'[\\p{L}]+)?")
+
     fun cleanFileName(fileName: String): String {
         val stem = fileName.substringBeforeLast('.', fileName)
         val cleaned = stem.replace(Regex("\\s*\\([^)]*\\)"), " ").trim()
         return cleaned.ifBlank { stem }
+    }
+
+    /**
+     * Convierte títulos en MAYÚSCULAS (p. ej. "MARIO PARTY DS") a formato título legible
+     * ("Mario Party DS") sin alterar títulos que ya mezclan mayúsculas y minúsculas.
+     */
+    fun formatDisplayTitle(raw: String): String {
+        val normalized = raw.trim().replace(Regex("\\s+"), " ")
+        if (normalized.isEmpty()) return normalized
+        val letters = normalized.filter { it.isLetter() }
+        if (letters.length < 4 || letters.any { it.isLowerCase() }) return normalized
+
+        val locale = Locale.ROOT
+        val result = StringBuilder(normalized.length)
+        var lastEnd = 0
+        var wordIndex = 0
+
+        for (match in TOKEN_REGEX.findAll(normalized)) {
+            val separator = normalized.substring(lastEnd, match.range.first)
+            result.append(separator)
+            val afterClauseBreak = wordIndex == 0 ||
+                separator.any { it == ':' || it == '-' || it == '–' || it == '—' || it == '/' || it == '(' || it == '[' }
+            val token = match.value
+            val upper = token.uppercase(locale)
+            val lower = token.lowercase(locale)
+
+            val formatted = when {
+                upper == "DSI" -> "DSi"
+                upper in PRESERVED_UPPERCASE_WORDS -> upper
+                !afterClauseBreak && lower in MINOR_WORDS -> lower
+                token.length == 1 && (upper == "I" || upper == "V" || upper == "X" || upper == "Z") -> upper
+                '\'' in lower -> {
+                    val parts = lower.split('\'', limit = 2)
+                    val head = parts[0].replaceFirstChar { it.titlecase(locale) }
+                    val tail = parts[1]
+                    val keepTailLower = tail in setOf("s", "t", "m", "d", "re", "ve", "ll")
+                    val formattedTail = if (keepTailLower) tail else tail.replaceFirstChar { it.titlecase(locale) }
+                    "$head'$formattedTail"
+                }
+                else -> lower.replaceFirstChar { it.titlecase(locale) }
+            }
+            result.append(formatted)
+            lastEnd = match.range.last + 1
+            wordIndex++
+        }
+        if (lastEnd < normalized.length) {
+            result.append(normalized.substring(lastEnd))
+        }
+        return result.toString()
     }
 
     fun parse(contentResolver: ContentResolver, uri: Uri, fileName: String): ParsedRomBanner {
@@ -51,7 +117,9 @@ object NdsBannerParser {
                 FileInputStream(pfd.fileDescriptor).use { fis ->
                     val channel = fis.channel
                     val header = readBytesAt(channel, 0L, HEADER_READ_SIZE)
-                        ?: return ParsedRomBanner(fallbackTitle, "", "", null)
+                    if (header == null || header.size < BANNER_OFFSET_POS + 4) {
+                        return ParsedRomBanner(fallbackTitle, "", "", null)
+                    }
 
                     val gameCode = decodeAscii(header, 0x0C, 4)
                     val headerTitle = decodeAscii(header, 0x00, 12)
@@ -62,7 +130,7 @@ object NdsBannerParser {
 
                     if (bannerOffset < 0x200L || bannerOffset + BANNER_MIN_SIZE > channel.size()) {
                         return ParsedRomBanner(
-                            title = headerTitle.ifBlank { fallbackTitle },
+                            title = formatDisplayTitle(headerTitle.ifBlank { fallbackTitle }),
                             subtitle = "",
                             gameCode = gameCode,
                             iconBitmap = null,
@@ -70,7 +138,7 @@ object NdsBannerParser {
                     }
 
                     val banner = readBytesAt(channel, bannerOffset, BANNER_MIN_SIZE)
-                        ?: return ParsedRomBanner(fallbackTitle, "", gameCode, null)
+                        ?: return ParsedRomBanner(formatDisplayTitle(fallbackTitle), "", gameCode, null)
 
                     val version = ByteBuffer.wrap(banner, 0, 2)
                         .order(ByteOrder.LITTLE_ENDIAN)
@@ -78,7 +146,7 @@ object NdsBannerParser {
                         .toInt() and 0xFFFF
                     if (version == 0) {
                         return ParsedRomBanner(
-                            title = headerTitle.ifBlank { fallbackTitle },
+                            title = formatDisplayTitle(headerTitle.ifBlank { fallbackTitle }),
                             subtitle = "",
                             gameCode = gameCode,
                             iconBitmap = null,
@@ -92,11 +160,11 @@ object NdsBannerParser {
                     )
                     val icon = decodeIconBitmap(banner)
                     ParsedRomBanner(
-                        title = title,
-                        subtitle = subtitle,
+                        title = formatDisplayTitle(title),
+                        subtitle = formatDisplayTitle(subtitle),
                         gameCode = gameCode,
                         iconBitmap = icon,
-                        developer = developer,
+                        developer = formatDisplayTitle(developer),
                         languages = languagesForVersion(version),
                     )
                 }
@@ -168,7 +236,7 @@ object NdsBannerParser {
     private fun languagesForVersion(version: Int): List<String> = when (version) {
         1 -> listOf("JP", "EN", "FR", "DE", "IT", "ES")
         2 -> listOf("JP", "EN", "FR", "DE", "IT", "ES", "ZH")
-        3 -> listOf("JP", "EN", "FR", "DE", "IT", "ES", "ZH", "KO")
+        3, 0x0103 -> listOf("JP", "EN", "FR", "DE", "IT", "ES", "ZH", "KO")
         else -> emptyList()
     }
 

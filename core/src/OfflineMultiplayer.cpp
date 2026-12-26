@@ -1,4 +1,7 @@
 #include "penguinds/OfflineMultiplayer.h"
+#include "penguinds/Capacity.h"
+#include "penguinds/HardwareProfile.h"
+#include "penguinds/HardwareVideo.h"
 #include "FastCoreAffinity.h"
 
 #include <algorithm>
@@ -7,6 +10,8 @@
 #include <cstdio>
 #include <cstring>
 #include <random>
+#include <fcntl.h>
+#include <unistd.h>
 
 #if defined(__linux__) || defined(__ANDROID__)
 #include <arpa/inet.h>
@@ -35,6 +40,55 @@ namespace penguinds {
 namespace {
 
 using Clock = std::chrono::steady_clock;
+
+// Tiempos de recuperacion del multijugador (ms).
+constexpr std::int64_t kSlotOrphanMs  = 30000; // sin actividad => slot liberado
+constexpr std::int64_t kSaveStallMs   = 3000;  // transferencia de .sav sin ACK => abortar
+constexpr std::int64_t kKfRetryMinMs  = 250;   // reintento base de keyframe sin ACK
+constexpr std::int64_t kKfRetryMaxMs  = 2000;  // tope del backoff de keyframe
+constexpr std::size_t   kRepairRing   = 16;    // frames recientes guardados para retransmitir (NACK)
+constexpr std::int64_t kNackDelayMs    = 8;    // espera antes de pedir un fragmento (reordenamiento)
+constexpr std::int64_t kNackIntervalMs = 20;   // minimo entre NACK del mismo frame (acorde al RTT Wi-Fi)
+constexpr int kHighQualityBitrateKbps  = 4500; // tope H.264 para 256x384@60 en LAN/hotspot
+
+int SelectDefaultHostBitrateKbps(int guestCount) noexcept {
+    const int fastCores = GetFastCoreCount();
+    const bool constrained = (fastCores > 0 && fastCores <= 2) || guestCount >= 2;
+    return constrained ? 2600 : 3600;
+}
+
+void CopyPlayerName(char dst[kMaxPlayerNameBytes], const std::string& src) noexcept {
+    std::memset(dst, 0, kMaxPlayerNameBytes);
+    std::size_t out = 0;
+    for (unsigned char c : src) {
+        if (c < 0x20 || c == 0x7F) continue;
+        if (out >= kMaxPlayerNameBytes - 1) break;
+        dst[out++] = static_cast<char>(c);
+    }
+    // No partir una secuencia UTF-8 multibyte al truncar.
+    while (out > 0 && (static_cast<unsigned char>(dst[out - 1]) & 0xC0) == 0x80) {
+        --out;
+    }
+    if (out > 0 && (static_cast<unsigned char>(dst[out - 1]) & 0xC0) == 0xC0) {
+        --out;
+    }
+    dst[out] = '\0';
+}
+
+std::string ReadPlayerName(const char src[kMaxPlayerNameBytes], const std::string& fallback) {
+    std::string out;
+    out.reserve(kMaxPlayerNameBytes);
+    for (std::size_t i = 0; i < kMaxPlayerNameBytes && src[i] != '\0'; ++i) {
+        const unsigned char c = static_cast<unsigned char>(src[i]);
+        if (c < 0x20 || c == 0x7F) continue;
+        out.push_back(static_cast<char>(c));
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    std::size_t lead = 0;
+    while (lead < out.size() && out[lead] == ' ') ++lead;
+    if (lead > 0) out.erase(0, lead);
+    return out.empty() ? fallback : out;
+}
 
 std::int64_t NowMs() noexcept {
     return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
@@ -66,10 +120,34 @@ std::uint32_t NextPow2(std::uint32_t n) noexcept {
 }
 
 std::uint64_t Random64() noexcept {
-    static std::mt19937_64 rng(static_cast<std::uint64_t>(NowNs()) ^ 0x9E3779B97F4A7C15ULL);
+    std::uint64_t out = 0;
+#if defined(__linux__) || defined(__ANDROID__) || defined(__APPLE__)
+    const int fd = ::open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        std::size_t got = 0;
+        auto* p = reinterpret_cast<std::uint8_t*>(&out);
+        while (got < sizeof(out)) {
+            const ssize_t r = ::read(fd, p + got, sizeof(out) - got);
+            if (r <= 0) break;
+            got += static_cast<std::size_t>(r);
+        }
+        ::close(fd);
+        if (got == sizeof(out) && out != 0) return out;
+    }
+#endif
     static std::mutex m;
     std::lock_guard<std::mutex> lk(m);
-    return rng();
+    try {
+        std::random_device rd;
+        out = (static_cast<std::uint64_t>(rd()) << 32) ^ static_cast<std::uint64_t>(rd());
+    } catch (...) {
+        out = 0;
+    }
+    if (out == 0) {
+        static std::mt19937_64 fallback(static_cast<std::uint64_t>(NowNs()) ^ 0x9E3779B97F4A7C15ULL);
+        out = fallback();
+    }
+    return out;
 }
 
 std::string MakeSaveStem(const std::string& romName) {
@@ -195,20 +273,23 @@ std::vector<sockaddr_in> CollectBroadcastTargets(std::uint16_t port) {
 void ConfigureNetworkThread(const char* name) noexcept {
 #ifdef __ANDROID__
     ::pthread_setname_np(::pthread_self(), name);
-    SetCurrentThreadPrioritySafe(-10, -8, -4);
+    // Prioridad moderada para no quitarle tiempo de CPU a los hilos de emulacion y render 3D.
+    SetCurrentThreadPrioritySafe(-2, -1, 0);
 #else
     (void)name;
 #endif
 }
 
+// Envia un datagrama UDP sin esperar. Si el buffer de salida esta lleno el fragmento se descarta
+// y el cliente lo vuelve a pedir con NACK en ~1 RTT. Asi el hilo de red nunca se bloquea y sigue
+// atendiendo JoinReq, Leave y NACK.
 bool SendUdpRetry(int sock, const void* buf, std::size_t len, const sockaddr_in& dst) noexcept {
-    for (int attempt = 0; attempt < 8; ++attempt) {
+    for (int attempt = 0; attempt < 2; ++attempt) {
         const ssize_t sent = ::sendto(sock, buf, len, 0,
                                       reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
         if (sent == static_cast<ssize_t>(len)) return true;
-        if (errno != EAGAIN && errno != EWOULDBLOCK && errno != ENOBUFS && errno != EINTR) {
-            return false;
-        }
+        if (sent >= 0) return false;
+        if (errno != EINTR) return false;
     }
     return false;
 }
@@ -249,9 +330,8 @@ bool PrepareSharedRom(RomBuffer input, std::uint32_t inputSize,
         outShared = padded;
         outPaddedSize = paddedSize;
     }
-    // Hash rapido sobre cabecera + muestras iniciales (suficiente y O(1) para ROMs de 512 MiB).
-    const std::size_t sampleLen = std::min<std::size_t>(inputSize, 64 * 1024);
-    outHash = Fnv1a64(outShared.get(), sampleLen) ^ (static_cast<std::uint64_t>(inputSize) << 32);
+    // Hash completo de la ROM (compartido con capacityRomHash para detectar cambios en cualquier byte).
+    outHash = ComputeRomHash(outShared.get(), inputSize);
     return true;
 }
 
@@ -285,6 +365,21 @@ std::string DetectLocalLanIpv4() {
 // OfflineHostSession
 // =============================================================================
 
+// Copia del payload enviado de un frame de video, para retransmitir fragmentos pedidos con NACK.
+struct RepairEntry {
+    bool valid = false;
+    std::uint32_t frameId = 0;
+    std::uint32_t baseFrameId = 0;
+    std::uint32_t wireSize = 0;
+    std::uint32_t rawSize = 0;
+    std::uint32_t crc32c = 0;
+    std::uint16_t fragCount = 0;
+    VideoFrameType frameType = VideoFrameType::Keyframe;
+    VideoCodec codec = VideoCodec::Raw;
+    PacketType ptype = PacketType::VideoKeyframe;
+    std::vector<std::uint8_t> wire;
+};
+
 struct OfflineHostSession::GuestSlot {
     int slot = 0; // 1..7
     std::unique_ptr<Emulator> emu;
@@ -297,6 +392,18 @@ struct OfflineHostSession::GuestSlot {
     std::uint16_t clientMediaPort = kMediaPort;
     std::uint16_t capabilities = 0;
     std::string clientIp;
+    std::string clientName;
+    std::string loadedName;
+    // Preferencias de Sistema y Video enviadas por el cliente al unirse.
+    int clientLang = 5;
+    int clientFavColor = 11;
+    int clientBirthMonth = 1;
+    int clientBirthDay = 1;
+    bool clientThreadedRender = true;
+    bool clientEdgeMarking = false;
+    bool clientDepth16Bit = true;
+    int clientFrameSkipMode = 2;
+    int clientMaxFrameSkips = 1;
 #if defined(__linux__) || defined(__ANDROID__)
     sockaddr_in ctrlAddr{};
     sockaddr_in mediaAddr{};
@@ -307,15 +414,21 @@ struct OfflineHostSession::GuestSlot {
     std::atomic<std::uint32_t> lastAckVideo{0};
     std::uint16_t lastAckAudio = 0;
 
-    // Triple buffer RGB565 reutilizable sin asignaciones por frame.
+    // Triple buffer RGB565 y BGRA directo (para H.264 sin paso intermedio 565) sin asignaciones por frame.
     std::mutex captureMutex;
     std::vector<std::uint8_t> capture565;
     std::vector<std::uint8_t> pending565;
+    std::vector<std::uint8_t> captureBgra;
+    std::vector<std::uint8_t> pendingBgra;
+    std::vector<std::uint8_t> encodeBgra;
+    bool pendingIsBgra = false;
+    bool encodeIsBgra = false;
     std::atomic<bool> hasPendingFrame{false};
     std::vector<std::uint8_t> encode565;
     std::vector<std::uint8_t> base565;
     std::vector<std::uint8_t> rawPayload;
     std::vector<std::uint8_t> wirePayload;
+    std::array<RepairEntry, kRepairRing> repair{};  // ventana de retransmision
     Lz4HashTable lz4Table{};
     VideoFragment fragBuf{};
 
@@ -331,6 +444,28 @@ struct OfflineHostSession::GuestSlot {
     AdpcmEncoderState adpcmState{};
     std::array<std::int16_t, kAudioBlockFrames * 2> audioPcm{};
     AudioPacket audioPkt{};
+    bool audioFallback = false;
+
+    // v3: pipeline H.264 hardware por invitado (encoder propio).
+    HardwareH264Encoder h264Encoder;
+    std::array<HardwareH264Encoder::Packet, 4> h264Pkts{};
+    std::vector<std::uint8_t> nv12;
+    std::atomic<bool> h264Wanted{false};
+    bool h264Enabled = false;
+    bool h264OpenTried = false;
+    bool h264PendingIdr = true;
+    std::atomic<bool> videoFallback{false};
+    std::string encoderName;
+    std::string videoError;
+    float convertMs = 0.0f;
+    std::uint32_t h264Frames = 0;
+    std::uint32_t h264LastOutputId = 0;
+    std::uint32_t h264SubmitCount = 0;
+    int h264InFlight = 0;
+    std::int64_t h264LastSubmitMs = 0;
+    std::int64_t h264LastDrainMs = 0;
+    bool h264LastSubmitOk = false;
+    std::int64_t lastSpuSendMs = 0;
 
     // Transferencia opcional de .sav al salir.
     bool saveSending = false;
@@ -340,6 +475,8 @@ struct OfflineHostSession::GuestSlot {
     std::uint16_t saveNextIndex = 0;
     std::uint16_t saveTotalChunks = 0;
     std::int64_t saveLastSendMs = 0;
+    std::int64_t saveDeadlineMs = 0; // sin ningun SaveAck antes de esto => abortar transferencia
+    std::int64_t kfRetryMs = 500;    // intervalo actual de reenvio de keyframe (backoff si no hay ACK)
 
     std::int64_t lastPingMs = 0;
     std::uint32_t pingNonce = 0;
@@ -348,26 +485,61 @@ struct OfflineHostSession::GuestSlot {
     float rttMs = 0.0f;
     std::uint32_t sentFramesWindow = 0;
     std::uint64_t sentBytesWindow = 0;
+    std::uint32_t attemptedFragWindow = 0;
+    std::uint32_t failedFragWindow = 0;
     std::int64_t metricsWindowMs = 0;
     float fps = 0.0f;
     float kbps = 0.0f;
+    float sendLossPercent = 0.0f;
     std::atomic<std::uint32_t> skippedFrames{0};
     std::uint32_t dirtyTilesLast = 0;
     std::atomic<std::int64_t> lastEncodeUs{0};
 
-    void AllocateBuffers() {
-        capture565.resize(kFrameBytes);
-        pending565.resize(kFrameBytes);
-        encode565.resize(kFrameBytes);
-        base565.resize(kFrameBytes);
-        rawPayload.reserve(kMaxDeltaRawSize);
-        wirePayload.reserve(Lz4CompressBound(kMaxDeltaRawSize));
+    void EnsureBgraBuffers() {
+        if (captureBgra.size() != kFrameBytes * 2) captureBgra.resize(kFrameBytes * 2);
+        if (pendingBgra.size() != kFrameBytes * 2) pendingBgra.resize(kFrameBytes * 2);
+        if (encodeBgra.size() != kFrameBytes * 2) encodeBgra.resize(kFrameBytes * 2);
+    }
+
+    void Ensure565Buffers() {
+        if (capture565.size() != kFrameBytes) capture565.resize(kFrameBytes);
+        if (pending565.size() != kFrameBytes) pending565.resize(kFrameBytes);
+        if (encode565.size() != kFrameBytes) encode565.resize(kFrameBytes);
+        if (base565.size() != kFrameBytes) base565.resize(kFrameBytes);
+        if (rawPayload.capacity() < kMaxDeltaRawSize) rawPayload.reserve(kMaxDeltaRawSize);
+        if (wirePayload.capacity() < Lz4CompressBound(kMaxDeltaRawSize)) {
+            wirePayload.reserve(Lz4CompressBound(kMaxDeltaRawSize));
+        }
+    }
+
+    void FreeBuffers() {
+        capture565.clear(); capture565.shrink_to_fit();
+        pending565.clear(); pending565.shrink_to_fit();
+        encode565.clear(); encode565.shrink_to_fit();
+        base565.clear(); base565.shrink_to_fit();
+        captureBgra.clear(); captureBgra.shrink_to_fit();
+        pendingBgra.clear(); pendingBgra.shrink_to_fit();
+        encodeBgra.clear(); encodeBgra.shrink_to_fit();
+        rawPayload.clear(); rawPayload.shrink_to_fit();
+        wirePayload.clear(); wirePayload.shrink_to_fit();
+        nv12.clear(); nv12.shrink_to_fit();
+        for (auto& r : repair) {
+            r.valid = false;
+            r.wire.clear();
+            r.wire.shrink_to_fit();
+        }
+        for (auto& p : h264Pkts) {
+            p.data.clear();
+            p.data.shrink_to_fit();
+        }
     }
 
     void ResetClientState() {
+        h264Encoder.Close();
         occupied.store(false, std::memory_order_release);
         ready.store(false, std::memory_order_release);
         clientIp.clear();
+        clientName.clear();
         clientNonce = 0;
         lastInputSeq = 0;
         lastAckVideo.store(0, std::memory_order_release);
@@ -379,13 +551,69 @@ struct OfflineHostSession::GuestSlot {
         adpcmState = {};
         forceKeyframe.store(true, std::memory_order_release);
         hasPendingFrame.store(false, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lk(captureMutex);
+            pendingIsBgra = false;
+        }
+        encodeIsBgra = false;
         saveSending = false;
         saveWire.clear();
+        saveWire.shrink_to_fit();
+        saveDeadlineMs = 0;
+        kfRetryMs = 500;
+        resumeToken = 0; // el jugador que se fue ya no puede reanudar con su token
         fps = 0.0f;
         kbps = 0.0f;
         rttMs = 0.0f;
+        h264Wanted.store(false, std::memory_order_release);
+        h264Enabled = false;
+        h264OpenTried = false;
+        h264PendingIdr = true;
+        videoFallback.store(false, std::memory_order_release);
+        encoderName.clear();
+        videoError.clear();
+        convertMs = 0.0f;
+        h264Frames = 0;
+        h264LastOutputId = 0;
+        h264SubmitCount = 0;
+        h264InFlight = 0;
+        h264LastSubmitMs = 0;
+        h264LastDrainMs = 0;
+        h264LastSubmitOk = false;
+        lastSpuSendMs = 0;
+        audioFallback = false;
+        for (auto& r : repair) {
+            r.valid = false;
+            r.wire.clear();
+            r.wire.shrink_to_fit();
+        }
     }
 };
+
+Config MakeGuestEmulatorConfig(const Config& baseEmuConfig, const std::string& dataDir,
+                               int slotId, int guestCount, bool delegateAudioSpu) noexcept {
+    Config gCfg = baseEmuConfig;
+    gCfg.dataDir = dataDir;
+    gCfg.headlessGuest = true;
+    gCfg.adaptivePerformance = false;
+    gCfg.disablePostProcess = false;
+    gCfg.delegateAudioSpu = delegateAudioSpu;
+    gCfg.guestIndex = slotId;
+    gCfg.lowMemGuest = (guestCount >= 3 || sizeof(void*) == 4);
+    // Compartir render 3D en hilo aparte para 1-2 invitados (evita estrangular ARM9+3D en 1 core)
+    // independientemente de la configuracion local del Host o del cliente.
+    gCfg.threadedRender = (guestCount <= 2) && !gCfg.lowMemGuest;
+    gCfg.disableEdgeMarking = true;
+    gCfg.depth16Bit = true;
+    gCfg.audioInterpolation = 1; // Linear: audio limpio con coste minimo
+    gCfg.audioBitDepth = 2;      // 16-bit limpio (evita aspereza de 10-bit sobre ADPCM)
+    gCfg.micSource = MicSource::kSilence;
+    gCfg.firmwareUsername = "P" + std::to_string(slotId + 1);
+    // Skip automatico (max 1) mantiene velocidad 100% real y sync Ni-Fi si el SoC se satura.
+    gCfg.frameSkipMode = FrameSkipMode::kAutomatic;
+    gCfg.maxConsecutiveFrameSkips = 1;
+    return gCfg;
+}
 
 OfflineHostSession::OfflineHostSession() = default;
 
@@ -431,7 +659,8 @@ bool OfflineHostSession::Start(Emulator* hostEmulator, const Config& cfg, std::s
         return false;
     }
 
-    roomId_ = Random64();
+    // 63 bits positivos: evita overflow en parsers JSON con Long con signo (JVM/Kotlin).
+    roomId_ = Random64() & 0x7FFFFFFFFFFFFFFFULL;
     if (roomId_ == 0) roomId_ = 1;
     session_ = static_cast<std::uint32_t>(Random64() & 0xFFFFFFFFu);
     if (session_ == 0) session_ = 1;
@@ -443,75 +672,53 @@ bool OfflineHostSession::Start(Emulator* hostEmulator, const Config& cfg, std::s
     hostEmu_->SetNiFiHub(hub_.get(), 0);
     hub_->SetSlotActive(0, true);
 
-    const std::string romStem = MakeSaveStem(cfg_.romName);
     const std::string slotSaveDir = cfg_.saveDir + "/mp_slots";
     ::mkdir(slotSaveDir.c_str(), 0700);
 
-    // Instanciar EXACTAMENTE cfg_.guestCount invitados (cero pre-asignacion de slots no elegidos).
+    // Reservar exactamente cfg_.guestCount ranuras vacias; los emuladores y buffers
+    // se cargan al unirse cada cliente con su nombre real del sistema (ahorra RAM en espera).
     guests_.reserve(static_cast<std::size_t>(cfg_.guestCount));
     for (int i = 0; i < cfg_.guestCount; ++i) {
-        const int slotId = i + 1;
         auto slot = std::make_unique<GuestSlot>();
-        slot->slot = slotId;
-        slot->AllocateBuffers();
-
-        penguinds::Config gCfg = cfg_.baseEmuConfig;
-        gCfg.dataDir = cfg_.dataDir;
-        gCfg.headlessGuest = true;
-        gCfg.adaptivePerformance = false;
-        gCfg.disablePostProcess = false;
-        gCfg.delegateAudioSpu = cfg_.delegateAudioSpu;
-        gCfg.guestIndex = slotId;
-        gCfg.lowMemGuest = (cfg_.guestCount >= 3 || sizeof(void*) == 4);
-        gCfg.threadedRender = false;
-        gCfg.disableEdgeMarking = true;
-        gCfg.depth16Bit = true;
-        gCfg.audioInterpolation = 1; // Linear: audio limpio con coste minimo
-        gCfg.audioBitDepth = 2;      // 16-bit limpio (evita aspereza de 10-bit sobre ADPCM)
-        gCfg.micSource = MicSource::kSilence;
-        gCfg.firmwareUsername = "P" + std::to_string(slotId + 1);
-        gCfg.frameSkipMode = FrameSkipMode::kNone;
-        gCfg.maxConsecutiveFrameSkips = 0;
-
-        slot->emu = std::make_unique<Emulator>(gCfg);
-        slot->emu->SetNiFiHub(hub_.get(), slotId);
-        hub_->SetSlotActive(slotId, false);
-
-        const std::string slotSavePath = slotSaveDir + "/" + romStem + "_p" + std::to_string(slotId + 1) + ".sav";
-        RomBuffer sharedBuf = MakeSharedRomBuffer(cfg_.sharedRom, cfg_.romSize);
-        std::string loadErr;
-        if (!slot->emu->LoadRom(std::move(sharedBuf), cfg_.romSize, cfg_.romName, slotSavePath, loadErr)) {
-            error = "Error cargando invitado P" + std::to_string(slotId + 1) + ": " + loadErr;
-            Stop();
-            return false;
-        }
-        slot->emu->SetAudioActive(!cfg_.delegateAudioSpu, static_cast<int>(kAudioBlockFrames));
-
-        GuestSlot* slotRaw = slot.get();
-        slot->emu->SetFrameCallback([this, slotRaw](const std::uint32_t* top, const std::uint32_t* bottom) {
-            if (!slotRaw->ready.load(std::memory_order_acquire)) return;
-            const std::uint32_t ack = slotRaw->lastAckVideo.load(std::memory_order_acquire);
-            const std::uint32_t kfId = slotRaw->lastKeyframeFrameId.load(std::memory_order_acquire);
-            const std::uint32_t nextId = slotRaw->nextFrameId.load(std::memory_order_relaxed);
-            const std::uint32_t latest = nextId > 1 ? nextId - 1 : 0;
-            const std::uint32_t unacked = latest > ack ? latest - ack : 0;
-            // No activar skip agresivo mientras el cliente aun espera el Keyframe inicial.
-            if (cfg_.adaptiveGuestSkip && kfId > 0 && ack >= kfId && unacked >= 8) {
-                slotRaw->skippedFrames.fetch_add(1, std::memory_order_relaxed);
-                slotRaw->emu->SetClientSkipRequest(true);
-                return;
-            }
-            if (slotRaw->captureMutex.try_lock()) {
-                PackFramebuffersTo565(top, bottom, slotRaw->capture565.data());
-                slotRaw->capture565.swap(slotRaw->pending565);
-                slotRaw->hasPendingFrame.store(true, std::memory_order_release);
-                slotRaw->captureMutex.unlock();
-            } else {
-                slotRaw->skippedFrames.fetch_add(1, std::memory_order_relaxed);
-            }
-        });
-
+        slot->slot = i + 1;
+        hub_->SetSlotActive(slot->slot, false);
         guests_.push_back(std::move(slot));
+    }
+
+    const int autoBitrateKbps = SelectDefaultHostBitrateKbps(cfg_.guestCount);
+    const int fastCores = GetFastCoreCount();
+    const bool constrainedHost = (fastCores > 0 && fastCores <= 2) || cfg_.guestCount >= 2;
+    hostEmu_->SetHostMultiplayerBoost(constrainedHost);
+    currentBitrateKbps_ = cfg_.initialBitrateKbps > 0
+        ? cfg_.initialBitrateKbps
+        : autoBitrateKbps;
+    GovernorConfig govCfg{};
+    if (constrainedHost && cfg_.initialBitrateKbps <= 0) {
+        govCfg.bitrateSteps[0] = 2600;
+        govCfg.bitrateSteps[1] = 2100;
+        govCfg.bitrateSteps[2] = 1600;
+        govCfg.bitrateSteps[3] = 1200;
+    } else {
+        govCfg.bitrateSteps[0] = std::max(currentBitrateKbps_, 3600);
+        govCfg.bitrateSteps[1] = 3000;
+        govCfg.bitrateSteps[2] = 2400;
+        govCfg.bitrateSteps[3] = 1800;
+    }
+    // Evita degradar bitrate o cerrar entradas por micro-picos de arranque o jitter breve.
+    govCfg.thresholds.minFps = 50.0f;
+    govCfg.thresholds.maxFrameP95Ms = 22.0f;
+    governor_.Configure(govCfg);
+    acceptJoins_.store(true, std::memory_order_release);
+    lastGuestJoinMs_.store(NowMs(), std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> elk(eventsMutex_);
+        pendingEvents_.clear();
+    }
+    {
+        const float initHeadroom = -1.0f;
+        std::uint32_t bits = 0;
+        std::memcpy(&bits, &initHeadroom, sizeof(bits));
+        thermalHeadroomBits_.store(static_cast<int>(bits), std::memory_order_release);
     }
 
     running_.store(true, std::memory_order_release);
@@ -536,6 +743,11 @@ bool OfflineHostSession::Start(Emulator* hostEmulator, const Config& cfg, std::s
         cachedStatus_.adaptiveGuestSkip = cfg_.adaptiveGuestSkip;
         cachedStatus_.localIp = localIp_;
         cachedStatus_.romName = cfg_.romName;
+        cachedStatus_.acceptJoins = true;
+        cachedStatus_.governorLoadStage = 0;
+        cachedStatus_.governorBitrateKbps = currentBitrateKbps_;
+        cachedStatus_.governorLastNotice.clear();
+        cachedStatus_.governorLastNoticeEs.clear();
         cachedStatus_.lastError.clear();
         cachedStatus_.slots.resize(guests_.size());
         for (std::size_t i = 0; i < guests_.size(); ++i) {
@@ -556,6 +768,7 @@ void OfflineHostSession::Stop() {
         BroadcastRoomClose();
     }
     if (netThread_.joinable()) netThread_.join();
+    if (hub_) hub_->Shutdown();
     for (auto& g : guests_) {
         if (g && g->emu) {
             g->emu->SetFrameCallback(nullptr);
@@ -566,6 +779,7 @@ void OfflineHostSession::Stop() {
     }
     guests_.clear();
     if (hostEmu_) {
+        hostEmu_->SetHostMultiplayerBoost(false);
         hostEmu_->SetNiFiHub(nullptr, 0);
         hostEmu_ = nullptr;
     }
@@ -583,12 +797,131 @@ HostRoomStatus OfflineHostSession::GetStatus() const {
     return cachedStatus_;
 }
 
+void OfflineHostSession::UpdateThermalStatus(int thermalStatus, float thermalHeadroom) noexcept {
+    thermalStatusHint_.store(thermalStatus, std::memory_order_release);
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &thermalHeadroom, sizeof(bits));
+    thermalHeadroomBits_.store(static_cast<int>(bits), std::memory_order_release);
+}
+
+std::vector<GovernorEvent> OfflineHostSession::DrainSessionEvents() {
+    std::lock_guard<std::mutex> lk(eventsMutex_);
+    std::vector<GovernorEvent> out;
+    out.swap(pendingEvents_);
+    return out;
+}
+
+bool OfflineHostSession::EnsureGuestLoaded(GuestSlot& slot) {
+#if defined(__linux__) || defined(__ANDROID__)
+    const std::string desiredName = slot.clientName.empty()
+        ? ("P" + std::to_string(slot.slot + 1))
+        : slot.clientName;
+    if (slot.h264Wanted.load(std::memory_order_acquire) &&
+        !slot.videoFallback.load(std::memory_order_acquire)) {
+        slot.EnsureBgraBuffers();
+    } else {
+        slot.Ensure565Buffers();
+    }
+    if (slot.emu && slot.loadedName == desiredName) return true;
+
+    if (slot.emu) {
+        slot.emu->SetFrameCallback(nullptr);
+        slot.emu->FlushSave();
+        slot.emu->Stop();
+        slot.emu->SetNiFiHub(nullptr, 0);
+        slot.emu.reset();
+        slot.emuStarted = false;
+    }
+
+    penguinds::Config gCfg = penguinds::MakeGuestEmulatorConfig(
+        cfg_.baseEmuConfig, cfg_.dataDir, slot.slot, cfg_.guestCount, cfg_.delegateAudioSpu);
+    gCfg.firmwareUsername = desiredName;
+    gCfg.firmwareLanguage = std::clamp(slot.clientLang, 0, 5);
+    gCfg.firmwareFavoriteColor = std::clamp(slot.clientFavColor, 0, 15);
+    gCfg.firmwareBirthdayMonth = std::clamp(slot.clientBirthMonth, 1, 12);
+    gCfg.firmwareBirthdayDay = std::clamp(slot.clientBirthDay, 1, 31);
+    // Politica estricta del Host: las preferencias de render/skip del cliente (JoinReqBody) no deben
+    // sobrescribir la emulacion del invitado ni degradar FPS del Host o de la sala.
+    // Se mantienen los campos en el protocolo por compatibilidad con v5.
+    gCfg.threadedRender = (cfg_.guestCount <= 2) && !gCfg.lowMemGuest;
+    gCfg.disableEdgeMarking = true;
+    gCfg.depth16Bit = true;
+    gCfg.frameSkipMode = FrameSkipMode::kAutomatic;
+    gCfg.maxConsecutiveFrameSkips = 1;
+
+    slot.emu = std::make_unique<Emulator>(gCfg);
+    slot.emu->SetNiFiHub(hub_.get(), slot.slot);
+
+    const std::string romStem = MakeSaveStem(cfg_.romName);
+    const std::string slotSaveDir = cfg_.saveDir + "/mp_slots";
+    const std::string slotSavePath = slotSaveDir + "/" + romStem + "_p" + std::to_string(slot.slot + 1) + ".sav";
+    RomBuffer sharedBuf = MakeSharedRomBuffer(cfg_.sharedRom, cfg_.romSize);
+    std::string loadErr;
+    if (!slot.emu->LoadRom(std::move(sharedBuf), cfg_.romSize, cfg_.romName, slotSavePath, loadErr)) {
+        MP_LOGE("Error cargando invitado %s (slot %d): %s", desiredName.c_str(), slot.slot, loadErr.c_str());
+        slot.emu.reset();
+        slot.loadedName.clear();
+        return false;
+    }
+    slot.emu->SetAudioActive(!cfg_.delegateAudioSpu, static_cast<int>(kAudioBlockFrames));
+    GuestSlot* slotRaw = &slot;
+    slot.emu->SetFrameCallback([this, slotRaw](const std::uint32_t* top, const std::uint32_t* bottom) {
+        if (!slotRaw->ready.load(std::memory_order_acquire)) return;
+        const std::uint32_t ack = slotRaw->lastAckVideo.load(std::memory_order_acquire);
+        const std::uint32_t kfId = slotRaw->lastKeyframeFrameId.load(std::memory_order_acquire);
+        const std::uint32_t nextId = slotRaw->nextFrameId.load(std::memory_order_relaxed);
+        const std::uint32_t latest = nextId > 1 ? nextId - 1 : 0;
+        const std::uint32_t unacked = latest > ack ? latest - ack : 0;
+        if (cfg_.adaptiveGuestSkip && kfId > 0 && ack >= kfId && unacked >= 24) {
+            slotRaw->skippedFrames.fetch_add(1, std::memory_order_relaxed);
+            slotRaw->emu->SetClientSkipRequest(true);
+            return;
+        }
+        if (slotRaw->captureMutex.try_lock()) {
+            if (top && bottom &&
+                slotRaw->h264Wanted.load(std::memory_order_acquire) &&
+                !slotRaw->videoFallback.load(std::memory_order_acquire) &&
+                slotRaw->captureBgra.size() == kFrameBytes * 2 &&
+                slotRaw->pendingBgra.size() == kFrameBytes * 2) {
+                std::memcpy(slotRaw->captureBgra.data(), top, kFrameBytes);
+                std::memcpy(slotRaw->captureBgra.data() + kFrameBytes, bottom, kFrameBytes);
+                slotRaw->captureBgra.swap(slotRaw->pendingBgra);
+                slotRaw->pendingIsBgra = true;
+            } else if (slotRaw->capture565.size() == kFrameBytes &&
+                       slotRaw->pending565.size() == kFrameBytes) {
+                PackFramebuffersTo565(top, bottom, slotRaw->capture565.data());
+                slotRaw->capture565.swap(slotRaw->pending565);
+                slotRaw->pendingIsBgra = false;
+            }
+            slotRaw->hasPendingFrame.store(true, std::memory_order_release);
+            slotRaw->captureMutex.unlock();
+        } else {
+            slotRaw->skippedFrames.fetch_add(1, std::memory_order_relaxed);
+        }
+    });
+    slot.loadedName = desiredName;
+    slot.emuStarted = false;
+    MP_LOGI("Host: invitado slot %d listo con nombre '%s'", slot.slot, desiredName.c_str());
+    return true;
+#else
+    (void)slot;
+    return false;
+#endif
+}
+
 void OfflineHostSession::BroadcastRoomClose() {
 #if defined(__linux__) || defined(__ANDROID__)
-    for (auto& g : guests_) {
-        if (g->occupied.load(std::memory_order_acquire)) {
-            SendHeaderOnly(controlSock_, g->ctrlAddr, PacketType::RoomClose, 0, session_, ++ctrlSeq_);
+    // Reenviar RoomClose 3 veces para que una perdida UDP no deje al cliente congelado.
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        bool any = false;
+        for (auto& g : guests_) {
+            if (g->occupied.load(std::memory_order_acquire)) {
+                SendHeaderOnly(controlSock_, g->ctrlAddr, PacketType::RoomClose, 0, session_, ++ctrlSeq_);
+                any = true;
+            }
         }
+        if (!any) break;
+        if (attempt < 2) std::this_thread::sleep_for(std::chrono::milliseconds(15));
     }
 #endif
 }
@@ -604,6 +937,9 @@ void OfflineHostSession::HandleControlPacket(const std::uint8_t* data, std::size
     if (type == PacketType::Discover && h.bodySize == sizeof(DiscoverBody)) {
         DiscoverBody req{};
         std::memcpy(&req, data + sizeof(PacketHeader), sizeof(req));
+        // No mezclar versiones de protocolo en la misma sala.
+        if (req.version != kVersion) return;
+        if (!acceptJoins_.load(std::memory_order_acquire) && req.roomId == 0) return;
         std::uint16_t freeMask = 0;
         for (const auto& g : guests_) {
             if (!g->occupied.load(std::memory_order_acquire)) {
@@ -622,17 +958,40 @@ void OfflineHostSession::HandleControlPacket(const std::uint8_t* data, std::size
         offer.mediaPort = cfg_.mediaPort;
         offer.profile = static_cast<std::uint8_t>(cfg_.profile);
         offer.flags = kOfferResume;
+        CopyPlayerName(offer.hostName, cfg_.hostName.empty() ? "Host" : cfg_.hostName);
         SendControl(controlSock_, src, PacketType::Offer, 0, session_, ++ctrlSeq_, offer);
         return;
     }
 
     if (type == PacketType::JoinReq) {
         JoinReqBody req{};
-        if (!ValidateJoinReqBody(data, len, req)) return;
-        if (req.roomId != 0 && req.roomId != roomId_) return;
+        if (!ValidateJoinReqBody(data, len, req)) {
+            MP_LOGE("Host: JoinReq invalido desde %s (len=%zu)", AddrToIp(src).c_str(), len);
+            return;
+        }
+        if (req.roomId != 0 && req.roomId != roomId_) {
+            MP_LOGE("Host: JoinReq roomId distinto desde %s (req=%llu != host=%llu)",
+                    AddrToIp(src).c_str(),
+                    static_cast<unsigned long long>(req.roomId),
+                    static_cast<unsigned long long>(roomId_));
+            return;
+        }
 
+        // Idempotencia: un JoinReq repetido del mismo cliente (se perdio o llego tarde el
+        // JoinAccept) reutiliza su slot. Antes consumia otro slot y la sala quedaba "llena".
         GuestSlot* chosen = nullptr;
-        if (req.requestedSlot >= 1 && req.requestedSlot <= guests_.size()) {
+        bool alreadyJoined = false;
+        for (auto& g : guests_) {
+            if (g->occupied.load(std::memory_order_acquire) &&
+                g->clientNonce == req.clientNonce &&
+                g->ctrlAddr.sin_addr.s_addr == src.sin_addr.s_addr &&
+                g->ctrlAddr.sin_port == src.sin_port) {
+                chosen = g.get();
+                alreadyJoined = true;
+                break;
+            }
+        }
+        if (!chosen && req.requestedSlot >= 1 && req.requestedSlot <= guests_.size()) {
             auto& candidate = guests_[req.requestedSlot - 1];
             if (!candidate->occupied.load(std::memory_order_acquire)) chosen = candidate.get();
         }
@@ -644,24 +1003,56 @@ void OfflineHostSession::HandleControlPacket(const std::uint8_t* data, std::size
                 }
             }
         }
-        if (!chosen) {
+        if (!chosen && !alreadyJoined) {
             ErrorBody err{};
             err.code = 1;
             std::strncpy(err.message, "Sala llena", sizeof(err.message) - 1);
             SendControl(controlSock_, src, PacketType::Error, 0, session_, ++ctrlSeq_, err);
             return;
         }
+        if (!alreadyJoined && !acceptJoins_.load(std::memory_order_acquire)) {
+            ErrorBody err{};
+            err.code = 2;
+            std::strncpy(err.message, "Sala cerrada por carga", sizeof(err.message) - 1);
+            SendControl(controlSock_, src, PacketType::Error, 0, session_, ++ctrlSeq_, err);
+            return;
+        }
 
-        chosen->ResetClientState();
-        chosen->occupied.store(true, std::memory_order_release);
-        chosen->clientNonce = req.clientNonce;
-        chosen->resumeToken = Random64();
-        chosen->capabilities = req.capabilities;
-        chosen->clientMediaPort = req.mediaPort;
-        chosen->ctrlAddr = src;
-        chosen->mediaAddr = src;
-        chosen->mediaAddr.sin_port = htons(req.mediaPort);
-        chosen->clientIp = AddrToIp(src);
+        if (!alreadyJoined) {
+            chosen->ResetClientState();
+            chosen->occupied.store(true, std::memory_order_release);
+            chosen->clientNonce = req.clientNonce;
+            chosen->resumeToken = Random64();
+            chosen->capabilities = req.capabilities;
+            chosen->h264Wanted.store((req.capabilities & kCapH264) != 0, std::memory_order_release);
+            chosen->h264PendingIdr = true;
+            chosen->clientMediaPort = req.mediaPort;
+            chosen->ctrlAddr = src;
+            chosen->mediaAddr = src;
+            chosen->mediaAddr.sin_port = htons(req.mediaPort);
+            chosen->clientIp = AddrToIp(src);
+            chosen->clientName = ReadPlayerName(
+                req.playerName, "P" + std::to_string(chosen->slot + 1));
+            chosen->clientLang = std::clamp<int>(req.firmwareLanguage, 0, 5);
+            chosen->clientFavColor = std::clamp<int>(req.firmwareFavoriteColor, 0, 15);
+            chosen->clientBirthMonth = std::clamp<int>(req.firmwareBirthdayMonth, 1, 12);
+            chosen->clientBirthDay = std::clamp<int>(req.firmwareBirthdayDay, 1, 31);
+            chosen->clientThreadedRender = (req.videoFlags & 0x01u) != 0;
+            chosen->clientEdgeMarking = (req.videoFlags & 0x02u) != 0;
+            chosen->clientDepth16Bit = (req.videoFlags & 0x04u) != 0;
+            chosen->clientFrameSkipMode = std::clamp<int>(req.frameSkipMode, 0, 2);
+            chosen->clientMaxFrameSkips = std::clamp<int>(req.maxFrameSkips, 0, 9);
+            lastGuestJoinMs_.store(nowMs, std::memory_order_release);
+            if (!EnsureGuestLoaded(*chosen)) {
+                chosen->ResetClientState();
+                chosen->FreeBuffers();
+                ErrorBody err{};
+                err.code = 4;
+                std::strncpy(err.message, "Error al cargar ROM invitado", sizeof(err.message) - 1);
+                SendControl(controlSock_, src, PacketType::Error, 0, session_, ++ctrlSeq_, err);
+                return;
+            }
+        }
         chosen->lastRxMs = nowMs;
 
         JoinAcceptBody acc{};
@@ -670,11 +1061,12 @@ void OfflineHostSession::HandleControlPacket(const std::uint8_t* data, std::size
         acc.clientNonce = req.clientNonce;
         acc.resumeToken = chosen->resumeToken;
         acc.keyframeMs = static_cast<std::uint16_t>(cfg_.keyframeMs);
-        acc.maxClientKbps = static_cast<std::uint16_t>(cfg_.profile == kProfileFull ? 3200 : (cfg_.profile == kProfileSquad ? 2000 : 1200));
+        acc.maxClientKbps = static_cast<std::uint16_t>(std::max(currentBitrateKbps_, 1200));
         acc.slot = static_cast<std::uint8_t>(chosen->slot);
         acc.profile = static_cast<std::uint8_t>(cfg_.profile);
         acc.audioCodec = static_cast<std::uint8_t>(cfg_.delegateAudioSpu ? AudioCodec::ClientSpu : AudioCodec::PcmAdpcm);
         acc.flags = kOfferResume;
+        CopyPlayerName(acc.hostName, cfg_.hostName.empty() ? "Host" : cfg_.hostName);
         SendControl(controlSock_, src, PacketType::JoinAccept, static_cast<std::uint8_t>(chosen->slot), session_, ++ctrlSeq_, acc);
         return;
     }
@@ -697,6 +1089,7 @@ void OfflineHostSession::HandleControlPacket(const std::uint8_t* data, std::size
         g.ready.store(true, std::memory_order_release);
         g.forceKeyframe.store(true, std::memory_order_release);
         if (hub_) hub_->SetSlotActive(g.slot, true);
+        if (!g.emu) EnsureGuestLoaded(g);
         if (!g.emuStarted && g.emu) {
             g.emu->Start();
             g.emuStarted = true;
@@ -726,8 +1119,18 @@ void OfflineHostSession::HandleControlPacket(const std::uint8_t* data, std::size
         if (!wasReady) {
             g.forceKeyframe.store(true, std::memory_order_release);
             g.adpcmState = {};
+            // Cliente nuevo/reconectado: cerrar encoder y garantizar un IDR fresco.
+            g.h264Encoder.Close();
+            g.h264Enabled = false;
+            g.h264OpenTried = false;
+            g.h264PendingIdr = true;
+            g.videoFallback.store(false, std::memory_order_release);
+            g.videoError.clear();
+            g.h264LastOutputId = 0;
+            g.h264SubmitCount = 0;
         }
         if (hub_) hub_->SetSlotActive(g.slot, true);
+        if (!g.emu) EnsureGuestLoaded(g);
         if (!g.emuStarted && g.emu) {
             g.emu->Start();
             g.emuStarted = true;
@@ -745,7 +1148,30 @@ void OfflineHostSession::HandleControlPacket(const std::uint8_t* data, std::size
         start.readyMask = readyMask;
         SendControl(controlSock_, src, PacketType::Start, static_cast<std::uint8_t>(g.slot), session_, ++ctrlSeq_, start);
         if (!wasReady) {
-            MP_LOGI("Invitado P%d conectado desde %s", g.slot + 1, g.clientIp.c_str());
+            const std::string gName = g.clientName.empty()
+                ? ("P" + std::to_string(g.slot + 1))
+                : g.clientName;
+            MP_LOGI("Invitado '%s' (P%d) conectado desde %s",
+                    gName.c_str(), g.slot + 1, g.clientIp.c_str());
+        }
+        return;
+    }
+
+    if (type == PacketType::VideoFallback) {
+        FallbackBody fb{};
+        if (ValidateFallbackBody(data, len, fb)) {
+            MP_LOGI("Invitado P%d pidio fallback de video (lastId=%u reason=%u)",
+                    g.slot + 1, fb.lastId, fb.reason);
+            DisableH264(g, "Cliente pidio fallback de video");
+        }
+        return;
+    }
+    if (type == PacketType::AudioFallback) {
+        FallbackBody fb{};
+        if (ValidateFallbackBody(data, len, fb)) {
+            MP_LOGI("Invitado P%d pidio fallback de audio (lastId=%u reason=%u)",
+                    g.slot + 1, fb.lastId, fb.reason);
+            g.audioFallback = true;
         }
         return;
     }
@@ -769,6 +1195,11 @@ void OfflineHostSession::HandleControlPacket(const std::uint8_t* data, std::size
         return;
     }
 
+    if (type == PacketType::Nack) {
+        NackBody nack{};
+        if (ValidateNackBody(data, len, nack)) ResendFragments(g, nack);
+        return;
+    }
     if (type == PacketType::KeyframeReq) {
         g.forceKeyframe.store(true, std::memory_order_release);
         return;
@@ -777,6 +1208,7 @@ void OfflineHostSession::HandleControlPacket(const std::uint8_t* data, std::size
     if (type == PacketType::SaveAck) {
         SaveAckBody ack{};
         if (ValidateSaveAckBody(data, len, ack) && g.saveSending && ack.saveId == g.saveId) {
+            g.saveDeadlineMs = nowMs + kSaveStallMs;
             if (ack.nextExpected >= g.saveTotalChunks) {
                 SaveEndBody end{};
                 end.saveId = g.saveId;
@@ -795,6 +1227,8 @@ void OfflineHostSession::HandleControlPacket(const std::uint8_t* data, std::size
     }
 
     if (type == PacketType::Leave) {
+        // Leave se reenvia varias veces: ignorar los repetidos si el slot ya se libero o ya guarda.
+        if (!g.occupied.load(std::memory_order_acquire) || g.saveSending) return;
         bool wantSave = false;
         if (h.bodySize == sizeof(LeaveBody)) {
             LeaveBody lb{};
@@ -817,6 +1251,43 @@ void OfflineHostSession::HandleControlPacket(const std::uint8_t* data, std::size
     }
 #else
     (void)data; (void)len; (void)addrPtr;
+#endif
+}
+
+// Reenvia solo los fragmentos pedidos de un frame reciente. Si el frame ya salio de la ventana,
+// no se responde: el cliente pedira keyframe cuando expire su retencion.
+void OfflineHostSession::ResendFragments(GuestSlot& g, const NackBody& nack) {
+#if defined(__linux__) || defined(__ANDROID__)
+    RepairEntry& rep = g.repair[nack.frameId % kRepairRing];
+    if (!rep.valid || rep.frameId != nack.frameId || rep.fragCount != nack.fragCount) return;
+    for (std::size_t w = 0; w < 4; ++w) {
+        std::uint64_t bits = nack.missing[w];
+        while (bits) {
+            const unsigned b = static_cast<unsigned>(__builtin_ctzll(bits));
+            bits &= bits - 1;
+            const std::size_t idx = w * 64 + b;
+            if (idx >= rep.fragCount) break;
+            const std::size_t off = idx * kVideoFragData;
+            const std::size_t chunk = std::min(kVideoFragData, rep.wire.size() - off);
+            g.fragBuf.h = MakeHeader(rep.ptype, static_cast<std::uint8_t>(g.slot), session_,
+                                     static_cast<std::uint16_t>(idx), 28 + chunk);
+            g.fragBuf.frameId = rep.frameId;
+            g.fragBuf.baseFrameId = (rep.frameType == VideoFrameType::Keyframe) ? 0u : rep.baseFrameId;
+            g.fragBuf.wireSize = rep.wireSize;
+            g.fragBuf.rawSize = rep.rawSize;
+            g.fragBuf.crc32c = rep.crc32c;
+            g.fragBuf.fragIndex = static_cast<std::uint16_t>(idx);
+            g.fragBuf.fragCount = rep.fragCount;
+            g.fragBuf.frameType = rep.frameType;
+            g.fragBuf.codec = rep.codec;
+            g.fragBuf.reserved[0] = 0;
+            g.fragBuf.reserved[1] = 0;
+            std::memcpy(g.fragBuf.data, rep.wire.data() + off, chunk);
+            SendUdpRetry(mediaSock_, &g.fragBuf, 44 + chunk, g.mediaAddr);
+        }
+    }
+#else
+    (void)g; (void)nack;
 #endif
 }
 
@@ -851,9 +1322,284 @@ void OfflineHostSession::HandleMediaPacket(const std::uint8_t* data, std::size_t
 #endif
 }
 
+bool OfflineHostSession::EnsureH264Encoder(GuestSlot& slot) {
+#if defined(__linux__) || defined(__ANDROID__)
+    if (slot.h264Enabled && slot.h264Encoder.IsOpen()) return true;
+    if (slot.h264OpenTried) return false;
+    slot.h264OpenTried = true;
+    const int bitrateKbps = currentBitrateKbps_ > 0
+        ? currentBitrateKbps_
+        : SelectDefaultHostBitrateKbps(cfg_.guestCount);
+    std::string err;
+    if (!slot.h264Encoder.Open(kH264Width, kH264Height, 60, bitrateKbps, cfg_.preferredEncoderName, &err)) {
+        // Si el encoder preferido falla, intentar seleccion por tipo MIME antes de caer a Raw/Lz4.
+        if (cfg_.preferredEncoderName.empty() ||
+            !slot.h264Encoder.Open(kH264Width, kH264Height, 60, bitrateKbps, "", &err)) {
+            DisableH264(slot, err.empty() ? "No se pudo abrir encoder H.264" : err.c_str());
+            return false;
+        }
+    }
+    slot.h264Enabled = true;
+    slot.encoderName = slot.h264Encoder.CodecName();
+    if (slot.encoderName.empty()) slot.encoderName = "video/avc";
+    slot.h264PendingIdr = true;
+    slot.h264LastOutputId = 0;
+    slot.h264SubmitCount = 0;
+    slot.h264InFlight = 0;
+    slot.h264LastSubmitMs = 0;
+    slot.h264LastDrainMs = 0;
+    MP_LOGI("Host P%d encoder H.264 abierto: %s", slot.slot + 1, slot.encoderName.c_str());
+    return true;
+#else
+    (void)slot;
+    return false;
+#endif
+}
+
+void OfflineHostSession::DisableH264(GuestSlot& slot, const char* reason) {
+#if defined(__linux__) || defined(__ANDROID__)
+    slot.h264Encoder.Close();
+    slot.h264Enabled = false;
+    slot.h264OpenTried = true;
+    slot.h264PendingIdr = true;
+    const bool first = !slot.videoFallback.exchange(true, std::memory_order_acq_rel);
+    if (reason && *reason) slot.videoError = reason;
+    else if (slot.videoError.empty()) slot.videoError = "Fallback H.264";
+    slot.forceKeyframe.store(true, std::memory_order_release);
+    if (first && slot.occupied.load(std::memory_order_acquire)) {
+        FallbackBody fb{};
+        fb.lastId = slot.baseFrameId;
+        fb.reason = 1;
+        fb.reserved[0] = fb.reserved[1] = fb.reserved[2] = 0;
+        SendControl(controlSock_, slot.ctrlAddr, PacketType::VideoFallback,
+                    static_cast<std::uint8_t>(slot.slot), session_, ++ctrlSeq_, fb);
+        MP_LOGE("Host P%d H.264 desactivado, fallback a pipeline Raw/Lz4: %s",
+                slot.slot + 1, slot.videoError.c_str());
+    } else {
+        MP_LOGI("Host P%d H.264 desactivado: %s", slot.slot + 1, slot.videoError.c_str());
+    }
+#else
+    (void)slot; (void)reason;
+#endif
+}
+
+bool OfflineHostSession::SendEncodedVideoPayload(GuestSlot& slot, std::uint32_t frameId,
+                                                 bool isKeyframe, std::uint32_t baseFrameId,
+                                                 VideoCodec codec, const std::uint8_t* wire,
+                                                 std::size_t wireSize, std::uint32_t crc,
+                                                 std::uint32_t rawSize, std::uint32_t dirtyTiles) {
+#if defined(__linux__) || defined(__ANDROID__)
+    if (!wire || wireSize == 0) return false;
+    const std::uint16_t fragCount = static_cast<std::uint16_t>(
+        (wireSize + kVideoFragData - 1) / kVideoFragData);
+    if (fragCount == 0 || fragCount > kMaxFragmentCount) return false;
+
+    const PacketType ptype = isKeyframe ? PacketType::VideoKeyframe : PacketType::VideoDelta;
+    const VideoFrameType frameType = isKeyframe ? VideoFrameType::Keyframe : VideoFrameType::Delta;
+    const std::uint32_t effBase = isKeyframe ? 0u : baseFrameId;
+
+    RepairEntry& rep = slot.repair[frameId % kRepairRing];
+    rep.valid = true;
+    rep.frameId = frameId;
+    rep.baseFrameId = effBase;
+    rep.wireSize = static_cast<std::uint32_t>(wireSize);
+    rep.rawSize = rawSize;
+    rep.crc32c = crc;
+    rep.fragCount = fragCount;
+    rep.frameType = frameType;
+    rep.codec = codec;
+    rep.ptype = ptype;
+    rep.wire.assign(wire, wire + wireSize);
+
+    bool anySent = false;
+    for (std::uint16_t idx = 0; idx < fragCount; ++idx) {
+        const std::size_t off = static_cast<std::size_t>(idx) * kVideoFragData;
+        const std::size_t chunk = std::min(kVideoFragData, wireSize - off);
+        slot.fragBuf.h = MakeHeader(ptype, static_cast<std::uint8_t>(slot.slot), session_, idx + 1, 28 + chunk);
+        slot.fragBuf.frameId = frameId;
+        slot.fragBuf.baseFrameId = effBase;
+        slot.fragBuf.wireSize = static_cast<std::uint32_t>(wireSize);
+        slot.fragBuf.rawSize = rawSize;
+        slot.fragBuf.crc32c = crc;
+        slot.fragBuf.fragIndex = idx;
+        slot.fragBuf.fragCount = fragCount;
+        slot.fragBuf.frameType = frameType;
+        slot.fragBuf.codec = codec;
+        slot.fragBuf.reserved[0] = 0;
+        slot.fragBuf.reserved[1] = 0;
+        std::memcpy(slot.fragBuf.data, wire + off, chunk);
+        ++slot.attemptedFragWindow;
+        if (SendUdpRetry(mediaSock_, &slot.fragBuf, 44 + chunk, slot.mediaAddr)) {
+            anySent = true;
+            slot.sentBytesWindow += (44 + chunk);
+        } else {
+            ++slot.failedFragWindow;
+        }
+    }
+    if (isKeyframe) slot.lastKeyframeFrameId.store(frameId, std::memory_order_release);
+    slot.dirtyTilesLast = dirtyTiles;
+    return anySent;
+#else
+    (void)slot; (void)frameId; (void)isKeyframe; (void)baseFrameId; (void)codec;
+    (void)wire; (void)wireSize; (void)crc; (void)rawSize; (void)dirtyTiles;
+    return false;
+#endif
+}
+
+void OfflineHostSession::DrainH264Outputs(GuestSlot& slot) {
+#if defined(__linux__) || defined(__ANDROID__)
+    if (!slot.h264Enabled || !slot.h264Encoder.IsOpen()) return;
+    slot.h264LastDrainMs = NowMs();
+    for (int round = 0; round < 4; ++round) {
+        const std::size_t n = slot.h264Encoder.Drain(slot.h264Pkts.data(), slot.h264Pkts.size(), 0);
+        if (slot.h264Encoder.IsErrored()) {
+            DisableH264(slot, slot.h264Encoder.LastError().c_str());
+            return;
+        }
+        if (n == 0) break;
+        slot.h264InFlight = std::max(0, slot.h264InFlight - static_cast<int>(n));
+        for (std::size_t i = 0; i < n; ++i) {
+            HardwareH264Encoder::Packet& p = slot.h264Pkts[i];
+            if (p.data.empty()) continue;
+            const bool kf = p.keyframe || IsH264AccessUnitKeyframe(p.data.data(), p.data.size());
+            if (!kf && (slot.h264LastOutputId == 0 || slot.h264LastOutputId >= p.frameId)) {
+                // Sin base valida para un delta: forzar IDR en el siguiente frame.
+                slot.h264PendingIdr = true;
+                slot.forceKeyframe.store(true, std::memory_order_release);
+                continue;
+            }
+            const std::uint32_t base = kf ? 0u : slot.h264LastOutputId;
+            const std::uint32_t crc = Crc32c(p.data.data(), p.data.size());
+            const bool firstAu = (slot.h264Frames == 0);
+            if (SendEncodedVideoPayload(slot, p.frameId, kf, base, VideoCodec::H264,
+                                        p.data.data(), p.data.size(), crc,
+                                        static_cast<std::uint32_t>(p.data.size()), 0)) {
+                slot.h264LastOutputId = p.frameId;
+                ++slot.h264Frames;
+                if (firstAu) {
+                    MP_LOGI("Host P%d primer AU H.264 fid=%u kf=%d bytes=%zu encoder=%s",
+                            slot.slot + 1, p.frameId, kf ? 1 : 0, p.data.size(),
+                            slot.encoderName.c_str());
+                }
+            } else {
+                // Ningun fragmento salio: pedir IDR en el siguiente frame para no referenciar uno perdido.
+                slot.h264PendingIdr = true;
+            }
+        }
+        if (n < 4) break;
+    }
+#else
+    (void)slot;
+#endif
+}
+
+bool OfflineHostSession::SendVideoFrameH264(GuestSlot& slot, bool isKeyframe, std::uint32_t frameId) {
+#if defined(__linux__) || defined(__ANDROID__)
+    if (!slot.h264Wanted.load(std::memory_order_acquire) ||
+        slot.videoFallback.load(std::memory_order_acquire)) return false;
+    if (!EnsureH264Encoder(slot)) return false;
+
+    if (slot.h264InFlight > 0) {
+        DrainH264Outputs(slot);
+        if (!slot.h264Enabled) return false;
+    }
+
+    const bool needIdr = isKeyframe || slot.h264PendingIdr || slot.h264SubmitCount == 0;
+    if (needIdr) {
+        bool requested = slot.h264Encoder.RequestKeyframe();
+        if (!requested && slot.h264SubmitCount > 0) {
+            // API <31 (o codec sin request-sync-frame): reabrir encoder para garantizar IDR.
+            const int bitrateKbps = currentBitrateKbps_ > 0
+                ? currentBitrateKbps_
+                : SelectDefaultHostBitrateKbps(cfg_.guestCount);
+            std::string err;
+            slot.h264Encoder.Close();
+            if (!slot.h264Encoder.Open(kH264Width, kH264Height, 60, bitrateKbps, cfg_.preferredEncoderName, &err)) {
+                DisableH264(slot, err.empty() ? "No se pudo reabrir encoder H.264" : err.c_str());
+                return false;
+            }
+            slot.encoderName = slot.h264Encoder.CodecName();
+            if (slot.encoderName.empty()) slot.encoderName = "video/avc";
+            slot.h264LastOutputId = 0;
+            slot.h264SubmitCount = 0;
+            slot.h264InFlight = 0;
+            slot.h264LastSubmitMs = 0;
+            slot.h264LastDrainMs = 0;
+        }
+    }
+
+    auto submitDirect = [&]() -> bool {
+        if (slot.encodeIsBgra && slot.encodeBgra.size() == kFrameBytes * 2) {
+            return slot.h264Encoder.SubmitBgra(
+                reinterpret_cast<const std::uint32_t*>(slot.encodeBgra.data()),
+                kH264Width, kH264Height, frameId, false);
+        }
+        return slot.h264Encoder.SubmitRgb565(
+            slot.encode565.data(), kH264Width, kH264Height, frameId, false);
+    };
+
+    slot.h264LastSubmitOk = false;
+    const auto convStart = NowNs();
+    if (!submitDirect()) {
+        if (slot.h264Encoder.IsErrored()) {
+            DisableH264(slot, slot.h264Encoder.LastError().c_str());
+            return false;
+        }
+        // Drenar salidas y reintentar una vez antes de descartar por backpressure transitorio.
+        DrainH264Outputs(slot);
+        if (!slot.h264Enabled) return false;
+        if (!submitDirect()) {
+            if (slot.h264Encoder.IsErrored()) {
+                DisableH264(slot, slot.h264Encoder.LastError().c_str());
+                return false;
+            }
+            slot.h264PendingIdr = true;
+            return true;
+        }
+    }
+    slot.convertMs = static_cast<float>(NowNs() - convStart) / 1e6f;
+    slot.h264PendingIdr = false;
+    slot.h264LastSubmitOk = true;
+    ++slot.h264SubmitCount;
+    ++slot.h264InFlight;
+    slot.h264LastSubmitMs = NowMs();
+    if (slot.h264InFlight >= 2) {
+        DrainH264Outputs(slot);
+    }
+    return slot.h264Enabled;
+#else
+    (void)slot; (void)isKeyframe; (void)frameId;
+    return false;
+#endif
+}
+
 void OfflineHostSession::SendVideoFrame(GuestSlot& slot, bool isKeyframe, std::uint32_t frameId) {
 #if defined(__linux__) || defined(__ANDROID__)
     const auto t0 = NowNs();
+    if (slot.h264Wanted.load(std::memory_order_acquire) &&
+        !slot.videoFallback.load(std::memory_order_acquire)) {
+        if (SendVideoFrameH264(slot, isKeyframe, frameId)) {
+            if (slot.h264LastSubmitOk) {
+                if (!slot.encodeIsBgra) {
+                    slot.base565.swap(slot.encode565);
+                }
+                slot.baseFrameId = frameId;
+                slot.dirtyTilesLast = kTileCount;
+                ++slot.sentFramesWindow;
+            }
+            slot.lastEncodeUs.store((NowNs() - t0) / 1000, std::memory_order_relaxed);
+            return;
+        }
+        // Fallo del encoder: caer al pipeline Raw/Lz4 en este mismo frame como keyframe.
+        isKeyframe = true;
+    }
+    slot.Ensure565Buffers();
+    if (slot.encodeIsBgra && slot.encodeBgra.size() == kFrameBytes * 2) {
+        const auto* top = reinterpret_cast<const std::uint32_t*>(slot.encodeBgra.data());
+        const auto* bottom = reinterpret_cast<const std::uint32_t*>(slot.encodeBgra.data() + kFrameBytes);
+        PackFramebuffersTo565(top, bottom, slot.encode565.data());
+        slot.encodeIsBgra = false;
+    }
     bool hasPayload = false;
     std::uint32_t dirtyTiles = 0;
 
@@ -881,6 +1627,20 @@ void OfflineHostSession::SendVideoFrame(GuestSlot& slot, bool isKeyframe, std::u
     if (fragCount == 0 || fragCount > kMaxFragmentCount) return;
 
     const PacketType ptype = isKeyframe ? PacketType::VideoKeyframe : PacketType::VideoDelta;
+
+    // Guarda el payload enviado para retransmitir fragmentos que el cliente pida con NACK.
+    RepairEntry& rep = slot.repair[frameId % kRepairRing];
+    rep.valid = true;
+    rep.frameId = frameId;
+    rep.baseFrameId = isKeyframe ? 0u : slot.baseFrameId;
+    rep.wireSize = static_cast<std::uint32_t>(wireSize);
+    rep.rawSize = static_cast<std::uint32_t>(slot.rawPayload.size());
+    rep.crc32c = crc;
+    rep.fragCount = fragCount;
+    rep.frameType = isKeyframe ? VideoFrameType::Keyframe : VideoFrameType::Delta;
+    rep.codec = codec;
+    rep.ptype = ptype;
+    rep.wire.assign(slot.wirePayload.begin(), slot.wirePayload.end());
     std::uint16_t sentFrags = 0;
     for (std::uint16_t idx = 0; idx < fragCount; ++idx) {
         const std::size_t off = static_cast<std::size_t>(idx) * kVideoFragData;
@@ -899,11 +1659,20 @@ void OfflineHostSession::SendVideoFrame(GuestSlot& slot, bool isKeyframe, std::u
         slot.fragBuf.reserved[1] = 0;
         std::memcpy(slot.fragBuf.data, slot.wirePayload.data() + off, chunk);
 
+        ++slot.attemptedFragWindow;
         if (SendUdpRetry(mediaSock_, &slot.fragBuf, 44 + chunk, slot.mediaAddr)) {
             ++sentFrags;
             slot.sentBytesWindow += (44 + chunk);
+        } else {
+            ++slot.failedFragWindow;
+        }
+        // Espaciar rafagas grandes Raw/Lz4 para no desbordar la cola Wi-Fi/UDP.
+        if (fragCount > 16 && ((idx + 1) % 16) == 0 && idx + 1 < fragCount) {
+            ::usleep(150);
         }
     }
+
+    if (sentFrags == 0) return;
 
     if (isKeyframe && !slot.loggedFirstKf) {
         std::uint32_t whitePx = 0, zeroPx = 0;
@@ -932,8 +1701,11 @@ void OfflineHostSession::SendAudioForSlot(GuestSlot& slot) {
     if (!slot.emu || !slot.ready.load(std::memory_order_acquire)) return;
 
     if (cfg_.delegateAudioSpu) {
+        const std::int64_t nowMs = NowMs();
+        if (nowMs - slot.lastSpuSendMs < 16) return;
         std::uint8_t regs[kAudioSpuStateBytes]{};
         if (!slot.emu->ReadSpuRegisterSnapshot(regs)) return;
+        slot.lastSpuSendMs = nowMs;
         slot.audioPkt.h = MakeHeader(PacketType::Audio, static_cast<std::uint8_t>(slot.slot),
                                      session_, static_cast<std::uint16_t>(slot.audioSeq),
                                      14 + kAudioSpuStateBytes);
@@ -951,11 +1723,12 @@ void OfflineHostSession::SendAudioForSlot(GuestSlot& slot) {
         return;
     }
 
-    // Drenar directamente segun las muestras disponibles del SPU (sin gate de reloj de pared que
-    // introduce deriva/perdida de bloques y cortes de TrimOutput).
+    // Drenar SOLO bloques reales completos del SPU (TryReadAudioBlock nunca rellena silencio ni
+    // usa un contador cacheado de audioQueuedFrames_, evitando la tormenta UDP de paquetes vacios).
     int sentBlocks = 0;
-    while (sentBlocks < 2 && slot.emu->GetAudioQueuedFrames() >= static_cast<int>(kAudioBlockFrames)) {
-        slot.emu->ReadAudio(slot.audioPcm.data(), static_cast<int>(kAudioBlockFrames));
+    while (sentBlocks < 2 &&
+           slot.emu->TryReadAudioBlock(slot.audioPcm.data(), static_cast<int>(kAudioBlockFrames)) ==
+               static_cast<int>(kAudioBlockFrames)) {
         AdpcmEncodeBlock(slot.audioPcm.data(), static_cast<std::uint32_t>(kAudioBlockFrames),
                          slot.audioPkt.data, &slot.adpcmState);
         slot.audioPkt.h = MakeHeader(PacketType::Audio, static_cast<std::uint8_t>(slot.slot),
@@ -1007,6 +1780,7 @@ void OfflineHostSession::SendSaveToClient(GuestSlot& slot, bool wantSave) {
     slot.saveNextIndex = 0;
     slot.saveLastSendMs = 0;
     slot.saveSending = true;
+    slot.saveDeadlineMs = NowMs() + kSaveStallMs;
 
     SendControl(controlSock_, slot.ctrlAddr, PacketType::SaveBegin,
                 static_cast<std::uint8_t>(slot.slot), session_, ++ctrlSeq_, slot.saveBegin);
@@ -1020,6 +1794,13 @@ void OfflineHostSession::PumpSaveTransfers() {
     const std::int64_t nowMs = NowMs();
     for (auto& g : guests_) {
         if (!g->saveSending) continue;
+        if (nowMs > g->saveDeadlineMs) {
+            // El cliente dejo de responder (se fue o perdio la red): abortar y liberar el slot.
+            MP_LOGI("Invitado P%d: transferencia de .sav sin ACK; abortada", g->slot + 1);
+            g->saveSending = false;
+            if (!g->ready.load(std::memory_order_acquire)) g->ResetClientState();
+            continue;
+        }
         if (nowMs - g->saveLastSendMs < 8) continue;
         g->saveLastSendMs = nowMs;
         for (std::size_t w = 0; w < kSaveWindow; ++w) {
@@ -1043,9 +1824,34 @@ void OfflineHostSession::PumpSaveTransfers() {
 #endif
 }
 
+void OfflineHostSession::ReleaseSlot(GuestSlot& g) {
+    if (g.emu) {
+        g.emu->SetFrameCallback(nullptr);
+        g.emu->FlushSave();
+        g.emu->Stop();
+        g.emu->SetNiFiHub(nullptr, 0);
+        g.emu.reset();
+        g.loadedName.clear();
+        g.emuStarted = false;
+    }
+    if (hub_) hub_->SetSlotActive(g.slot, false);
+    g.saveSending = false;
+    g.resumeToken = 0; // invalida la reanudacion del jugador anterior
+    g.ready.store(false, std::memory_order_release);
+    g.ResetClientState(); // occupied = false: el slot vuelve a estar libre
+    g.FreeBuffers();
+}
+
 void OfflineHostSession::PumpVideoAndAudio() {
     const std::int64_t nowMs = NowMs();
     for (auto& g : guests_) {
+        if (!g->occupied.load(std::memory_order_acquire)) continue;
+        // Slot huerfano: nunca confirmo o se fue sin Leave. Se libera tras kSlotOrphanMs sin actividad.
+        if (g->lastRxMs > 0 && nowMs - g->lastRxMs > kSlotOrphanMs) {
+            MP_LOGI("Invitado P%d sin actividad; slot liberado", g->slot + 1);
+            ReleaseSlot(*g);
+            continue;
+        }
         if (!g->ready.load(std::memory_order_acquire)) continue;
         if (g->lastRxMs > 0 && nowMs - g->lastRxMs > 6000) {
             MP_LOGI("Invitado P%d timeout; pausando instancia sin perder token", g->slot + 1);
@@ -1060,8 +1866,13 @@ void OfflineHostSession::PumpVideoAndAudio() {
         const bool forcedKf = g->forceKeyframe.load(std::memory_order_acquire);
         const bool hasFresh = g->hasPendingFrame.load(std::memory_order_acquire);
 
-        // Mínimo 500 ms entre keyframes para no saturar Wi-Fi ni reiniciar el reensamblador.
-        const bool kfCooldownOk = (g->baseFrameId == 0) || (nowMs - g->lastKeyframeMs >= 500);
+        // Mínimo 500 ms entre keyframes H.264 (200 ms si fue solicitado explicitamente y no hay otro en vuelo).
+        // Con keyframe en vuelo (sin ACK) se reintenta con backoff hasta kKfRetryMaxMs (2000 ms).
+        if (!awaitingKfAck) g->kfRetryMs = g->h264Enabled ? 500 : kKfRetryMinMs;
+        const std::int64_t kfGapMs = g->h264Enabled
+            ? ((forcedKf && !awaitingKfAck) ? 200 : std::max<std::int64_t>(500, g->kfRetryMs))
+            : (awaitingKfAck ? g->kfRetryMs : kKfRetryMinMs);
+        const bool kfCooldownOk = (g->baseFrameId == 0) || (nowMs - g->lastKeyframeMs >= kfGapMs);
         const bool shouldSendKf = kfCooldownOk && (
             (g->baseFrameId == 0 && hasFresh) ||
             (forcedKf && (hasFresh || g->baseFrameId > 0)) ||
@@ -1069,27 +1880,44 @@ void OfflineHostSession::PumpVideoAndAudio() {
         );
 
         if (shouldSendKf) {
+            if (awaitingKfAck) g->kfRetryMs = std::min(g->kfRetryMs * 2, kKfRetryMaxMs);
             g->forceKeyframe.store(false, std::memory_order_release);
             if (g->hasPendingFrame.exchange(false, std::memory_order_acq_rel)) {
                 std::lock_guard<std::mutex> lk(g->captureMutex);
-                g->encode565.swap(g->pending565);
-            } else {
+                if (g->pendingIsBgra) {
+                    g->encodeBgra.swap(g->pendingBgra);
+                } else {
+                    g->encode565.swap(g->pending565);
+                }
+                g->encodeIsBgra = g->pendingIsBgra;
+            } else if (!g->encodeIsBgra) {
                 g->encode565 = g->base565;
             }
             const std::uint32_t frameId = g->nextFrameId.fetch_add(1, std::memory_order_relaxed);
             SendVideoFrame(*g, true, frameId);
             g->lastKeyframeMs = nowMs;
-        } else if (!awaitingKfAck && hasFresh) {
+        } else if (hasFresh) {
             if (g->hasPendingFrame.exchange(false, std::memory_order_acq_rel)) {
                 {
                     std::lock_guard<std::mutex> lk(g->captureMutex);
-                    g->encode565.swap(g->pending565);
+                    if (g->pendingIsBgra) {
+                        g->encodeBgra.swap(g->pendingBgra);
+                    } else {
+                        g->encode565.swap(g->pending565);
+                    }
+                    g->encodeIsBgra = g->pendingIsBgra;
                 }
-                const bool needKf = (nowMs - g->lastKeyframeMs >= cfg_.keyframeMs);
+                // En H.264 el GOP interno del encoder (2 s) genera los IDRs periodicos sin forzar reinicios.
+                const bool needKf = g->h264Enabled ? false : (nowMs - g->lastKeyframeMs >= cfg_.keyframeMs);
                 const std::uint32_t frameId = g->nextFrameId.fetch_add(1, std::memory_order_relaxed);
                 SendVideoFrame(*g, needKf, frameId);
                 if (needKf) g->lastKeyframeMs = nowMs;
             }
+        } else if (g->h264Enabled &&
+                   (g->h264InFlight > 0 || (g->h264LastSubmitMs > 0 && nowMs - g->h264LastSubmitMs < 60)) &&
+                   (nowMs - g->h264LastDrainMs >= 4)) {
+            // Drenar salidas diferidas cada 4 ms solo cuando hay frames en vuelo.
+            DrainH264Outputs(*g);
         }
         SendAudioForSlot(*g);
         if (nowMs - g->lastPingMs >= 1000) {
@@ -1115,8 +1943,13 @@ void OfflineHostSession::UpdateSlotMetrics(GuestSlot& slot, std::int64_t nowMs) 
         const float secs = static_cast<float>(elapsed) / 1000.0f;
         slot.fps = static_cast<float>(slot.sentFramesWindow) / secs;
         slot.kbps = (static_cast<float>(slot.sentBytesWindow) * 8.0f) / (secs * 1000.0f);
+        slot.sendLossPercent = slot.attemptedFragWindow > 0
+            ? (100.0f * static_cast<float>(slot.failedFragWindow) / static_cast<float>(slot.attemptedFragWindow))
+            : 0.0f;
         slot.sentFramesWindow = 0;
         slot.sentBytesWindow = 0;
+        slot.attemptedFragWindow = 0;
+        slot.failedFragWindow = 0;
         slot.metricsWindowMs = nowMs;
     }
 }
@@ -1126,6 +1959,15 @@ void OfflineHostSession::NetworkLoop() {
     ConfigureNetworkThread("penguinds-net");
     std::uint8_t rxBuf[kUdpPayloadMax];
     std::int64_t lastStatusUpdateMs = 0;
+    std::int64_t lastGovernorTickMs = NowMs();
+    std::int64_t lastGovernorObserveMs = 0;
+    std::string lastGovNotice;
+    std::string lastGovNoticeEs;
+    float lastMinFps = 0.0f;
+    float lastMaxP95 = 0.0f;
+    float lastMaxLatency = 0.0f;
+    float lastMaxLoss = 0.0f;
+    int lastThermal = 0;
 
     while (running_.load(std::memory_order_acquire)) {
         pollfd fds[2]{};
@@ -1133,7 +1975,15 @@ void OfflineHostSession::NetworkLoop() {
         fds[0].events = POLLIN;
         fds[1].fd = mediaSock_;
         fds[1].events = POLLIN;
-        ::poll(fds, 2, 1);
+        int pollMs = 6;
+        for (const auto& gp : guests_) {
+            if (gp->ready.load(std::memory_order_relaxed) &&
+                (gp->hasPendingFrame.load(std::memory_order_relaxed) || gp->h264InFlight > 0)) {
+                pollMs = 4;
+                break;
+            }
+        }
+        ::poll(fds, 2, pollMs);
 
         if (fds[0].revents & POLLIN) {
             for (;;) {
@@ -1160,10 +2010,144 @@ void OfflineHostSession::NetworkLoop() {
         PumpSaveTransfers();
 
         const std::int64_t nowMs = NowMs();
+        if (nowMs - lastGovernorTickMs >= 1000) {
+            lastGovernorTickMs = nowMs;
+            int activeGuests = 0;
+            int lowestPrioritySlot = 0;
+            float minFps = 1e9f;
+            float maxP95 = 0.0f;
+            float maxLatency = 0.0f;
+            float maxLoss = 0.0f;
+            int maxEncQueue = 0;
+            int encFailures = 0;
+
+            if (hostEmu_) {
+                const float hFps = hostEmu_->GetCurrentEmuFps();
+                const float hP95 = hostEmu_->GetCurrentFrameTimeP95Ms();
+                if (hFps > 0.0f) minFps = std::min(minFps, hFps);
+                maxP95 = std::max(maxP95, hP95);
+            }
+            for (auto& gp : guests_) {
+                GuestSlot& g = *gp;
+                if (!g.ready.load(std::memory_order_acquire)) continue;
+                ++activeGuests;
+                if (g.slot > lowestPrioritySlot) lowestPrioritySlot = g.slot;
+                if (g.emu) {
+                    const float eFps = g.emu->GetCurrentEmuFps();
+                    const float eP95 = g.emu->GetCurrentFrameTimeP95Ms();
+                    if (eFps > 0.0f) minFps = std::min(minFps, eFps);
+                    maxP95 = std::max(maxP95, eP95);
+                }
+                maxLatency = std::max(maxLatency, g.rttMs);
+                maxLoss = std::max(maxLoss, g.sendLossPercent);
+                if (g.h264Enabled) {
+                    maxEncQueue = std::max(maxEncQueue, static_cast<int>(g.h264Encoder.PendingFrames()));
+                }
+                if (g.h264Encoder.IsErrored()) ++encFailures;
+            }
+            if (minFps > 1e8f) minFps = 60.0f;
+
+            const float headroom = [&]() {
+                const std::uint32_t bits = static_cast<std::uint32_t>(thermalHeadroomBits_.load(std::memory_order_acquire));
+                float h = -1.0f;
+                std::memcpy(&h, &bits, sizeof(h));
+                return h;
+            }();
+            const int thermalHint = thermalStatusHint_.load(std::memory_order_acquire);
+            const SystemMetricsSnapshot sys = SampleSystemMetrics(
+                thermalHint, false, headroom, thermalHint < 0);
+            lastMinFps = minFps;
+            lastMaxP95 = maxP95;
+            lastMaxLatency = maxLatency;
+            lastMaxLoss = maxLoss;
+            lastThermal = sys.thermalStatus;
+
+            if (activeGuests == 0) {
+                if (!acceptJoins_.load(std::memory_order_relaxed)) {
+                    governor_.Reset();
+                    currentBitrateKbps_ = cfg_.initialBitrateKbps > 0
+                        ? cfg_.initialBitrateKbps
+                        : SelectDefaultHostBitrateKbps(cfg_.guestCount);
+                    acceptJoins_.store(true, std::memory_order_release);
+                }
+            } else if (nowMs - lastGuestJoinMs_.load(std::memory_order_acquire) >= 10000) {
+                // Evita degradar bitrate de golpe en 3 s ante un unico micro-pico: ante carga leve
+                // se evalua cada 5 s; ante eventos severos (termico >= 3, fps < 40, perdida > 10%) se evalua al instante.
+                const bool severeNow = (sys.thermalStatus >= 3) || (minFps < 40.0f) ||
+                                       (encFailures > 0) || (maxLoss > 10.0f);
+                const bool shouldObserve = severeNow || lastGovernorObserveMs == 0 ||
+                                           (nowMs - lastGovernorObserveMs >= 5000);
+                if (shouldObserve) {
+                    lastGovernorObserveMs = nowMs;
+                    // Esperar 10 s tras la carga de la ROM del invitado para no castigar el arranque.
+                    GovernorInput gin{};
+                    gin.nowMs = nowMs;
+                    gin.minFps = minFps;
+                    gin.frameP95Ms = maxP95;
+                    gin.thermalStatus = sys.thermalStatus;
+                    gin.thermalHeadroom = headroom;
+                    gin.encoderQueue = maxEncQueue;
+                    gin.encoderOpenFailures = encFailures;
+                    gin.latencyMs = maxLatency;
+                    gin.lossPercent = maxLoss;
+                    gin.activeGuests = activeGuests;
+                    gin.lowestPrioritySlot = lowestPrioritySlot;
+                    gin.singlePlayer = false;
+
+                    const GovernorDecision dec = governor_.Observe(gin);
+                    acceptJoins_.store(dec.acceptJoins, std::memory_order_release);
+
+                    if (dec.changed) {
+                        if (dec.bitrateKbps != currentBitrateKbps_ && dec.bitrateKbps > 0) {
+                            currentBitrateKbps_ = dec.bitrateKbps;
+                            for (auto& gp : guests_) {
+                                if (gp->h264Enabled && gp->h264Encoder.IsOpen()) {
+                                    gp->h264Encoder.SetBitrate(currentBitrateKbps_);
+                                }
+                            }
+                        }
+                        if (dec.disconnectLowestPriority && dec.disconnectSlot >= 1 &&
+                            static_cast<std::size_t>(dec.disconnectSlot) <= guests_.size()) {
+                            GuestSlot& victim = *guests_[static_cast<std::size_t>(dec.disconnectSlot - 1)];
+                            ErrorBody err{};
+                            err.code = 3;
+                            std::strncpy(err.message, "Desconectado por carga/calor", sizeof(err.message) - 1);
+                            SendControl(controlSock_, victim.ctrlAddr, PacketType::Error,
+                                        static_cast<std::uint8_t>(victim.slot), session_, ++ctrlSeq_, err);
+                            ReleaseSlot(victim);
+                        }
+                        auto newEvents = governor_.DrainEvents();
+                        for (const auto& ev : newEvents) {
+                            MP_LOGI("Governor [%s]: %s", GovernorEventKindName(ev.kind), ev.summary.c_str());
+                            lastGovNotice = ev.summary;
+                            lastGovNoticeEs = ev.summaryEs;
+                        }
+                        if (!newEvents.empty()) {
+                            std::lock_guard<std::mutex> elk(eventsMutex_);
+                            pendingEvents_.insert(pendingEvents_.end(), newEvents.begin(), newEvents.end());
+                            if (pendingEvents_.size() > 512) {
+                                pendingEvents_.erase(pendingEvents_.begin(),
+                                                     pendingEvents_.begin() + (pendingEvents_.size() - 512));
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if (nowMs - lastStatusUpdateMs >= 250) {
             lastStatusUpdateMs = nowMs;
             int connected = 0;
             std::lock_guard<std::mutex> lk(statusMutex_);
+            cachedStatus_.acceptJoins = acceptJoins_.load(std::memory_order_acquire);
+            cachedStatus_.governorLoadStage = governor_.LoadStage();
+            cachedStatus_.governorBitrateKbps = currentBitrateKbps_;
+            cachedStatus_.governorLastNotice = lastGovNotice;
+            cachedStatus_.governorLastNoticeEs = lastGovNoticeEs;
+            cachedStatus_.minFps = lastMinFps;
+            cachedStatus_.frameP95Ms = lastMaxP95;
+            cachedStatus_.maxLatencyMs = lastMaxLatency;
+            cachedStatus_.maxLossPercent = lastMaxLoss;
+            cachedStatus_.thermalStatus = lastThermal;
             cachedStatus_.slots.resize(guests_.size());
             for (std::size_t i = 0; i < guests_.size(); ++i) {
                 const GuestSlot& g = *guests_[i];
@@ -1172,6 +2156,7 @@ void OfflineHostSession::NetworkLoop() {
                 s.connected = g.occupied.load(std::memory_order_acquire);
                 s.ready = g.ready.load(std::memory_order_acquire);
                 s.clientIp = g.clientIp;
+                s.clientName = g.clientName.empty() ? ("P" + std::to_string(g.slot + 1)) : g.clientName;
                 s.rttMs = g.rttMs;
                 s.fps = g.fps;
                 s.kbps = g.kbps;
@@ -1180,6 +2165,14 @@ void OfflineHostSession::NetworkLoop() {
                 const std::uint32_t nextId = g.nextFrameId.load(std::memory_order_relaxed);
                 const std::uint32_t latest = nextId > 1 ? nextId - 1 : 0;
                 const std::uint32_t ack = g.lastAckVideo.load(std::memory_order_relaxed);
+                s.videoCodec = g.h264Enabled ? "h264" : "raw";
+                s.audioCodec = cfg_.delegateAudioSpu ? "spu" : "adpcm";
+                s.videoFallback = g.videoFallback.load(std::memory_order_relaxed);
+                s.audioFallback = g.audioFallback;
+                s.encoderName = g.encoderName;
+                s.convertMs = g.convertMs;
+                s.h264Frames = g.h264Frames;
+                s.videoError = g.videoError;
                 s.unackedFrames = latest > ack ? latest - ack : 0;
                 if (s.ready) ++connected;
             }
@@ -1213,6 +2206,32 @@ void OfflineClientSession::CloseSockets() noexcept {
 void OfflineClientSession::SetFrameCallback(Frame565Callback cb) {
     std::lock_guard<std::mutex> lk(cbMutex_);
     frameCb_ = std::move(cb);
+}
+
+void OfflineClientSession::SetVideoSurface(void* nativeWindow) {
+    bool requestKf = false;
+    {
+        std::lock_guard<std::mutex> lk(videoSurfaceMutex_);
+        if (videoSurface_ == nativeWindow) return;
+        if (h264Decoder_) {
+            h264Decoder_->Close();
+            h264Decoder_.reset();
+            requestKf = (state_.load(std::memory_order_acquire) == 3 && !videoFallback_);
+        }
+        decoderName_.clear();
+        h264HaveKeyframe_ = false;
+        h264StallSinceMs_ = 0;
+        h264InFlight_ = 0;
+        videoSurface_ = nativeWindow;
+    }
+    if (requestKf) {
+        needKeyframeReq_.store(true, std::memory_order_release);
+    }
+}
+
+void OfflineClientSession::SetVideoReadyCallback(VideoReadyCallback cb) {
+    std::lock_guard<std::mutex> lk(videoCbMutex_);
+    videoReadyCb_ = std::move(cb);
 }
 
 void OfflineClientSession::StartDiscovery(std::uint16_t controlPort) {
@@ -1274,6 +2293,7 @@ void OfflineClientSession::DiscoveryLoop(std::uint16_t controlPort) {
                     offer.clientNonce == nonce) {
                     DiscoveredRoom room{};
                     room.hostIp = AddrToIp(src);
+                    room.hostName = ReadPlayerName(offer.hostName, room.hostIp);
                     room.roomId = offer.roomId;
                     room.session = offer.session;
                     room.romHash = offer.romHash;
@@ -1348,7 +2368,24 @@ bool OfflineClientSession::Connect(const Config& cfg, std::uint64_t roomId, std:
     req.clientNonce = clientNonce_;
     req.mediaPort = localMediaPort_;
     req.capabilities = kCapGles3 | kCapDirectRgb565 | kCapClientSpu;
+    {
+        std::lock_guard<std::mutex> lk(videoSurfaceMutex_);
+        if (videoSurface_ != nullptr) req.capabilities |= kCapH264;
+    }
     req.requestedSlot = 0;
+    req.reserved = 0;
+    CopyPlayerName(req.playerName, cfg_.playerName);
+    req.firmwareLanguage = static_cast<std::uint8_t>(std::clamp(cfg_.firmwareLanguage, 0, 5));
+    req.firmwareFavoriteColor = static_cast<std::uint8_t>(std::clamp(cfg_.firmwareFavoriteColor, 0, 15));
+    req.firmwareBirthdayMonth = static_cast<std::uint8_t>(std::clamp(cfg_.firmwareBirthdayMonth, 1, 12));
+    req.firmwareBirthdayDay = static_cast<std::uint8_t>(std::clamp(cfg_.firmwareBirthdayDay, 1, 31));
+    req.videoFlags = static_cast<std::uint8_t>(
+        (cfg_.threadedRender ? 0x01u : 0x00u) |
+        (cfg_.edgeMarkingEnabled ? 0x02u : 0x00u) |
+        (cfg_.depth16Bit ? 0x04u : 0x00u));
+    req.frameSkipMode = static_cast<std::uint8_t>(std::clamp(cfg_.frameSkipMode, 0, 2));
+    req.maxFrameSkips = static_cast<std::uint8_t>(std::clamp(cfg_.maxFrameSkips, 0, 9));
+    req.pad0 = 0;
 
     bool accepted = false;
     std::uint8_t rxBuf[kUdpPayloadMax];
@@ -1386,6 +2423,7 @@ bool OfflineClientSession::Connect(const Config& cfg, std::uint64_t roomId, std:
                 session_ = acc.session;
                 resumeToken_ = acc.resumeToken;
                 slot_ = acc.slot;
+                hostName_ = ReadPlayerName(acc.hostName, cfg_.hostIp);
                 audioDelegatedSpu_.store(acc.audioCodec == static_cast<std::uint8_t>(AudioCodec::ClientSpu),
                                          std::memory_order_release);
                 accepted = true;
@@ -1396,6 +2434,9 @@ bool OfflineClientSession::Connect(const Config& cfg, std::uint64_t roomId, std:
 
     if (!accepted) {
         lastError_ = "Sin respuesta del Host LAN";
+        MP_LOGE("Cliente: sin respuesta JoinAccept de %s:%u (roomId=%llu)",
+                cfg_.hostIp.c_str(), cfg_.controlPort,
+                static_cast<unsigned long long>(roomId_));
         if (outError) *outError = lastError_;
         CloseSockets();
         state_.store(4, std::memory_order_release);
@@ -1406,10 +2447,44 @@ bool OfflineClientSession::Connect(const Config& cfg, std::uint64_t roomId, std:
     mediaAddr.sin_port = htons(kMediaPort);
     std::memcpy(hostMediaAddr_, &mediaAddr, sizeof(mediaAddr));
 
+    startSeen_.store(false, std::memory_order_release);
+    lastReadyTxMs_ = NowMs();
     SendHeaderOnly(controlSock_, ctrlAddr, PacketType::JoinConfirm, slot_, session_, ++ctrlSeq_);
     SendHeaderOnly(controlSock_, ctrlAddr, PacketType::Ready, slot_, session_, ++ctrlSeq_);
 
     reassembler_.Reset();
+    {
+        std::lock_guard<std::mutex> lk(videoSurfaceMutex_);
+        if (h264Decoder_) {
+            h264Decoder_->Close();
+            h264Decoder_.reset();
+        }
+        decoderName_.clear();
+        h264HaveKeyframe_ = false;
+        h264StallSinceMs_ = 0;
+        h264InFlight_ = 0;
+        lastH264SubmitMs_ = 0;
+        lastH264DrainMs_ = 0;
+        videoH264Seen_ = false;
+        videoFallback_ = false;
+        videoFallbackSent_ = false;
+        videoError_.clear();
+    }
+    needKeyframeReq_.store(false, std::memory_order_release);
+    renderedFramesTick_.store(0, std::memory_order_relaxed);
+    audioFallback_ = false;
+    h264DecodedFrames_.store(0, std::memory_order_relaxed);
+    {
+        std::lock_guard<std::mutex> lk(statusMutex_);
+        status_.videoCodec = "raw";
+        status_.audioCodec = audioDelegatedSpu_.load(std::memory_order_relaxed) ? "spu" : "adpcm";
+        status_.videoFallback = false;
+        status_.audioFallback = false;
+        status_.decoderName.clear();
+        status_.videoError.clear();
+    }
+    for (auto& h : held_) h.used = false;
+    for (auto& t : nackTrack_) t.used = false;
     std::fill(frame565_.begin(), frame565_.end(), 0);
     lastVideoFrameId_.store(0, std::memory_order_release);
     lastAudioSeq_.store(0, std::memory_order_release);
@@ -1428,6 +2503,13 @@ bool OfflineClientSession::Connect(const Config& cfg, std::uint64_t roomId, std:
     spuSmoothR_ = 0;
     saveTransferred_.store(false, std::memory_order_relaxed);
     saveDoneFlag_.store(false, std::memory_order_relaxed);
+    lastHostRxMs_.store(NowMs(), std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lk(statusMutex_);
+        lastError_.clear();
+        status_.lastError.clear();
+        status_.state = 3;
+    }
     running_.store(true, std::memory_order_release);
     state_.store(3, std::memory_order_release);
     netThread_ = std::thread([this] { NetworkLoop(); });
@@ -1444,17 +2526,42 @@ void OfflineClientSession::Disconnect(bool requestSave) {
         std::memcpy(&ctrlAddr, hostCtrlAddr_, sizeof(ctrlAddr));
         LeaveBody lb{};
         lb.flags = (requestSave && cfg_.wantSaveOnLeave && !cfg_.saveOutputPath.empty()) ? kLeaveWantSave : 0;
-        SendControl(controlSock_, ctrlAddr, PacketType::Leave, slot_, session_, ++ctrlSeq_, lb);
+        // Leave es UDP: se reenvia. El Host ignora los repetidos (ya libera o ya guarda).
+        for (int i = 0; i < 3; ++i) {
+            SendControl(controlSock_, ctrlAddr, PacketType::Leave, slot_, session_, ++ctrlSeq_, lb);
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
         if (lb.flags & kLeaveWantSave) {
-            const std::int64_t waitEnd = NowMs() + 1200;
+            const std::int64_t waitEnd = NowMs() + 1500;
+            std::int64_t nextTxMs = NowMs() + 200;
             while (!saveDoneFlag_.load(std::memory_order_acquire) && NowMs() < waitEnd) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                if (NowMs() >= nextTxMs) {
+                    nextTxMs = NowMs() + 200;
+                    SendControl(controlSock_, ctrlAddr, PacketType::Leave, slot_, session_, ++ctrlSeq_, lb);
+                }
             }
         }
     }
     running_.store(false, std::memory_order_release);
     if (netThread_.joinable()) netThread_.join();
+    {
+        std::lock_guard<std::mutex> lk(videoSurfaceMutex_);
+        if (h264Decoder_) {
+            h264Decoder_->Close();
+            h264Decoder_.reset();
+        }
+        decoderName_.clear();
+        h264HaveKeyframe_ = false;
+        h264InFlight_ = 0;
+    }
     CloseSockets();
+    lastHostRxMs_.store(0, std::memory_order_release);
+    saveReceiving_ = false;
+    saveWire_.clear();
+    saveWire_.shrink_to_fit();
+    saveChunkGot_.clear();
+    saveChunkGot_.shrink_to_fit();
     state_.store(0, std::memory_order_release);
 #else
     (void)requestSave;
@@ -1523,7 +2630,7 @@ void OfflineClientSession::SendPingPacket(std::int64_t nowNs) {
 void OfflineClientSession::SendKeyframeReq() {
 #if defined(__linux__) || defined(__ANDROID__)
     const std::int64_t nowMs = NowMs();
-    if (nowMs - lastKeyframeReqMs_ < 600) return;
+    if (nowMs - lastKeyframeReqMs_ < 250) return;
     lastKeyframeReqMs_ = nowMs;
     KeyframeReqBody req{};
     req.lastGoodFrameId = lastVideoFrameId_.load(std::memory_order_acquire);
@@ -1535,11 +2642,304 @@ void OfflineClientSession::SendKeyframeReq() {
 #endif
 }
 
+void OfflineClientSession::SendFallback(PacketType type, std::uint32_t lastId, std::uint8_t reason) {
+#if defined(__linux__) || defined(__ANDROID__)
+    if (controlSock_ < 0 || slot_ == 0 || session_ == 0) return;
+    FallbackBody fb{};
+    fb.lastId = lastId;
+    fb.reason = reason;
+    sockaddr_in ctrlAddr{};
+    std::memcpy(&ctrlAddr, hostCtrlAddr_, sizeof(ctrlAddr));
+    SendControl(controlSock_, ctrlAddr, type, slot_, session_, ++ctrlSeq_, fb);
+#else
+    (void)type; (void)lastId; (void)reason;
+#endif
+}
+
+void OfflineClientSession::HandleVideoFallback(const char* reason) {
+#if defined(__linux__) || defined(__ANDROID__)
+    if (videoFallback_) return;
+    videoFallback_ = true;
+    videoError_ = (reason && *reason) ? reason : "Fallback de video H.264";
+    {
+        std::lock_guard<std::mutex> lk(videoSurfaceMutex_);
+        if (h264Decoder_) {
+            h264Decoder_->Close();
+            h264Decoder_.reset();
+        }
+        decoderName_.clear();
+        h264HaveKeyframe_ = false;
+        h264StallSinceMs_ = 0;
+        h264InFlight_ = 0;
+    }
+    loggedFirstKf_ = false;
+    MP_LOGE("Cliente P%d fallback H.264 -> pipeline Raw/Lz4: %s",
+            slot_ + 1, videoError_.c_str());
+    if (!videoFallbackSent_) {
+        videoFallbackSent_ = true;
+        SendFallback(PacketType::VideoFallback, lastVideoFrameId_.load(std::memory_order_relaxed), 1);
+    }
+    std::lock_guard<std::mutex> lk(statusMutex_);
+    status_.videoCodec = "raw";
+    status_.videoFallback = true;
+    status_.videoError = videoError_;
+#else
+    (void)reason;
+#endif
+}
+
+bool OfflineClientSession::EnsureH264Decoder() {
+#if defined(__linux__) || defined(__ANDROID__)
+    std::lock_guard<std::mutex> lk(videoSurfaceMutex_);
+    if (h264Decoder_ && h264Decoder_->IsOpen()) return true;
+    if (videoSurface_ == nullptr) {
+        videoError_ = "Sin superficie de video para decoder H.264";
+        return false;
+    }
+    auto dec = std::make_unique<HardwareH264Decoder>();
+    std::string err;
+    if (!dec->Open(videoSurface_, kH264Width, kH264Height, cfg_.preferredDecoderName, &err,
+                   cfg_.decoderLowLatency)) {
+        if (cfg_.preferredDecoderName.empty() ||
+            !dec->Open(videoSurface_, kH264Width, kH264Height, "", &err, cfg_.decoderLowLatency)) {
+            videoError_ = err.empty() ? "No se pudo abrir decoder H.264" : err;
+            if (!dec->LastError().empty()) videoError_ = dec->LastError();
+            dec->Close();
+            return false;
+        }
+    }
+    decoderName_ = dec->CodecName();
+    if (decoderName_.empty()) decoderName_ = "video/avc";
+    h264Decoder_ = std::move(dec);
+    MP_LOGI("Cliente P%d decoder H.264 abierto: %s",
+            slot_ + 1, decoderName_.c_str());
+    return true;
+#else
+    return false;
+#endif
+}
+
+void OfflineClientSession::DrainH264Decoder() {
+#if defined(__linux__) || defined(__ANDROID__)
+    int rendered = 0;
+    std::string error;
+    std::string decName;
+    bool notifyFirst = false;
+    {
+        std::lock_guard<std::mutex> lk(videoSurfaceMutex_);
+        if (!h264Decoder_ || !h264Decoder_->IsOpen() || videoFallback_) return;
+        rendered = h264Decoder_->Drain(8);
+        if (rendered < 0 || h264Decoder_->IsErrored()) {
+            error = h264Decoder_->LastError().empty()
+                        ? "Decoder H.264 fallo"
+                        : h264Decoder_->LastError();
+            h264Decoder_->Close();
+            h264Decoder_.reset();
+            decoderName_.clear();
+            h264HaveKeyframe_ = false;
+            h264StallSinceMs_ = 0;
+            h264InFlight_ = 0;
+            videoError_ = error;
+            rendered = -1;
+        } else {
+            h264InFlight_ = std::max(0, h264InFlight_ - rendered);
+            lastH264DrainMs_ = NowMs();
+            if (rendered > 0) {
+                decName = h264Decoder_->CodecName();
+                decoderName_ = decName;
+                if (!loggedFirstKf_) {
+                    loggedFirstKf_ = true;
+                    notifyFirst = true;
+                }
+            }
+        }
+    }
+    if (rendered < 0) {
+        HandleVideoFallback(error.c_str());
+        return;
+    }
+    if (rendered > 0) {
+        h264DecodedFrames_.fetch_add(static_cast<std::uint32_t>(rendered),
+                                     std::memory_order_relaxed);
+        renderedFramesTick_.fetch_add(static_cast<std::uint32_t>(rendered),
+                                      std::memory_order_relaxed);
+        if (notifyFirst) {
+            MP_LOGI("Cliente H.264 primer frame renderizado fid=%u decoder=%s",
+                    lastVideoFrameId_.load(std::memory_order_relaxed), decName.c_str());
+        }
+        VideoReadyCallback cb;
+        {
+            std::lock_guard<std::mutex> lk(videoCbMutex_);
+            cb = videoReadyCb_;
+        }
+        if (cb) cb();
+    }
+#endif
+}
+
+bool OfflineClientSession::ApplyH264Frame(const ReassembledVideo& frame) {
+#if defined(__linux__) || defined(__ANDROID__)
+    if (frame.codec != VideoCodec::H264 || frame.rawPayload.empty()) return false;
+    if (!EnsureH264Decoder()) {
+        std::string err;
+        {
+            std::lock_guard<std::mutex> lk(videoSurfaceMutex_);
+            err = videoError_;
+        }
+        HandleVideoFallback(err.c_str());
+        return false;
+    }
+
+    int rendered = 0;
+    bool transientBusy = false;
+    bool needFallback = false;
+    std::string error;
+    std::string decName;
+    bool logFirstRender = false;
+    {
+        std::lock_guard<std::mutex> lk(videoSurfaceMutex_);
+        if (!h264Decoder_ || !h264Decoder_->IsOpen()) {
+            needFallback = true;
+            error = "Decoder H.264 no disponible";
+        } else {
+            // Drenar salidas pendientes solo si hay frames en vuelo (evita IPC HwBinder innecesario).
+            const int preRendered = (h264InFlight_ > 0) ? h264Decoder_->Drain(8) : 0;
+            if (preRendered < 0 || h264Decoder_->IsErrored()) {
+                needFallback = true;
+                error = h264Decoder_->LastError().empty()
+                            ? "Decoder H.264 fallo"
+                            : h264Decoder_->LastError();
+            } else {
+                rendered += preRendered;
+                h264InFlight_ = std::max(0, h264InFlight_ - preRendered);
+                const std::int64_t ptsUs = static_cast<std::int64_t>(frame.frameId) * 16667LL;
+                bool submitted = h264Decoder_->Submit(
+                    frame.rawPayload.data(), frame.rawPayload.size(), ptsUs, 0);
+                if (!submitted && !h264Decoder_->IsErrored()) {
+                    // Backpressure transitorio (AMEDIACODEC_INFO_TRY_AGAIN_LATER): drenar y reintentar.
+                    const int retryDrain = h264Decoder_->Drain(8);
+                    if (retryDrain < 0 || h264Decoder_->IsErrored()) {
+                        needFallback = true;
+                        error = h264Decoder_->LastError().empty()
+                                    ? "Decoder H.264 fallo"
+                                    : h264Decoder_->LastError();
+                    } else {
+                        rendered += retryDrain;
+                        h264InFlight_ = std::max(0, h264InFlight_ - retryDrain);
+                        submitted = h264Decoder_->Submit(
+                            frame.rawPayload.data(), frame.rawPayload.size(), ptsUs, 2000);
+                    }
+                }
+                if (!needFallback) {
+                    if (!submitted) {
+                        if (h264Decoder_->IsErrored()) {
+                            needFallback = true;
+                            error = h264Decoder_->LastError().empty()
+                                        ? "Submit H.264 fallo"
+                                        : h264Decoder_->LastError();
+                        } else {
+                            // No cerrar el decoder por TRY_AGAIN_LATER puntual; solo hacer fallback si
+                            // el bloqueo dura >2500 ms seguidos.
+                            const std::int64_t nowMs = NowMs();
+                            if (h264StallSinceMs_ == 0) h264StallSinceMs_ = nowMs;
+                            if (nowMs - h264StallSinceMs_ >= 2500) {
+                                needFallback = true;
+                                error = "Decoder H.264 sin buffers de entrada (>2.5 s)";
+                            } else {
+                                transientBusy = true;
+                                h264HaveKeyframe_ = false;
+                            }
+                        }
+                    } else {
+                        h264StallSinceMs_ = 0;
+                        ++h264InFlight_;
+                        lastH264SubmitMs_ = NowMs();
+                        const int postRendered = h264Decoder_->Drain(8);
+                        if (postRendered < 0 || h264Decoder_->IsErrored()) {
+                            needFallback = true;
+                            error = h264Decoder_->LastError().empty()
+                                        ? "Decoder H.264 fallo"
+                                        : h264Decoder_->LastError();
+                        } else {
+                            rendered += postRendered;
+                            h264InFlight_ = std::max(0, h264InFlight_ - postRendered);
+                        }
+                    }
+                }
+            }
+            if (needFallback) {
+                if (h264Decoder_) {
+                    h264Decoder_->Close();
+                    h264Decoder_.reset();
+                }
+                decoderName_.clear();
+                h264HaveKeyframe_ = false;
+                h264StallSinceMs_ = 0;
+                h264InFlight_ = 0;
+                videoError_ = error.empty() ? "Decoder H.264 fallo" : error;
+            } else {
+                decName = h264Decoder_->CodecName();
+                decoderName_ = decName;
+                videoError_.clear();
+                if (rendered > 0 && !loggedFirstKf_) {
+                    loggedFirstKf_ = true;
+                    logFirstRender = true;
+                }
+            }
+        }
+    }
+    if (rendered > 0) {
+        h264DecodedFrames_.fetch_add(static_cast<std::uint32_t>(rendered),
+                                     std::memory_order_relaxed);
+        renderedFramesTick_.fetch_add(static_cast<std::uint32_t>(rendered),
+                                      std::memory_order_relaxed);
+        if (logFirstRender) {
+            MP_LOGI("Cliente H.264 primer frame renderizado fid=%u bytes=%zu decoder=%s",
+                    frame.frameId, frame.rawPayload.size(), decName.c_str());
+        }
+        VideoReadyCallback cb;
+        {
+            std::lock_guard<std::mutex> lk(videoCbMutex_);
+            cb = videoReadyCb_;
+        }
+        if (cb) cb();
+    }
+    if (needFallback) {
+        if (error.empty()) error = "Decoder H.264 fallo";
+        HandleVideoFallback(error.c_str());
+        return false;
+    }
+    if (transientBusy) {
+        needKeyframeReq_.store(true, std::memory_order_release);
+        return true;
+    }
+
+    lastVideoFrameId_.store(frame.frameId, std::memory_order_release);
+    if (frame.frameType == VideoFrameType::Keyframe) {
+        SendInputPacket();
+    }
+    {
+        std::lock_guard<std::mutex> sm(statusMutex_);
+        status_.videoCodec = "h264";
+        status_.decoderName = decName;
+        status_.videoFallback = false;
+        status_.videoError.clear();
+    }
+    return true;
+#else
+    (void)frame;
+    return false;
+#endif
+}
+
 void OfflineClientSession::HandleControlPacket(const std::uint8_t* data, std::size_t len) {
 #if defined(__linux__) || defined(__ANDROID__)
     PacketHeader h{};
     if (!ParseHeader(data, len, h)) return;
     const auto type = static_cast<PacketType>(h.type);
+    if (h.session == session_) {
+        lastHostRxMs_.store(NowMs(), std::memory_order_release);
+    }
     if (type == PacketType::Ping && h.bodySize == sizeof(PingBody)) {
         PingBody ping{};
         std::memcpy(&ping, data + sizeof(PacketHeader), sizeof(ping));
@@ -1558,8 +2958,77 @@ void OfflineClientSession::HandleControlPacket(const std::uint8_t* data, std::si
         }
         return;
     }
+    if (type == PacketType::VideoFallback) {
+        FallbackBody fb{};
+        if (ValidateFallbackBody(data, len, fb)) {
+            {
+                std::lock_guard<std::mutex> lk(videoSurfaceMutex_);
+                if (h264Decoder_) {
+                    h264Decoder_->Close();
+                    h264Decoder_.reset();
+                }
+                decoderName_.clear();
+                h264HaveKeyframe_ = false;
+                h264StallSinceMs_ = 0;
+                h264InFlight_ = 0;
+                videoFallback_ = true;
+                loggedFirstKf_ = false;
+                videoError_ = "Host pidio fallback H.264 (reason=" +
+                              std::to_string(static_cast<unsigned>(fb.reason)) + ")";
+                MP_LOGE("Cliente P%d: Host desactivo H.264 (lastId=%u reason=%u) -> Raw/Lz4",
+                        slot_ + 1, fb.lastId, fb.reason);
+            }
+            std::lock_guard<std::mutex> sl(statusMutex_);
+            status_.videoCodec = "raw";
+            status_.videoFallback = true;
+            status_.videoError = videoError_;
+        }
+        return;
+    }
+    if (type == PacketType::AudioFallback) {
+        FallbackBody fb{};
+        if (ValidateFallbackBody(data, len, fb)) {
+            audioFallback_ = true;
+            MP_LOGI("Cliente P%d: Host desactivo audio delegado/AAC (lastId=%u reason=%u)",
+                    slot_ + 1, fb.lastId, fb.reason);
+            std::lock_guard<std::mutex> sl(statusMutex_);
+            status_.audioFallback = true;
+            status_.audioCodec = audioDelegatedSpu_.load(std::memory_order_relaxed) ? "spu" : "adpcm";
+        }
+        return;
+    }
+    if (type == PacketType::Start && h.session == session_) {
+        startSeen_.store(true, std::memory_order_release);
+        return;
+    }
+    if (type == PacketType::Error) {
+        ErrorBody err{};
+        if (h.bodySize == sizeof(ErrorBody)) {
+            std::memcpy(&err, data + sizeof(PacketHeader), sizeof(err));
+            err.message[sizeof(err.message) - 1] = '\0';
+            const std::string msg = err.message[0] ? err.message : "Error del Host";
+            {
+                std::lock_guard<std::mutex> lk(statusMutex_);
+                lastError_ = msg;
+                status_.lastError = msg;
+                if (err.code == 2 || err.code == 3) {
+                    status_.state = 4;
+                }
+            }
+            if (err.code == 2 || err.code == 3) {
+                state_.store(4, std::memory_order_release);
+                running_.store(false, std::memory_order_release);
+            }
+        }
+        return;
+    }
     if (type == PacketType::RoomClose) {
-        lastError_ = "El Host cerro la sala";
+        {
+            std::lock_guard<std::mutex> lk(statusMutex_);
+            lastError_ = "El Host cerro la sala";
+            status_.lastError = lastError_;
+            status_.state = 5;
+        }
         state_.store(5, std::memory_order_release);
         running_.store(false, std::memory_order_release);
         return;
@@ -1655,6 +3124,10 @@ void OfflineClientSession::HandleSaveEnd(const SaveEndBody& body) {
     std::memcpy(&ctrlAddr, hostCtrlAddr_, sizeof(ctrlAddr));
     SendControl(controlSock_, ctrlAddr, PacketType::SaveResult, slot_, session_, ++ctrlSeq_, res);
 #endif
+    saveWire_.clear();
+    saveWire_.shrink_to_fit();
+    saveChunkGot_.clear();
+    saveChunkGot_.shrink_to_fit();
     saveDoneFlag_.store(true, std::memory_order_release);
 }
 
@@ -1667,40 +3140,15 @@ void OfflineClientSession::HandleMediaPacket(const std::uint8_t* data, std::size
     if (type == PacketType::VideoKeyframe || type == PacketType::VideoDelta) {
         VideoFragment frag{};
         if (!ValidateVideoFragment(data, len, frag)) return;
-        if (reassembler_.OnFragment(frag, reassembled_)) {
-            bool needsKf = false;
-            std::uint32_t curFid = lastVideoFrameId_.load(std::memory_order_relaxed);
-            if (ApplyReassembledVideo(reassembled_, frame565_.data(), curFid, needsKf)) {
-                lastVideoFrameId_.store(curFid, std::memory_order_release);
-                if (reassembled_.frameType == VideoFrameType::Keyframe) {
-                    if (!loggedFirstKf_) {
-#if defined(__linux__) || defined(__ANDROID__)
-                        std::uint32_t whitePx = 0, zeroPx = 0;
-                        CountFrame565Stats(frame565_.data(), whitePx, zeroPx);
-                        MP_LOGI("Cliente KF#1 fid=%u codec=%d white=%u zero=%u",
-                                curFid, static_cast<int>(reassembled_.codec), whitePx, zeroPx);
-#endif
-                        loggedFirstKf_ = true;
-                    }
-                    // Confirmar Keyframe de inmediato para que el Host reanude deltas sin esperar 16 ms.
-                    SendInputPacket();
-                }
-                Frame565Callback cb;
-                {
-                    std::lock_guard<std::mutex> lk(cbMutex_);
-                    cb = frameCb_;
-                }
-                if (cb) cb(frame565_.data());
-            } else if (needsKf) {
-                SendKeyframeReq();
-            }
-        }
+        lastHostRxMs_.store(NowMs(), std::memory_order_release);
+        if (reassembler_.OnFragment(frag, reassembled_)) OnVideoFrameReady(NowMs());
         return;
     }
 
     if (type == PacketType::Audio) {
         AudioPacket pkt{};
         if (!ValidateAudioPacket(data, len, pkt)) return;
+        lastHostRxMs_.store(NowMs(), std::memory_order_release);
         if (hasAudioSeq_) {
             const std::int32_t delta = static_cast<std::int32_t>(pkt.audioSeq - expectedAudioSeq_);
             if (delta < 0) {
@@ -1719,8 +3167,213 @@ void OfflineClientSession::HandleMediaPacket(const std::uint8_t* data, std::size
             audioDelegatedSpu_.store(true, std::memory_order_release);
             std::lock_guard<std::mutex> lk(spuMutex_);
             std::memcpy(spuState_.data(), pkt.data, kAudioSpuStateBytes);
+            audioFallback_ = false;
+        } else if (pkt.codec == AudioCodec::Aac) {
+            // AAC no integrado aun en este cliente: pedir al Host volver a ADPCM.
+            if (!audioFallback_) {
+                audioFallback_ = true;
+                audioDelegatedSpu_.store(false, std::memory_order_release);
+                SendFallback(PacketType::AudioFallback, lastAudioSeq_.load(std::memory_order_relaxed), 2);
+                MP_LOGE("Cliente P%d: paquete AAC sin decoder integrado -> ADPCM", slot_ + 1);
+            }
         }
     }
+}
+
+// Aplica un frame reensamblado sobre la imagen actual y lo entrega a la pantalla.
+bool OfflineClientSession::ApplyVideoFrame(const ReassembledVideo& frame) {
+    bool needsKf = false;
+    std::uint32_t curFid = lastVideoFrameId_.load(std::memory_order_relaxed);
+    if (!ApplyReassembledVideo(frame, frame565_.data(), curFid, needsKf)) {
+        if (needsKf) SendKeyframeReq();
+        return false;
+    }
+    lastVideoFrameId_.store(curFid, std::memory_order_release);
+    renderedFramesTick_.fetch_add(1, std::memory_order_relaxed);
+    if (frame.frameType == VideoFrameType::Keyframe) {
+#if defined(__linux__) || defined(__ANDROID__)
+        if (!loggedFirstKf_) {
+            std::uint32_t whitePx = 0, zeroPx = 0;
+            CountFrame565Stats(frame565_.data(), whitePx, zeroPx);
+            MP_LOGI("Cliente KF#1 fid=%u codec=%d white=%u zero=%u\n",
+                    curFid, static_cast<int>(frame.codec), whitePx, zeroPx);
+        }
+#endif
+        loggedFirstKf_ = true;
+        SendInputPacket();  // confirma el keyframe para que el host reanude sin esperar
+    }
+    Frame565Callback cb;
+    {
+        std::lock_guard<std::mutex> lk(cbMutex_);
+        cb = frameCb_;
+    }
+    if (cb) cb(frame565_.data());
+    return true;
+}
+
+// Un frame completo: se aplica si su base ya esta en pantalla; si no, se retiene unos ms
+// (casi siempre es reordenamiento o un fragmento que ya se esta retransmitiendo).
+void OfflineClientSession::OnVideoFrameReady(std::int64_t nowMs) {
+    if (reassembled_.codec == VideoCodec::H264) {
+        if (videoFallback_) return;  // el Host volvera a enviar Raw tras nuestro fallback
+        videoH264Seen_ = true;
+        if (reassembled_.frameType == VideoFrameType::Keyframe) {
+            for (auto& h : held_) {
+                if (h.used && h.frame.frameId <= reassembled_.frameId) h.used = false;
+            }
+            {
+                std::lock_guard<std::mutex> lk(videoSurfaceMutex_);
+                h264HaveKeyframe_ = true;
+            }
+            if (ApplyH264Frame(reassembled_)) DrainHeldVideo();
+            return;
+        }
+        bool haveKf = false;
+        {
+            std::lock_guard<std::mutex> lk(videoSurfaceMutex_);
+            haveKf = h264HaveKeyframe_;
+        }
+        if (!haveKf) {
+            SendKeyframeReq();
+            return;
+        }
+        const std::uint32_t curH264 = lastVideoFrameId_.load(std::memory_order_relaxed);
+        if (curH264 != 0 && reassembled_.frameId <= curH264) return;
+        // Retener P-frames adelantados para que NACK/reordenamiento recupere el anterior sin pedir IDR.
+        if (curH264 != 0 && reassembled_.baseFrameId != curH264) {
+            HoldVideoFrame(nowMs);
+            return;
+        }
+        if (ApplyH264Frame(reassembled_)) DrainHeldVideo();
+        return;
+    }
+    if (reassembled_.frameType == VideoFrameType::Keyframe) {
+        ApplyVideoFrame(reassembled_);
+        DrainHeldVideo();
+        return;
+    }
+    const std::uint32_t cur = lastVideoFrameId_.load(std::memory_order_relaxed);
+    if (cur == 0) {
+        // Sin keyframe previo no se puede aplicar un delta. El host reenvia el keyframe mientras
+        // no reciba ACK, asi que no hace falta pedirlo por cada delta (evita rafagas en la conexion).
+        return;
+    }
+    if (reassembled_.frameId <= cur) return;  // llego tarde y ya fue superado
+    if (reassembled_.baseFrameId == cur) {
+        if (ApplyVideoFrame(reassembled_)) DrainHeldVideo();
+        return;
+    }
+    HoldVideoFrame(nowMs);
+}
+
+void OfflineClientSession::HoldVideoFrame(std::int64_t nowMs) {
+    HeldVideo* target = nullptr;
+    for (auto& h : held_) {
+        if (!h.used) { target = &h; break; }
+    }
+    if (!target) {  // sin espacio: sustituir el mas antiguo
+        target = &held_[0];
+        for (auto& h : held_) {
+            if (h.recvMs < target->recvMs) target = &h;
+        }
+    }
+    target->used = true;
+    target->recvMs = nowMs;
+    target->frame = reassembled_;  // reutiliza la capacidad del buffer
+}
+
+// Aplica en orden todos los deltas retenidos cuya base ya esta en pantalla (Raw/Lz4 y H.264).
+void OfflineClientSession::DrainHeldVideo() {
+    bool progress = true;
+    while (progress) {
+        progress = false;
+        const std::uint32_t cur = lastVideoFrameId_.load(std::memory_order_relaxed);
+        for (auto& h : held_) {
+            if (!h.used) continue;
+            if (h.frame.frameId <= cur) { h.used = false; continue; }  // obsoleto
+            if (h.frame.frameType == VideoFrameType::Delta && h.frame.baseFrameId == cur) {
+                h.used = false;
+                if (h.frame.codec == VideoCodec::H264) {
+                    bool canDecode = false;
+                    {
+                        std::lock_guard<std::mutex> lk(videoSurfaceMutex_);
+                        canDecode = !videoFallback_ && h264HaveKeyframe_;
+                    }
+                    if (!canDecode) continue;
+                    ApplyH264Frame(h.frame);
+                    if (lastVideoFrameId_.load(std::memory_order_relaxed) == cur) return;
+                } else {
+                    ApplyVideoFrame(h.frame);
+                }
+                progress = true;
+                break;  // volver a evaluar con el nuevo estado
+            }
+        }
+    }
+}
+
+// Si un delta lleva demasiado tiempo esperando su base, se descarta lo retenido y se pide keyframe.
+void OfflineClientSession::ExpireHeldVideo(std::int64_t nowMs) {
+    bool expired = false;
+    for (const auto& h : held_) {
+        if (h.used && nowMs - h.recvMs >= kHoldMs) { expired = true; break; }
+    }
+    if (!expired) return;
+    for (auto& h : held_) h.used = false;
+    {
+        std::lock_guard<std::mutex> lk(videoSurfaceMutex_);
+        if (videoH264Seen_ && !videoFallback_) h264HaveKeyframe_ = false;
+    }
+    SendKeyframeReq();
+}
+
+// Pide al host los fragmentos que faltan de frames incompletos (retransmision selectiva).
+void OfflineClientSession::SendNacks(std::int64_t nowMs) {
+#if defined(__linux__) || defined(__ANDROID__)
+    IncompleteVideo inc[8];
+    const std::size_t n = reassembler_.CollectIncomplete(inc, 8);
+
+    // Quitar del seguimiento los frames que ya se completaron.
+    for (auto& t : nackTrack_) {
+        if (!t.used) continue;
+        bool still = false;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (inc[i].frameId == t.frameId) { still = true; break; }
+        }
+        if (!still) t.used = false;
+    }
+
+    for (std::size_t i = 0; i < n; ++i) {
+        NackTrack* t = nullptr;
+        for (auto& x : nackTrack_) {
+            if (x.used && x.frameId == inc[i].frameId) { t = &x; break; }
+        }
+        if (!t) {
+            for (auto& x : nackTrack_) {
+                if (!x.used) { t = &x; break; }
+            }
+            if (!t) t = &nackTrack_[0];
+            t->used = true;
+            t->frameId = inc[i].frameId;
+            t->firstMs = nowMs;
+            t->lastNackMs = 0;
+        }
+        if (nowMs - t->firstMs < kNackDelayMs) continue;        // dar tiempo al reordenamiento
+        if (nowMs - t->lastNackMs < kNackIntervalMs) continue;  // no inundar
+        t->lastNackMs = nowMs;
+
+        NackBody nb{};
+        nb.frameId = inc[i].frameId;
+        nb.fragCount = inc[i].fragCount;
+        nb.reserved = 0;
+        for (std::size_t w = 0; w < 4; ++w) nb.missing[w] = inc[i].missing[w];
+        sockaddr_in ctrlAddr{};
+        std::memcpy(&ctrlAddr, hostCtrlAddr_, sizeof(ctrlAddr));
+        SendControl(controlSock_, ctrlAddr, PacketType::Nack, slot_, session_, ++ctrlSeq_, nb);
+    }
+#else
+    (void)nowMs;
+#endif
 }
 
 void OfflineClientSession::SetOutputSampleRate(int sampleRate) noexcept {
@@ -1932,16 +3585,43 @@ void OfflineClientSession::NetworkLoop() {
     std::uint8_t rxBuf[kUdpPayloadMax];
     std::int64_t lastInputNs = 0;
     std::int64_t lastPingNs = 0;
+    // Ultimo estado de entrada enviado: se reenvia al cambiar (sin esperar 16 ms).
+    std::uint32_t lastInBtn = 0xFFFFFFFFu;
+    int lastInTx = -1;
+    int lastInTy = -1;
+    bool lastInTouch = false;
+    bool lastInLid = false;
     std::int64_t windowMs = NowMs();
-    std::uint32_t framesInWindow = 0;
-    std::uint32_t lastFrameCounted = 0;
     std::uint64_t bytesInWindow = 0;
 
     while (running_.load(std::memory_order_acquire)) {
         const std::int64_t nowNs = NowNs();
-        if (nowNs - lastInputNs >= 16666667LL) {
-            lastInputNs = nowNs;
-            SendInputPacket();
+        // JoinConfirm/Ready son UDP sin confirmacion: si se pierden, el Host no arranca el invitado
+        // y el cliente se queda en blanco. Se reenvian hasta recibir Start.
+        if (!startSeen_.load(std::memory_order_acquire) && NowMs() - lastReadyTxMs_ >= 200) {
+            lastReadyTxMs_ = NowMs();
+            sockaddr_in readyAddr{};
+            std::memcpy(&readyAddr, hostCtrlAddr_, sizeof(readyAddr));
+            SendHeaderOnly(controlSock_, readyAddr, PacketType::JoinConfirm, slot_, session_, ++ctrlSeq_);
+            SendHeaderOnly(controlSock_, readyAddr, PacketType::Ready, slot_, session_, ++ctrlSeq_);
+        }
+        {
+            const std::uint32_t btn = buttons_.load(std::memory_order_acquire);
+            const int tx = touchX_.load(std::memory_order_relaxed);
+            const int ty = touchY_.load(std::memory_order_relaxed);
+            const bool touch = touching_.load(std::memory_order_acquire);
+            const bool lid = lidClosed_.load(std::memory_order_acquire);
+            const bool changed = (btn != lastInBtn) || (tx != lastInTx) || (ty != lastInTy) ||
+                                 (touch != lastInTouch) || (lid != lastInLid);
+            if (changed || nowNs - lastInputNs >= 16000000LL) {
+                lastInputNs = nowNs;
+                lastInBtn = btn;
+                lastInTx = tx;
+                lastInTy = ty;
+                lastInTouch = touch;
+                lastInLid = lid;
+                SendInputPacket();
+            }
         }
         if (nowNs - lastPingNs >= 500000000LL) {
             lastPingNs = nowNs;
@@ -1953,7 +3633,12 @@ void OfflineClientSession::NetworkLoop() {
         fds[0].events = POLLIN;
         fds[1].fd = mediaSock_;
         fds[1].events = POLLIN;
-        ::poll(fds, 2, 1);
+        int pollMs = 6;
+        {
+            std::lock_guard<std::mutex> lk(videoSurfaceMutex_);
+            if (h264InFlight_ > 0) pollMs = 4;
+        }
+        ::poll(fds, 2, pollMs);
 
         if (fds[0].revents & POLLIN) {
             for (;;) {
@@ -1968,20 +3653,56 @@ void OfflineClientSession::NetworkLoop() {
                 if (n <= 0) break;
                 bytesInWindow += static_cast<std::uint64_t>(n);
                 HandleMediaPacket(rxBuf, static_cast<std::size_t>(n));
-                const std::uint32_t curFid = lastVideoFrameId_.load(std::memory_order_relaxed);
-                if (curFid != lastFrameCounted) {
-                    lastFrameCounted = curFid;
-                    ++framesInWindow;
-                }
             }
         }
 
+        if (needKeyframeReq_.exchange(false, std::memory_order_acq_rel)) {
+            SendKeyframeReq();
+        }
         const std::int64_t nowMs = NowMs();
+        bool shouldDrain = false;
+        {
+            std::lock_guard<std::mutex> lk(videoSurfaceMutex_);
+            shouldDrain = videoH264Seen_ && !videoFallback_ &&
+                          (h264InFlight_ > 0 || (lastH264SubmitMs_ > 0 && nowMs - lastH264SubmitMs_ < 60)) &&
+                          (nowMs - lastH264DrainMs_ >= 4);
+        }
+        if (shouldDrain) {
+            DrainH264Decoder();
+        }
+
+        SendNacks(nowMs);
+        ExpireHeldVideo(nowMs);
+        // Si el Host desaparecio sin que llegara RoomClose (perdida UDP/app cerrada), desconectar limpio.
+        const std::int64_t lastRx = lastHostRxMs_.load(std::memory_order_acquire);
+        if (lastRx > 0 && nowMs - lastRx >= 5000) {
+            {
+                std::lock_guard<std::mutex> lk(statusMutex_);
+                lastError_ = "El Host cerro la sala o se perdio la conexion";
+                status_.lastError = lastError_;
+                status_.state = 5;
+            }
+            state_.store(5, std::memory_order_release);
+            running_.store(false, std::memory_order_release);
+            break;
+        }
         if (nowMs - windowMs >= 1000) {
             const float secs = static_cast<float>(nowMs - windowMs) / 1000.0f;
+            const std::uint32_t framesInWindow = renderedFramesTick_.exchange(0, std::memory_order_acq_rel);
+            std::string decName;
+            std::string vidErr;
+            bool h264Seen = false;
+            {
+                std::lock_guard<std::mutex> lk(videoSurfaceMutex_);
+                decName = decoderName_;
+                vidErr = videoError_;
+                h264Seen = videoH264Seen_;
+            }
             std::lock_guard<std::mutex> lk(statusMutex_);
             status_.state = state_.load(std::memory_order_relaxed);
             status_.hostIp = cfg_.hostIp;
+            status_.hostName = hostName_;
+            status_.playerName = cfg_.playerName;
             status_.slot = slot_;
             status_.videoFps = static_cast<float>(framesInWindow) / secs;
             status_.kbps = (static_cast<float>(bytesInWindow) * 8.0f) / (secs * 1000.0f);
@@ -1989,10 +3710,28 @@ void OfflineClientSession::NetworkLoop() {
             status_.audioDelegatedSpu = audioDelegatedSpu_.load(std::memory_order_relaxed);
             status_.saveTransferred = saveTransferred_.load(std::memory_order_relaxed);
             status_.lastError = lastError_;
-            framesInWindow = 0;
+            status_.videoCodec = (h264Seen && !videoFallback_) ? "h264" : "raw";
+            status_.audioCodec = status_.audioDelegatedSpu ? "spu" : "adpcm";
+            status_.videoFallback = videoFallback_;
+            status_.audioFallback = audioFallback_;
+            status_.decoderName = decName;
+            status_.h264Frames = h264DecodedFrames_.load(std::memory_order_relaxed);
+            status_.videoError = vidErr;
             bytesInWindow = 0;
             windowMs = nowMs;
         }
+    }
+    // Liberar decoder HW al salir del bucle (incluye RoomClose/timeout) para evitar buffers congelados.
+    {
+        std::lock_guard<std::mutex> lk(videoSurfaceMutex_);
+        if (h264Decoder_) {
+            h264Decoder_->Close();
+            h264Decoder_.reset();
+        }
+        decoderName_.clear();
+        h264HaveKeyframe_ = false;
+        h264StallSinceMs_ = 0;
+        h264InFlight_ = 0;
     }
 #endif
 }
@@ -2003,6 +3742,8 @@ ClientStatus OfflineClientSession::GetStatus() const {
     copy.state = state_.load(std::memory_order_relaxed);
     copy.slot = slot_;
     copy.hostIp = cfg_.hostIp;
+    copy.hostName = hostName_;
+    copy.playerName = cfg_.playerName;
     copy.lastFrameId = lastVideoFrameId_.load(std::memory_order_relaxed);
     copy.audioDelegatedSpu = audioDelegatedSpu_.load(std::memory_order_relaxed);
     copy.saveTransferred = saveTransferred_.load(std::memory_order_relaxed);

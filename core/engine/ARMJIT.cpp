@@ -238,6 +238,7 @@ ARMJIT::~ARMJIT() noexcept
 {
     JitEnableWrite();
     ResetBlockCache();
+    JitEnableExecute();
     FreeLookupTables();
 }
 
@@ -396,8 +397,8 @@ void ARMJIT::Reset() noexcept
 {
     JitEnableWrite();
     ResetBlockCache();
-
     Memory.Reset();
+    JitEnableExecute();
 }
 
 void FloodFillSetFlags(FetchedInstr instrs[], int start, u8 flags)
@@ -672,7 +673,7 @@ void ARMJIT::SetJITArgs(JITArgs args) noexcept
 
 void ARMJIT::SetMaxBlockSize(int size) noexcept
 {
-    SetJITArgs(JITArgs{static_cast<unsigned>(size), LiteralOptimizations, LiteralOptimizations, FastMemory});
+    SetJITArgs(JITArgs{static_cast<unsigned>(size), LiteralOptimizations, BranchOptimizations, FastMemory});
 }
 
 void ARMJIT::SetLiteralOptimizations(bool enabled) noexcept
@@ -1057,8 +1058,14 @@ void ARMJIT::CompileBlock(ARM* cpu) noexcept
         FloodFillSetFlags(instrs, i - 1, 0xF);
 
         JitEnableWrite();
+        const auto jitT0 = std::chrono::steady_clock::now();
         block->EntryPoint = JITCompiler.CompileBlock(cpu, thumb, instrs, i, hasMemoryInstr);
+        const auto jitT1 = std::chrono::steady_clock::now();
         JitEnableExecute();
+        StatBlocksCompiled.fetch_add(1, std::memory_order_relaxed);
+        StatCompileTimeNs.fetch_add(
+            static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(jitT1 - jitT0).count()),
+            std::memory_order_relaxed);
 
         JIT_DEBUGPRINT("block start %p\n", block->EntryPoint);
     }
@@ -1066,6 +1073,7 @@ void ARMJIT::CompileBlock(ARM* cpu) noexcept
     {
         JIT_DEBUGPRINT("restored! %p\n", prevBlock);
         block = prevBlock;
+        StatBlocksRestored.fetch_add(1, std::memory_order_relaxed);
     }
 
     assert((localAddr & 1) == 0);
@@ -1101,7 +1109,7 @@ void ARMJIT::InvalidateByAddr(u32 localAddr) noexcept
 
     AddressRange* region = CodeMemRegions[localAddr >> 27];
     AddressRange* range = &region[(localAddr & 0x7FFFFFF) / 512];
-    u32 mask = 1 << ((localAddr & 0x1FF) / 16);
+    const u32 addrBit = 1u << ((localAddr & 0x1FF) / 16);
 
     range->Code = 0;
     for (int i = 0; i < range->Blocks.Length;)
@@ -1109,24 +1117,25 @@ void ARMJIT::InvalidateByAddr(u32 localAddr) noexcept
         JitBlock* block = range->Blocks[i];
 
         bool invalidated = false;
-        u32 mask = 0;
+        u32 blockMask = 0;
         for (int j = 0; j < block->NumAddresses; j++)
         {
             if (block->AddressRanges()[j] == (localAddr & ~0x1FF))
             {
-                mask = block->AddressMasks()[j];
-                invalidated = block->AddressMasks()[j] & mask;
-                assert(mask);
+                blockMask = block->AddressMasks()[j];
+                invalidated = (blockMask & addrBit) != 0;
+                assert(blockMask);
                 break;
             }
         }
-        assert(mask);
+        assert(blockMask);
         if (!invalidated)
         {
-            range->Code |= mask;
+            range->Code |= blockMask;
             i++;
             continue;
         }
+        StatInvalidations.fetch_add(1, std::memory_order_relaxed);
         range->Blocks.Remove(i);
 
         if (range->Blocks.Length == 0
@@ -1335,8 +1344,11 @@ void ARMJIT::ResetBlockCache() noexcept
     }
     JitBlocks9.clear();
     JitBlocks7.clear();
+    StatCacheResets.fetch_add(1, std::memory_order_relaxed);
 
+    JitEnableWrite();
     JITCompiler.Reset();
+    JitEnableExecute();
 }
 
 void ARMJIT::JitEnableWrite() noexcept
@@ -1345,7 +1357,8 @@ void ARMJIT::JitEnableWrite() noexcept
         if (__builtin_available(macOS 11.0, *))
             pthread_jit_write_protect_np(false);
     #elif defined(__NetBSD__)
-        mprotect(JITCompiler.CodeMemBase, ARMJIT_Global::CodeMemorySliceSize, PROT_READ | PROT_WRITE);
+        if (JitWriteDepth++ == 0)
+            mprotect(JITCompiler.CodeMemBase, ARMJIT_Global::CodeMemorySliceSize, PROT_READ | PROT_WRITE);
     #endif
 }
 
@@ -1355,7 +1368,8 @@ void ARMJIT::JitEnableExecute() noexcept
         if (__builtin_available(macOS 11.0, *))
             pthread_jit_write_protect_np(true);
     #elif defined(__NetBSD__)
-        mprotect(JITCompiler.CodeMemBase, ARMJIT_Global::CodeMemorySliceSize, PROT_READ | PROT_EXEC);
+        if (JitWriteDepth > 0 && --JitWriteDepth == 0)
+            mprotect(JITCompiler.CodeMemBase, ARMJIT_Global::CodeMemorySliceSize, PROT_READ | PROT_EXEC);
     #endif
 }
 

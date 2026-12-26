@@ -12,6 +12,9 @@ import android.os.SystemClock
 import android.content.pm.ActivityInfo
 import android.content.ComponentCallbacks2
 import android.content.Intent
+import android.content.res.Configuration
+import android.view.KeyEvent
+import android.view.MotionEvent
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -34,12 +37,44 @@ import com.penguinds.emu.ui.settings.SettingsViewModel
 import com.penguinds.emu.ui.theme.PenguinDSTheme
 import com.penguinds.emu.ui.updates.AutomaticUpdatePrompt
 import com.penguinds.emu.data.RomCache
+import com.penguinds.emu.diagnostics.DiagnosticsManager
 
 class MainActivity : AppCompatActivity() {
     private val resumeShortcut = MutableStateFlow<ResumeRomRequest?>(null)
+    var activeHardwareKeyHandler: ((KeyEvent) -> Boolean)? = null
+    var activeGenericMotionHandler: ((MotionEvent) -> Boolean)? = null
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val handler = activeHardwareKeyHandler
+        if (handler != null && handler(event)) {
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        val handler = activeGenericMotionHandler
+        if (handler != null && handler(event)) {
+            return true
+        }
+        return super.dispatchGenericMotionEvent(event)
+    }
 
     object GameOrientationPolicy {
-        fun requestedOrientation(): Int = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        fun requestedOrientation(): Int = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    }
+
+    var onLifecycleDiagEvent: ((String) -> Unit)? = null
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val orient = if (newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE) "landscape" else "portrait"
+        onLifecycleDiagEvent?.invoke("config_changed:$orient:mw=${isInMultiWindowMode}")
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        onLifecycleDiagEvent?.invoke("window_focus:$hasFocus")
     }
 
     private fun normalizeApplicationLocale() {
@@ -66,8 +101,10 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
+        onLifecycleDiagEvent = { event ->
+            DiagnosticsManager.recordEvent("lifecycle", event)
+        }
         resumeShortcut.value = LastPlayedRomShortcut.request(intent)
-        requestedOrientation = GameOrientationPolicy.requestedOrientation()
         normalizeApplicationLocale()
         val startupTime = SystemClock.uptimeMillis()
         val settingsViewModel = ViewModelProvider(this)[SettingsViewModel::class.java]
@@ -124,6 +161,26 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        DiagnosticsManager.recordEvent("lifecycle", "activity_start")
+    }
+
+    override fun onResume() {
+        super.onResume()
+        DiagnosticsManager.setAppPaused(false)
+    }
+
+    override fun onPause() {
+        DiagnosticsManager.setAppPaused(true)
+        super.onPause()
+    }
+
+    override fun onStop() {
+        DiagnosticsManager.recordEvent("lifecycle", "activity_stop")
+        super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {

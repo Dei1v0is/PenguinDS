@@ -19,7 +19,7 @@ class ControlsLayoutOverridesTest {
     fun customPositionIsAppliedWhenLayoutIsRecomputed() {
         val input = landscapeInput()
         val base = ControlsLayoutCalculator.compute(input)
-        val id = ControlId.BTN_PAUSE
+        val id = ControlId.BTN_L
         val placement = CustomControlPlacement(0.3f, 0.7f)
 
         val recalculated = ControlsLayoutCalculator.compute(
@@ -64,7 +64,7 @@ class ControlsLayoutOverridesTest {
     @Test
     fun serializedPlacementCanBeReloadedAndRecomputed() {
         val input = landscapeInput()
-        val id = ControlId.BTN_PAUSE
+        val id = ControlId.BTN_L
         val placements = mapOf(
             id to ControlPlacement(centerX = 0.1234567f, centerY = 0.7654321f, scale = 1.1f, alpha = 0.4242424f, visible = true),
         )
@@ -95,13 +95,13 @@ class ControlsLayoutOverridesTest {
     @Test
     fun legacyPlacementWithoutVersionRetainsNormalizedCoordinates() {
         val restored = AppPreferences.deserializeCustomPlacements(
-            """{"BTN_PAUSE":{"nx":0.23,"ny":0.81,"s":1.1,"h":false}}""",
+            """{"BTN_L":{"nx":0.23,"ny":0.81,"s":1.1,"h":false}}""",
         )
 
-        assertEquals(0.23f, restored.getValue(ControlId.BTN_PAUSE).normalizedCenterX, 0.001f)
-        assertEquals(0.81f, restored.getValue(ControlId.BTN_PAUSE).normalizedCenterY, 0.001f)
-        assertEquals(1.1f, restored.getValue(ControlId.BTN_PAUSE).scale, 0.001f)
-        assertTrue(restored.getValue(ControlId.BTN_PAUSE).visible)
+        assertEquals(0.23f, restored.getValue(ControlId.BTN_L).normalizedCenterX, 0.001f)
+        assertEquals(0.81f, restored.getValue(ControlId.BTN_L).normalizedCenterY, 0.001f)
+        assertEquals(1.1f, restored.getValue(ControlId.BTN_L).scale, 0.001f)
+        assertTrue(restored.getValue(ControlId.BTN_L).visible)
     }
 
     @Test
@@ -125,7 +125,7 @@ class ControlsLayoutOverridesTest {
 
     @Test
     fun individualActionControlScaleDoesNotResizeItsSiblings() {
-        val input = landscapeInput()
+        val input = landscapeInput().copy(controlsOverlay = true)
         val base = ControlsLayoutCalculator.compute(input)
         val actionGroup = ControlGroupId.ACTION
         val anchor = base.controls.getValue(actionGroup.placementKey)
@@ -176,8 +176,8 @@ class ControlsLayoutOverridesTest {
             )
         }
         assertEquals(
-            base.controls.getValue(ControlId.BTN_PAUSE).circleVisualRadiusDp * 1.2f,
-            scaled.controls.getValue(ControlId.BTN_PAUSE).circleVisualRadiusDp,
+            base.controls.getValue(ControlId.BTN_L).visualRectDp.width * 1.2f,
+            scaled.controls.getValue(ControlId.BTN_L).visualRectDp.width,
             0.1f,
         )
     }
@@ -185,11 +185,11 @@ class ControlsLayoutOverridesTest {
     @Test
     fun hiddenControlsAreRemovedFromTheRenderedAndInteractiveLayout() {
         val output = ControlsLayoutCalculator.compute(landscapeInput())
-        val hidden = output.withoutControls(setOf(ControlId.BTN_PAUSE, ControlId.BTN_FAST_FORWARD))
+        val hidden = output.withoutControls(setOf(ControlId.BTN_L, ControlId.BTN_R))
 
-        assertTrue(ControlId.BTN_PAUSE !in hidden.controls)
-        assertTrue(ControlId.BTN_FAST_FORWARD !in hidden.controls)
-        assertTrue(ControlId.BTN_SWAP_SCREENS in hidden.controls)
+        assertTrue(ControlId.BTN_L !in hidden.controls)
+        assertTrue(ControlId.BTN_R !in hidden.controls)
+        assertTrue(ControlId.DPAD in hidden.controls)
     }
 
     @Test
@@ -205,16 +205,16 @@ class ControlsLayoutOverridesTest {
     @Test
     fun orientationRoundTripPreservesNormalizedPlacement() {
         val placement = CustomControlPlacement(0.3f, 0.7f)
-        val portrait = portraitInput().copy(customPlacements = mapOf(ControlId.BTN_PAUSE to placement))
-        val landscape = landscapeInput().copy(customPlacements = mapOf(ControlId.BTN_PAUSE to placement))
+        val portrait = portraitInput().copy(customPlacements = mapOf(ControlId.BTN_L to placement))
+        val landscape = landscapeInput().copy(customPlacements = mapOf(ControlId.BTN_L to placement))
 
         val firstPortrait = ControlsLayoutCalculator.compute(portrait)
         ControlsLayoutCalculator.compute(landscape)
         val secondPortrait = ControlsLayoutCalculator.compute(portrait)
-        val firstCenter = firstPortrait.controls.getValue(ControlId.BTN_PAUSE).touchRectDp.centerX to
-            firstPortrait.controls.getValue(ControlId.BTN_PAUSE).touchRectDp.centerY
-        val secondCenter = secondPortrait.controls.getValue(ControlId.BTN_PAUSE).touchRectDp.centerX to
-            secondPortrait.controls.getValue(ControlId.BTN_PAUSE).touchRectDp.centerY
+        val firstCenter = firstPortrait.controls.getValue(ControlId.BTN_L).touchRectDp.centerX to
+            firstPortrait.controls.getValue(ControlId.BTN_L).touchRectDp.centerY
+        val secondCenter = secondPortrait.controls.getValue(ControlId.BTN_L).touchRectDp.centerX to
+            secondPortrait.controls.getValue(ControlId.BTN_L).touchRectDp.centerY
 
         assertEquals(firstCenter.first, secondCenter.first, 0.01f)
         assertEquals(firstCenter.second, secondCenter.second, 0.01f)
@@ -223,7 +223,7 @@ class ControlsLayoutOverridesTest {
     @Test
     fun edgePlacementSurvivesSerializationAndRecomputation() {
         val input = landscapeInput()
-        val id = ControlId.BTN_PAUSE
+        val id = ControlId.BTN_L
         val first = ControlsLayoutCalculator.compute(
             input.copy(customPlacements = mapOf(id to CustomControlPlacement(0f, 0f))),
         )
@@ -331,8 +331,8 @@ class ControlsLayoutOverridesTest {
     @Test
     fun menuAndShortcutControlsShareOnePlacementEach() {
         val input = landscapeInput()
-        for (group in listOf(ControlGroupId.MENU, ControlGroupId.SHORTCUTS)) {
-            val placement = CustomControlPlacement(0.3f, 0.7f, scale = 1.15f)
+        for (group in listOf(ControlGroupId.MENU)) {
+            val placement = CustomControlPlacement(0.5f, 0.7f, scale = 1.15f)
             val output = ControlsLayoutCalculator.compute(
                 input.copy(customPlacements = mapOf(group.placementKey to placement)),
             )
@@ -347,7 +347,7 @@ class ControlsLayoutOverridesTest {
             assertTrue(bounds.isInside(output.safeAreaDp, eps = 0.05f))
             val anchor = output.controls.getValue(group.placementKey)
             assertEquals(
-                output.safeAreaDp.left + output.safeAreaDp.width * 0.3f,
+                output.safeAreaDp.left + output.safeAreaDp.width * 0.5f,
                 anchor.touchRectDp.centerX,
                 0.3f,
             )

@@ -351,6 +351,7 @@ void ScreenLayout::Setup(int screenWidth, int screenHeight,
 
                     M23_Transform(HybScreenMtx, refpoints[4][0], refpoints[4][1]);
                     M23_Transform(HybScreenMtx, refpoints[5][0], refpoints[5][1]);
+                }
             }
             else
             {
@@ -421,7 +422,6 @@ void ScreenLayout::Setup(int screenWidth, int screenHeight,
 
             }
         }
-    }
 
     // position
     {

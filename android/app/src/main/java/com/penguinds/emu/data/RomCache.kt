@@ -25,6 +25,7 @@ import java.util.WeakHashMap
  */
 class RomCache(context: Context) {
 
+    private val appContext = context.applicationContext
     private val penguinDsCacheDir = File(context.cacheDir, "PenguinDS").apply { mkdirs() }
     private val cacheFile = File(penguinDsCacheDir, "penguinds_rom_list_cache_v1.json")
     private val iconsDir = File(penguinDsCacheDir, "icon_cache").apply { mkdirs() }
@@ -169,6 +170,7 @@ class RomCache(context: Context) {
         memoryIcons.evictAll()
         runCatching { cacheFile.delete() }
         runCatching { iconsDir.listFiles()?.forEach { it.delete() } }
+        RomCoverLoader.clearAllDiskAndMemory(appContext)
     }
 
     fun clearMemoryOnly() {
@@ -184,6 +186,7 @@ class RomCache(context: Context) {
                     cache.clearMemoryOnly()
                 }
             }
+            RomCoverLoader.clearAllMemoryCaches()
         }
 
         fun keyFor(uriString: String, lastModified: Long, sizeBytes: Long): String {

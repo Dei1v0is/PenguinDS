@@ -133,6 +133,7 @@ class AppPreferences(private val context: Context) {
 
         // Input
         val TOUCH_LAYOUT = stringPreferencesKey("touch_layout")
+        val CONTROLLER_SKIN = stringPreferencesKey("controller_skin")
         val TOUCH_OPACITY = floatPreferencesKey("touch_opacity")
         val HAPTIC_FEEDBACK = booleanPreferencesKey("haptic_feedback")
         val LEFT_HANDED_MODE = booleanPreferencesKey("left_handed_mode")
@@ -160,6 +161,15 @@ class AppPreferences(private val context: Context) {
         val MP_LAST_HOST_IP = stringPreferencesKey("mp_last_host_ip")
         val MP_LAST_ROM_URI = stringPreferencesKey("mp_last_rom_uri")
         val MP_LAST_ROM_NAME = stringPreferencesKey("mp_last_rom_name")
+        val MP_CALIBRATION_RECORD_JSON = stringPreferencesKey("mp_calibration_record_json")
+        val MP_DIAGNOSTICS_JSON = stringPreferencesKey("mp_diagnostics_json")
+        val MP_SESSION_EVENTS_JSONL = stringPreferencesKey("mp_session_events_jsonl")
+
+        // Diagnostics & support (off by default)
+        val DIAG_ENABLED = booleanPreferencesKey("diag_enabled")
+        val DIAG_FOLDER_URI = stringPreferencesKey("diag_folder_uri")
+        val DIAG_MAX_DURATION_MIN = intPreferencesKey("diag_max_duration_min")
+        val DIAG_MAX_SIZE_MB = intPreferencesKey("diag_max_size_mb")
 
         val expectedTypes = mapOf(
             THEME_MODE.name to String::class.java,
@@ -214,6 +224,7 @@ class AppPreferences(private val context: Context) {
             AUDIO_BIT_DEPTH.name to Int::class.javaObjectType,
             MIC_SOURCE.name to Int::class.javaObjectType,
             TOUCH_LAYOUT.name to String::class.java,
+            CONTROLLER_SKIN.name to String::class.java,
             TOUCH_OPACITY.name to Float::class.javaObjectType,
             HAPTIC_FEEDBACK.name to Boolean::class.javaObjectType,
             LEFT_HANDED_MODE.name to Boolean::class.javaObjectType,
@@ -239,6 +250,9 @@ class AppPreferences(private val context: Context) {
             MP_LAST_HOST_IP.name to String::class.java,
             MP_LAST_ROM_URI.name to String::class.java,
             MP_LAST_ROM_NAME.name to String::class.java,
+            MP_CALIBRATION_RECORD_JSON.name to String::class.java,
+            MP_DIAGNOSTICS_JSON.name to String::class.java,
+            MP_SESSION_EVENTS_JSONL.name to String::class.java,
         )
     }
 
@@ -301,11 +315,6 @@ class AppPreferences(private val context: Context) {
         PenguinDSConfig(
             themeMode = theme,
             receiveUpdates = prefs[Keys.RECEIVE_UPDATES] ?: true,
-            fastForwardMultiplier = FastForwardSpeed.normalize(
-                prefs[Keys.FAST_FORWARD_MULTIPLIER] ?: 200,
-            ),
-            fastForwardFrameSkip = prefs[Keys.FAST_FORWARD_FRAME_SKIP] ?: true,
-            showFastForwardIndicator = prefs[Keys.SHOW_FAST_FORWARD_INDICATOR] ?: false,
             sustainedPerformanceMode = prefs[Keys.SUSTAINED_PERFORMANCE] ?: false,
             romDirectoryUri = prefs[Keys.ROM_DIRECTORY_URI] ?: storageDirectories.defaultRomsUri(),
             romSortOrder = sort,
@@ -334,11 +343,14 @@ class AppPreferences(private val context: Context) {
             videoFilter = filter,
             showFpsCounter = prefs[Keys.SHOW_FPS] ?: false,
             fpsPosition = fpsPos,
-            screenArrangement = enumPreference(
+            screenArrangement = when (enumPreference(
                 prefs[Keys.SCREEN_ARRANGEMENT],
-                ScreenArrangement.NATURAL,
-            ),
-            keepMainScreenTop = prefs[Keys.KEEP_MAIN_SCREEN_TOP] ?: false,
+                ScreenArrangement.VERTICAL,
+            )) {
+                ScreenArrangement.HORIZONTAL -> ScreenArrangement.HORIZONTAL
+                else -> ScreenArrangement.VERTICAL
+            },
+            keepMainScreenTop = false,
             screenRotation = enumPreference(
                 prefs[Keys.SCREEN_ROTATION],
                 ScreenRotation.DEG_0,
@@ -372,6 +384,7 @@ class AppPreferences(private val context: Context) {
             ),
             micSource = MicSourceMode.fromNative(prefs[Keys.MIC_SOURCE] ?: MicSourceMode.SILENCE.nativeCode),
             touchLayout = activeTouchLayout.preset,
+            controllerSkin = enumPreference(prefs[Keys.CONTROLLER_SKIN], ControllerSkin.DARK),
             touchOpacity = activeTouchLayout.opacity.coerceIn(0.15f, 1f),
             touchButtonScale = activeTouchLayout.buttonScale.coerceIn(0.5f, 2f),
             touchComponentScalesPortrait = activeTouchLayout.componentScalesPortrait,
@@ -381,7 +394,6 @@ class AppPreferences(private val context: Context) {
             leftHandedMode = prefs[Keys.LEFT_HANDED_MODE] ?: false,
             hideControlsWithGamepad = prefs[Keys.HIDE_CONTROLS_WITH_GAMEPAD] ?: true,
             disableBackButton = prefs[Keys.DISABLE_BACK_BUTTON] ?: false,
-            disableMenuButton = prefs[Keys.DISABLE_MENU_BUTTON] ?: false,
             customPlacementsPortrait = activePortraitPlacements,
             customPlacementsLandscape = activeLandscapePlacements,
             touchLayoutProfiles = touchLayoutProfiles,
@@ -390,7 +402,7 @@ class AppPreferences(private val context: Context) {
             gameProfiles = deserializeGameProfiles(prefs[Keys.GAME_PROFILES]),
             mpRole = enumPreference(prefs[Keys.MP_ROLE], MultiplayerRole.SINGLE),
             mpGuestCount = (prefs[Keys.MP_GUEST_COUNT] ?: 1).coerceIn(1, 7),
-            mpNetProfile = MultiplayerNetProfile.fromCode(prefs[Keys.MP_NET_PROFILE] ?: 0),
+            mpNetProfile = MultiplayerNetProfile.HIGH_QUALITY,
             mpDelegateAudioSpu = prefs[Keys.MP_DELEGATE_AUDIO_SPU] ?: false,
             mpAdaptiveGuestSkip = prefs[Keys.MP_ADAPTIVE_GUEST_SKIP] ?: true,
             mpAllowSaveTransfer = prefs[Keys.MP_ALLOW_SAVE_TRANSFER] ?: true,
@@ -398,6 +410,13 @@ class AppPreferences(private val context: Context) {
             mpLastHostIp = prefs[Keys.MP_LAST_HOST_IP].orEmpty(),
             mpLastRomUri = prefs[Keys.MP_LAST_ROM_URI] ?: prefs[Keys.LAST_PLAYED_ROM_URI],
             mpLastRomName = prefs[Keys.MP_LAST_ROM_NAME] ?: prefs[Keys.LAST_PLAYED_ROM_NAME],
+            mpCalibrationRecordJson = prefs[Keys.MP_CALIBRATION_RECORD_JSON],
+            mpDiagnosticsJson = prefs[Keys.MP_DIAGNOSTICS_JSON],
+            mpSessionEventsJsonl = prefs[Keys.MP_SESSION_EVENTS_JSONL].orEmpty(),
+            diagnosticsEnabled = prefs[Keys.DIAG_ENABLED] ?: false,
+            diagnosticsFolderUri = prefs[Keys.DIAG_FOLDER_URI],
+            diagnosticsMaxDurationMinutes = (prefs[Keys.DIAG_MAX_DURATION_MIN] ?: 15).coerceIn(0, 240),
+            diagnosticsMaxSizeMb = (prefs[Keys.DIAG_MAX_SIZE_MB] ?: 100).coerceIn(10, 500),
         )
         } catch (error: Exception) {
             Log.e("PenguinDS", "No se pudieron leer las preferencias; se usarán los valores predeterminados.", error)
@@ -415,6 +434,25 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setThemeMode(mode: ThemeMode) {
         context.penguindsDataStore.edit { it[Keys.THEME_MODE] = mode.name }
+    }
+
+    suspend fun setDiagnosticsEnabled(enabled: Boolean) {
+        context.penguindsDataStore.edit { it[Keys.DIAG_ENABLED] = enabled }
+    }
+
+    suspend fun setDiagnosticsFolderUri(uri: String?) {
+        context.penguindsDataStore.edit { prefs ->
+            if (uri.isNullOrBlank()) prefs.remove(Keys.DIAG_FOLDER_URI)
+            else prefs[Keys.DIAG_FOLDER_URI] = uri
+        }
+    }
+
+    suspend fun setDiagnosticsMaxDurationMinutes(minutes: Int) {
+        context.penguindsDataStore.edit { it[Keys.DIAG_MAX_DURATION_MIN] = minutes.coerceIn(0, 240) }
+    }
+
+    suspend fun setDiagnosticsMaxSizeMb(sizeMb: Int) {
+        context.penguindsDataStore.edit { it[Keys.DIAG_MAX_SIZE_MB] = sizeMb.coerceIn(10, 500) }
     }
 
     suspend fun setMpRole(role: MultiplayerRole) {
@@ -453,6 +491,41 @@ class AppPreferences(private val context: Context) {
         context.penguindsDataStore.edit { prefs ->
             if (uri.isNullOrBlank()) prefs.remove(Keys.MP_LAST_ROM_URI) else prefs[Keys.MP_LAST_ROM_URI] = uri
             if (name.isNullOrBlank()) prefs.remove(Keys.MP_LAST_ROM_NAME) else prefs[Keys.MP_LAST_ROM_NAME] = name
+        }
+    }
+
+    suspend fun setMpCalibrationRecord(json: String?) {
+        context.penguindsDataStore.edit { prefs ->
+            if (json.isNullOrBlank()) prefs.remove(Keys.MP_CALIBRATION_RECORD_JSON)
+            else prefs[Keys.MP_CALIBRATION_RECORD_JSON] = json
+        }
+    }
+
+    suspend fun setMpDiagnosticsJson(json: String?) {
+        context.penguindsDataStore.edit { prefs ->
+            if (json.isNullOrBlank()) prefs.remove(Keys.MP_DIAGNOSTICS_JSON)
+            else prefs[Keys.MP_DIAGNOSTICS_JSON] = json
+        }
+    }
+
+    suspend fun setMpSessionEventsJsonl(jsonl: String) {
+        context.penguindsDataStore.edit { prefs ->
+            if (jsonl.isBlank()) prefs.remove(Keys.MP_SESSION_EVENTS_JSONL)
+            else prefs[Keys.MP_SESSION_EVENTS_JSONL] = jsonl
+        }
+    }
+
+    suspend fun appendMpSessionEventsJsonl(newLines: String) {
+        if (newLines.isBlank()) return
+        context.penguindsDataStore.edit { prefs ->
+            val current = prefs[Keys.MP_SESSION_EVENTS_JSONL].orEmpty()
+            val combined = if (current.isBlank()) newLines.trim() else current.trimEnd() + "\n" + newLines.trim()
+            // Limite defensivo de persistencia local (~256 KiB).
+            prefs[Keys.MP_SESSION_EVENTS_JSONL] = if (combined.length > 262_144) {
+                combined.takeLast(262_144).substringAfter('\n', combined.takeLast(262_144))
+            } else {
+                combined
+            }
         }
     }
 
@@ -507,16 +580,6 @@ class AppPreferences(private val context: Context) {
                 }
             }
         }
-    }
-
-    suspend fun setFastForwardMultiplier(multiplier: Int) {
-        context.penguindsDataStore.edit {
-            it[Keys.FAST_FORWARD_MULTIPLIER] = FastForwardSpeed.normalize(multiplier)
-        }
-    }
-
-    suspend fun setShowFastForwardIndicator(enabled: Boolean) {
-        context.penguindsDataStore.edit { it[Keys.SHOW_FAST_FORWARD_INDICATOR] = enabled }
     }
 
     suspend fun setSustainedPerformanceMode(enabled: Boolean) {
@@ -618,10 +681,6 @@ class AppPreferences(private val context: Context) {
         context.penguindsDataStore.edit { it[Keys.ADAPTIVE_PERFORMANCE] = enabled }
     }
 
-    suspend fun setFastForwardFrameSkip(enabled: Boolean) {
-        context.penguindsDataStore.edit { it[Keys.FAST_FORWARD_FRAME_SKIP] = enabled }
-    }
-
     suspend fun setFrameSkipMode(mode: FrameSkipMode) {
         context.penguindsDataStore.edit { it[Keys.FRAME_SKIP_MODE] = mode.name }
     }
@@ -641,26 +700,7 @@ class AppPreferences(private val context: Context) {
     }
 
     suspend fun applyLowEndDefaultsIfNeeded() {
-        context.penguindsDataStore.edit { prefs ->
-            if (prefs[Keys.LOW_END_AUTO_CONFIG_CHECKED] == true) return@edit
-            prefs[Keys.LOW_END_AUTO_CONFIG_CHECKED] = true
-            val hasStoredPerformancePreferences =
-                prefs[Keys.THREADED_RENDER] != null ||
-                    prefs[Keys.EDGE_MARKING_ENABLED] != null ||
-                    prefs[Keys.DEPTH_16_BIT] != null ||
-                    prefs[Keys.LOW_BANDWIDTH_RGB565] != null ||
-                    prefs[Keys.ADAPTIVE_PERFORMANCE] != null ||
-                    prefs[Keys.FRAME_SKIP_MODE] != null ||
-                    prefs[Keys.MAX_CONSECUTIVE_FRAME_SKIPS] != null ||
-                    prefs[Keys.SAFE_FRAME_SKIP] != null ||
-                    prefs[Keys.VIDEO_FILTER] != null ||
-                    prefs[Keys.AUDIO_INTERPOLATION] != null ||
-                    prefs[Keys.AUDIO_LATENCY] != null
-            if (!hasStoredPerformancePreferences && isLowEndDevice()) {
-                applyLowEndPresetTo(prefs)
-                Log.i("PenguinDS", "Dispositivo de gama baja detectado; se aplica el modo gama baja.")
-            }
-        }
+        // Desactivado: el usuario ajusta manualmente las opciones de rendimiento.
     }
 
     private fun applyLowEndPresetTo(prefs: MutablePreferences) {
@@ -809,6 +849,10 @@ class AppPreferences(private val context: Context) {
         context.penguindsDataStore.edit { it[Keys.HAPTIC_FEEDBACK] = enabled }
     }
 
+    suspend fun setControllerSkin(skin: ControllerSkin) {
+        context.penguindsDataStore.edit { it[Keys.CONTROLLER_SKIN] = skin.name }
+    }
+
     suspend fun setLeftHandedMode(enabled: Boolean) {
         context.penguindsDataStore.edit { it[Keys.LEFT_HANDED_MODE] = enabled }
     }
@@ -819,10 +863,6 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setDisableBackButton(enabled: Boolean) {
         context.penguindsDataStore.edit { it[Keys.DISABLE_BACK_BUTTON] = enabled }
-    }
-
-    suspend fun setDisableMenuButton(enabled: Boolean) {
-        context.penguindsDataStore.edit { it[Keys.DISABLE_MENU_BUTTON] = enabled }
     }
 
     suspend fun setCustomPlacements(
@@ -892,7 +932,7 @@ class AppPreferences(private val context: Context) {
                 active.copy(
                     opacity = if (active.opacity.isFinite()) active.opacity.coerceIn(0.15f, 1f) else 0.45f,
                     buttonScale = if (active.buttonScale.isFinite()) active.buttonScale.coerceIn(0.5f, 2f) else 1f,
-                    hiddenControls = active.hiddenControls - ControlId.BTN_PAUSE,
+                    hiddenControls = active.hiddenControls,
                     portraitPlacements = sanitizePlacements(active.portraitPlacements),
                     landscapePlacements = sanitizePlacements(active.landscapePlacements),
                     componentScalesPortrait = active.componentScalesPortrait.mapValues { (_, s) ->
@@ -980,9 +1020,7 @@ class AppPreferences(private val context: Context) {
     suspend fun setKeyMapping(buttonMask: Int, keyCode: Int) {
         context.penguindsDataStore.edit { prefs ->
             val current = deserializeKeyMappings(prefs[Keys.KEY_MAPPINGS]).toMutableMap()
-            if (buttonMask == PenguinDSConfig.FAST_FORWARD_ACTION && keyCode <= 0) {
-                current.remove(buttonMask)
-            } else if (keyCode >= 0) {
+            if (com.penguinds.emu.ui.emulator.input.GamepadInputMapper.isValidPersistedCode(keyCode)) {
                 current[buttonMask] = keyCode
             }
             prefs[Keys.KEY_MAPPINGS] = serializeKeyMappings(current)
@@ -1045,19 +1083,17 @@ class AppPreferences(private val context: Context) {
 
     private fun deserializeKeyMappings(raw: String?): Map<Int, Int> {
         if (raw.isNullOrBlank()) return PenguinDSConfig.DefaultKeyMappings
-        val allowedButtons = PenguinDSConfig.DefaultKeyMappings.keys + PenguinDSConfig.FAST_FORWARD_ACTION
+        val allowedButtons = PenguinDSConfig.DefaultKeyMappings.keys
         val result = PenguinDSConfig.DefaultKeyMappings.toMutableMap()
         raw.split(",").forEach { pair ->
             val parts = pair.split(":")
             if (parts.size == 2) {
                 val btn = parts[0].toIntOrNull()
                 val key = parts[1].toIntOrNull()
-                if (btn != null && key != null && btn in allowedButtons && key >= 0) {
-                    if (btn == PenguinDSConfig.FAST_FORWARD_ACTION && key == 0) {
-                        result.remove(btn)
-                    } else {
-                        result[btn] = key
-                    }
+                if (btn != null && key != null && btn in allowedButtons &&
+                    com.penguinds.emu.ui.emulator.input.GamepadInputMapper.isValidPersistedCode(key)
+                ) {
+                    result[btn] = key
                 }
             }
         }
@@ -1235,7 +1271,7 @@ class AppPreferences(private val context: Context) {
                             componentScalesLandscape = deserializeComponentScales(
                                 obj.optJSONObject("componentScalesLandscape"),
                             ),
-                            components = components + ControlId.BTN_PAUSE,
+                            components = components + ControlId.BTN_MENU,
                             hiddenControls = obj.optJSONArray("hiddenControls")?.let { hiddenArray ->
                                 buildSet {
                                     for (hiddenIndex in 0 until hiddenArray.length()) {

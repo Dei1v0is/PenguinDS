@@ -20,6 +20,8 @@
 #define ARMJIT_H
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <optional>
 #include <memory>
 #include "types.h"
@@ -83,7 +85,31 @@ public:
     int GetMaxBlockSize() const noexcept { return MaxBlockSize; }
     bool LiteralOptimizationsEnabled() const noexcept { return LiteralOptimizations; }
     bool BranchOptimizationsEnabled() const noexcept { return BranchOptimizations; }
-    bool FastMemoryEnabled() const noexcept { return FastMemory; }
+    bool FastMemoryEnabled() const noexcept { return FastMemory && Memory.IsFastMemMapped(); }
+
+    struct JitStats {
+        uint64_t blocksCompiled = 0;
+        uint64_t blocksRestored = 0;
+        uint64_t invalidations = 0;
+        uint64_t cacheResets = 0;
+        uint64_t compileTimeNs = 0;
+    };
+    JitStats GetStats() const noexcept {
+        JitStats s{};
+        s.blocksCompiled = StatBlocksCompiled.load(std::memory_order_relaxed);
+        s.blocksRestored = StatBlocksRestored.load(std::memory_order_relaxed);
+        s.invalidations = StatInvalidations.load(std::memory_order_relaxed);
+        s.cacheResets = StatCacheResets.load(std::memory_order_relaxed);
+        s.compileTimeNs = StatCompileTimeNs.load(std::memory_order_relaxed);
+        return s;
+    }
+
+    int JitWriteDepth = 0;
+    std::atomic<uint64_t> StatBlocksCompiled{0};
+    std::atomic<uint64_t> StatBlocksRestored{0};
+    std::atomic<uint64_t> StatInvalidations{0};
+    std::atomic<uint64_t> StatCacheResets{0};
+    std::atomic<uint64_t> StatCompileTimeNs{0};
 
     void SetJITArgs(JITArgs args) noexcept;
     void SetMaxBlockSize(int size) noexcept;

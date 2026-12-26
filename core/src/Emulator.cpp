@@ -54,10 +54,14 @@ constexpr int64_t kMaxCatchUpNs = 33000000;
 // Salto automatico: se activa si el siguiente fotograma empezara mas tarde que esto respecto
 // a su reloj y se desactiva al volver por debajo del segundo umbral (histeresis).
 constexpr int64_t kAutoSkipStartLagNs = 6000000;
+// Los invitados en SoCs big.LITTLE comparten CPU con el Host; una histeresis algo mayor evita
+// saltos alternados (~30 fps) ante micro-picos breves manteniendo el ritmo real y sync Ni-Fi.
+constexpr int64_t kGuestAutoSkipStartLagNs = 18000000;
 // El HUD consulta las metricas cada segundo, pero escribir varias lineas de log cada
 // segundo puede introducir microtirones en Android. Se registran cada 5 segundos.
 constexpr int64_t kPerfLogIntervalNs = 5000000000LL;
 constexpr int64_t kAutoSkipStopLagNs = 1000000;
+constexpr int64_t kGuestAutoSkipStopLagNs = 6000000;
 // Suavizado para estimar cuanto tarda un frame dibujado o saltado.
 constexpr double kAutoSkipWorkSmoothing = 0.25;
 constexpr int kAutoSkipInitialConsecutive = 1;
@@ -314,8 +318,10 @@ void ConfigureEmulationThread(bool isGuest, int guestIndex) {
     ::pthread_setname_np(::pthread_self(), nameBuf);
 
     if (isGuest) {
-        // Invitados headless usan prioridad normal/ligeramente menor para proteger Host + red.
-        const int actualPrio = SetCurrentThreadPrioritySafe(0, 1, 2);
+        // Guest 1 usa nice=-6 (debajo de Host emu=-10 y Host 3D=-8, pero encima de GL=-4 y UI=0)
+        // para que GLSurfaceView no compita al mismo nivel que el invitado del que depende el sync Ni-Fi.
+        const int targetNice = (guestIndex <= 1) ? -6 : -2;
+        const int actualPrio = SetCurrentThreadPrioritySafe(targetNice, -4, -2);
         const bool affinityOk = ApplyBalancedAffinityForGuest(guestIndex);
         __android_log_print(ANDROID_LOG_INFO, "PenguinDS",
             "Guest thread %s: nice=%d | balanced_affinity=%s",
@@ -369,7 +375,8 @@ Emulator::Emulator(const Config& cfg)
       fastForwardFrameSkip_(cfg.fastForwardFrameSkip),
       adaptivePerformance_(cfg.adaptivePerformance),
       micSource_(static_cast<int>(cfg.micSource)),
-      delegateAudioSpu_(cfg.delegateAudioSpu) {
+      delegateAudioSpu_(cfg.delegateAudioSpu),
+      isHeadlessGuest_(cfg.headlessGuest) {
     ComputeTextureCacheBudget(
         texCacheBudgetBytes_, texCacheMaxEntries_, texCacheRecycleMaxEntries_,
         cfg.lowMemGuest || cfg.headlessGuest);
@@ -569,7 +576,7 @@ bool Emulator::InitConsole(std::string& error) {
     }
 
     melonDS::JITArgs jitArgs;
-    jitArgs.MaxBlockSize = localCfg.headlessGuest ? 24 : 32;
+    jitArgs.MaxBlockSize = (localCfg.headlessGuest && localCfg.lowMemGuest) ? 24 : 32;
     jitArgs.LiteralOptimizations = true;
     jitArgs.BranchOptimizations = true;
     // Invitados secundarios en Host evitan reservar 8 GiB de VA fastmem si hay muchos slots.
@@ -599,9 +606,12 @@ bool Emulator::InitConsole(std::string& error) {
     nds->SetRenderer(std::make_unique<melonDS::SoftRenderer>(*nds));
     melonDS::RendererSettings rs{};
     rs.ScaleFactor = 1;
-    rs.Threaded = localCfg.headlessGuest ? false : localCfg.threadedRender;
-    rs.DisableEdgeMarking = localCfg.disableEdgeMarking || localCfg.headlessGuest;
-    rs.Depth16Bit = localCfg.depth16Bit || localCfg.headlessGuest;
+    const bool guestThreaded = localCfg.headlessGuest && !localCfg.lowMemGuest &&
+                               localCfg.threadedRender && localCfg.guestIndex <= 2;
+    rs.Threaded = localCfg.headlessGuest ? guestThreaded : localCfg.threadedRender;
+    const bool mpBoost = !localCfg.headlessGuest && hostMpBoost_.load(std::memory_order_acquire);
+    rs.DisableEdgeMarking = localCfg.disableEdgeMarking || localCfg.headlessGuest || mpBoost;
+    rs.Depth16Bit = localCfg.depth16Bit || localCfg.headlessGuest || mpBoost;
     rs.KeepMainScreenTop = localCfg.keepMainScreenTop;
     rs.HiresCoordinates = false;
     rs.BetterPolygons = false;
@@ -610,7 +620,10 @@ bool Emulator::InitConsole(std::string& error) {
     rs.TextureCacheRecycleMaxEntries = texCacheRecycleMaxEntries_;
     rs.AllowParallelBands = localCfg.headlessGuest ? false : (GetFastCoreCount() >= 4);
     rs.DisablePostProcess = localCfg.disablePostProcess;
-    nds->GetRenderer().SetRenderSettings(rs);
+    {
+        ScopedGuestThreadHint guestHint(localCfg.headlessGuest);
+        nds->GetRenderer().SetRenderSettings(rs);
+    }
     adaptiveLevel_ = 0;
     adaptiveSlowFrames_ = 0;
     adaptiveFastFrames_ = 0;
@@ -904,11 +917,22 @@ void Emulator::Start() {
 }
 
 void Emulator::Pause() {
+    std::unique_lock<std::mutex> lk(pauseMutex_);
     paused_.store(true, std::memory_order_release);
+    if (std::this_thread::get_id() == emuThreadId_) return;
+    if (!running_.load(std::memory_order_acquire)) return;
+    // Espera acotada hasta que termine el frame activo para evitar carreras con FlushSave/audio/mic
+    // sin riesgo de bloqueo indefinido si el sistema pausa un driver de render.
+    pauseAckCv_.wait_for(lk, std::chrono::milliseconds(500), [this] {
+        return !inFrame_ || !running_.load(std::memory_order_acquire);
+    });
 }
 
 void Emulator::Resume() {
-    { std::lock_guard<std::mutex> lk(pauseMutex_); paused_.store(false, std::memory_order_release); }
+    {
+        std::lock_guard<std::mutex> lk(pauseMutex_);
+        paused_.store(false, std::memory_order_release);
+    }
     pauseCv_.notify_all();
 }
 
@@ -921,6 +945,7 @@ void Emulator::Stop() {
         running_.store(false, std::memory_order_release);
     }
     pauseCv_.notify_all();
+    pauseAckCv_.notify_all();
     if (thread_.joinable()) thread_.join();
 }
 
@@ -939,11 +964,14 @@ void Emulator::ApplyRendererAndAudioSettings(const Config& localCfg, int adaptiv
     if (!nds_) return;
     melonDS::RendererSettings rs{};
     rs.ScaleFactor = 1;
-    rs.Threaded = localCfg.headlessGuest ? false : localCfg.threadedRender;
-    rs.DisableEdgeMarking = localCfg.disableEdgeMarking || localCfg.headlessGuest || adaptiveLevel >= 1;
+    const bool guestThreaded = localCfg.headlessGuest && !localCfg.lowMemGuest &&
+                               localCfg.threadedRender && localCfg.guestIndex <= 2;
+    rs.Threaded = localCfg.headlessGuest ? guestThreaded : localCfg.threadedRender;
+    const bool mpBoost = !localCfg.headlessGuest && hostMpBoost_.load(std::memory_order_acquire);
+    rs.DisableEdgeMarking = localCfg.disableEdgeMarking || localCfg.headlessGuest || mpBoost || adaptiveLevel >= 1;
     // No alternar Depth16Bit desde el gobernador adaptativo: reasignar el buffer
     // de profundidad llama a SetupRenderThread() y genera tirones visibles.
-    rs.Depth16Bit = localCfg.depth16Bit || localCfg.headlessGuest;
+    rs.Depth16Bit = localCfg.depth16Bit || localCfg.headlessGuest || mpBoost;
     rs.KeepMainScreenTop = localCfg.keepMainScreenTop;
     rs.HiresCoordinates = false;
     rs.BetterPolygons = false;
@@ -952,7 +980,10 @@ void Emulator::ApplyRendererAndAudioSettings(const Config& localCfg, int adaptiv
     rs.TextureCacheRecycleMaxEntries = texCacheRecycleMaxEntries_;
     rs.AllowParallelBands = localCfg.headlessGuest ? false : (GetFastCoreCount() >= 4);
     rs.DisablePostProcess = localCfg.disablePostProcess;
-    nds_->GetRenderer().SetRenderSettings(rs);
+    {
+        ScopedGuestThreadHint guestHint(localCfg.headlessGuest);
+        nds_->GetRenderer().SetRenderSettings(rs);
+    }
 
     const bool hostMix = !delegateAudioSpu_.load(std::memory_order_acquire);
     nds_->SPU.SetHostMixingEnabled(hostMix);
@@ -967,6 +998,24 @@ void Emulator::SetDelegateAudioSpu(bool enabled) noexcept {
     delegateAudioSpu_.store(enabled, std::memory_order_release);
     std::lock_guard<std::mutex> lk(ndsMutex_);
     if (nds_) nds_->SPU.SetHostMixingEnabled(!enabled);
+}
+
+void Emulator::SetHostMultiplayerBoost(bool enabled) noexcept {
+    const bool prev = hostMpBoost_.exchange(enabled, std::memory_order_acq_rel);
+    if (prev == enabled) return;
+    runtimeSettingsDirty_.store(true, std::memory_order_release);
+    std::unique_lock<std::mutex> stepLk(emuStepMutex_, std::try_to_lock);
+    if (!stepLk.owns_lock()) return;
+    Config localCfg;
+    {
+        std::lock_guard<std::mutex> cfgLk(configMutex_);
+        localCfg = cfg_;
+    }
+    std::lock_guard<std::mutex> lk(ndsMutex_);
+    if (nds_) {
+        ApplyRendererAndAudioSettings(localCfg, adaptiveLevel_);
+        runtimeSettingsDirty_.store(false, std::memory_order_release);
+    }
 }
 
 bool Emulator::ReadSpuRegisterSnapshot(uint8_t out[264]) {
@@ -1175,12 +1224,14 @@ bool Emulator::ShouldSkipFrame() {
                 0, pacingLagNs_ + static_cast<int64_t>(estimatedWorkNs) - targetFrameNs);
         }
 
+        const int64_t startLagNs = isHeadlessGuest_ ? kGuestAutoSkipStartLagNs : kAutoSkipStartLagNs;
+        const int64_t stopLagNs = isHeadlessGuest_ ? kGuestAutoSkipStopLagNs : kAutoSkipStopLagNs;
         if (!automaticFrameSkipActive_) {
-            if (projectedLagNs > kAutoSkipStartLagNs) {
+            if (projectedLagNs > startLagNs) {
                 automaticFrameSkipActive_ = true;
                 automaticSkipRamp_ = kAutoSkipInitialConsecutive;
             }
-        } else if (projectedLagNs < kAutoSkipStopLagNs) {
+        } else if (projectedLagNs < stopLagNs) {
             automaticFrameSkipActive_ = false;
             automaticSkipRamp_ = kAutoSkipInitialConsecutive;
         }
@@ -1190,7 +1241,7 @@ bool Emulator::ShouldSkipFrame() {
             wantsSkip = consecutiveFrameSkips_ < allowedSkips;
             // Si el tope inicial de saltos seguidos se queda corto y el atraso persiste,
             // se permite un salto consecutivo mas (hasta el maximo configurado).
-            if (!wantsSkip && projectedLagNs > kAutoSkipStartLagNs &&
+            if (!wantsSkip && projectedLagNs > startLagNs &&
                 automaticSkipRamp_ < maxSkips) {
                 ++automaticSkipRamp_;
             }
@@ -1284,11 +1335,7 @@ void Emulator::RunOneFrame() {
     if (audioActive_.load(std::memory_order_relaxed)) {
         const int queued = nds_->SPU.GetOutputSize();
         audioQueuedFrames_.store(queued, std::memory_order_relaxed);
-        bool isGuest = false;
-        {
-            std::lock_guard<std::mutex> lk(configMutex_);
-            isGuest = cfg_.headlessGuest;
-        }
+        const bool isGuest = isHeadlessGuest_;
         if (!isGuest) {
             double desired = 1.0;
             if (!fastForwardNow) {
@@ -1425,6 +1472,7 @@ void Emulator::ThreadMain() {
     pacingFastForward_ = false;
     skippedFramesCounter_.store(0, std::memory_order_relaxed);
     int64_t statsLastLogNs = nextFrameNs_;
+    int64_t lastThermalAffinityCheckNs = nextFrameNs_;
     int64_t perfLogElapsedNs = 0;
     uint64_t perfLogFrames = 0;
     uint64_t lastUnderrunFrames = audioUnderrunFrames_.load(std::memory_order_relaxed);
@@ -1443,10 +1491,28 @@ void Emulator::ThreadMain() {
     currentSkippedFrames_.store(0, std::memory_order_relaxed);
     currentSkippedPercent_.store(0.0f, std::memory_order_relaxed);
 
+    {
+        std::lock_guard<std::mutex> lk(pauseMutex_);
+        emuThreadId_ = std::this_thread::get_id();
+    }
     while (running_) {
-        if (paused_) {
+        bool wasPaused = false;
+        {
             std::unique_lock<std::mutex> lk(pauseMutex_);
-            pauseCv_.wait(lk, [this] { return !paused_ || !running_; });
+            if (paused_) {
+                wasPaused = true;
+                inFrame_ = false;
+                pauseAckCv_.notify_all();
+                pauseCv_.wait(lk, [this] { return !paused_ || !running_; });
+            } else if (!running_) {
+                inFrame_ = false;
+                pauseAckCv_.notify_all();
+                break;
+            } else {
+                inFrame_ = true;
+            }
+        }
+        if (wasPaused) {
             nextFrameNs_ = NowNs();
             pacingFastForward_ = false;
             runFastForward_ = false;
@@ -1484,6 +1550,11 @@ void Emulator::ThreadMain() {
         pacingLagNs_ = std::max<int64_t>(0, t0 - nextFrameNs_);
         RunOneFrame();
         const int64_t t1 = NowNs();
+        {
+            std::lock_guard<std::mutex> lk(pauseMutex_);
+            inFrame_ = false;
+            if (paused_) pauseAckCv_.notify_all();
+        }
 
         ++emuFrames;
         emuWorkTotalNs += (t1 - t0);
@@ -1538,6 +1609,12 @@ void Emulator::ThreadMain() {
 
             perfLogElapsedNs += elapsedNs;
             perfLogFrames += emuFrames;
+#ifdef __ANDROID__
+            if (!isHeadlessGuest_ && (t1 - lastThermalAffinityCheckNs) >= 2000000000LL) {
+                lastThermalAffinityCheckNs = t1;
+                UpdateHostThermalAffinity();
+            }
+#endif
             if (perfLogElapsedNs >= kPerfLogIntervalNs) {
                 const double busyPct = perfLogElapsedNs > 0
                     ? 100.0 * (1.0 - static_cast<double>(perfSleepNs_) /
@@ -1587,9 +1664,29 @@ void Emulator::ThreadMain() {
 
         PaceFrame();
     }
+    {
+        std::lock_guard<std::mutex> lk(pauseMutex_);
+        inFrame_ = false;
+        emuThreadId_ = {};
+        pauseAckCv_.notify_all();
+    }
     pacingActive_ = false;
     currentEmuFps_.store(0.0f, std::memory_order_relaxed);
     currentPresentFps_.store(0.0f, std::memory_order_relaxed);
+}
+
+int Emulator::TryReadAudioBlock(int16_t* out, int frames) {
+    if (!out || frames <= 0) return 0;
+    std::unique_lock<std::mutex> lk(ndsMutex_, std::try_to_lock);
+    if (!lk.owns_lock() || !nds_) return 0;
+    const int avail = nds_->SPU.GetOutputSize();
+    if (avail < frames) {
+        audioQueuedFrames_.store(avail, std::memory_order_relaxed);
+        return 0;
+    }
+    const int got = nds_->SPU.ReadOutput(out, frames);
+    audioQueuedFrames_.store(nds_->SPU.GetOutputSize(), std::memory_order_relaxed);
+    return got;
 }
 
 void Emulator::ReadAudio(int16_t* out, int frames) {
@@ -1598,6 +1695,7 @@ void Emulator::ReadAudio(int16_t* out, int frames) {
     int got = 0;
     if (lk.owns_lock() && nds_) {
         got = nds_->SPU.ReadOutput(out, frames);
+        audioQueuedFrames_.store(nds_->SPU.GetOutputSize(), std::memory_order_relaxed);
     }
 
     if (got >= frames) {
@@ -1654,6 +1752,34 @@ void Emulator::ReadAudio(int16_t* out, int frames) {
     if (got == 0 && !wasActive) {
         audioFadeInRemaining_.store(kAudioFadeInFrames, std::memory_order_release);
     }
+}
+
+Emulator::CoreDiagCounters Emulator::GetDiagCounters() noexcept {
+    CoreDiagCounters out{};
+    std::unique_lock<std::mutex> lk(ndsMutex_, std::try_to_lock);
+    if (!lk.owns_lock() || !nds_) return out;
+    const auto* softRend = dynamic_cast<const melonDS::SoftRenderer*>(&nds_->GPU.GetRenderer());
+    if (softRend) {
+        const auto ts = softRend->GetTexCacheStats();
+        out.texHits = ts.hits;
+        out.texMisses = ts.misses;
+        out.texEvictions = ts.evictions;
+        out.texInvalidations = ts.invalidations;
+        out.texBytes = ts.currentBytes;
+        out.texEntries = ts.currentEntries;
+    }
+#ifdef JIT_ENABLED
+    out.jitEnabled = nds_->IsJITEnabled();
+    const auto js = nds_->JIT.GetStats();
+    out.jitCompiled = js.blocksCompiled;
+    out.jitRestored = js.blocksRestored;
+    out.jitInvalidations = js.invalidations;
+    out.jitResets = js.cacheResets;
+    out.jitCompileTimeNs = js.compileTimeNs;
+#else
+    out.jitEnabled = false;
+#endif
+    return out;
 }
 
 void Emulator::OnNdsSaveWrite(const uint8_t* data, uint32_t len, uint32_t offset, uint32_t writeLen) {

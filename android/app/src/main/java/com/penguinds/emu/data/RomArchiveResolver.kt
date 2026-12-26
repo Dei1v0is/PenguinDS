@@ -65,7 +65,7 @@ internal object RomArchiveResolver {
                     val target = if (isRom) {
                         createExtractionFile(cacheDirectory).also {
                             extractedFile = it
-                            extractedName = entry.name.substringAfterLast('/').substringAfterLast('\\')
+                            extractedName = sanitizeEntryFileName(entry.name)
                         }
                     } else {
                         null
@@ -109,6 +109,18 @@ internal object RomArchiveResolver {
             activeFiles.remove(file.absoluteFile)
         }
         file.delete()
+    }
+
+    private fun sanitizeEntryFileName(rawName: String): String {
+        val base = rawName.substringAfterLast('/').substringAfterLast('\\')
+            .replace('\u0000', '_')
+            .trim()
+        val stem = base.substringBeforeLast('.', base)
+            .replace(Regex("[^\\p{L}\\p{N}._ ()-]"), "_")
+            .trim('.', ' ')
+            .take(120)
+            .ifBlank { "rom" }
+        return if (stem.endsWith(".nds", ignoreCase = true)) stem else "$stem.nds"
     }
 
     private fun createExtractionFile(cacheDirectory: File): File = synchronized(activeLock) {

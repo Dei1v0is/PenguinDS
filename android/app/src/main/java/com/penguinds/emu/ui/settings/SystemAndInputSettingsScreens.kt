@@ -60,6 +60,7 @@ import com.penguinds.emu.R
 import com.penguinds.emu.PenguinDSSettings
 import com.penguinds.emu.data.AppPreferences
 import com.penguinds.emu.data.BiosFileKind
+import com.penguinds.emu.data.ControllerSkin
 import com.penguinds.emu.data.CustomBiosStatus
 import com.penguinds.emu.data.FirmwareLanguage
 import com.penguinds.emu.data.PenguinDSConfig
@@ -190,126 +191,122 @@ fun SystemSettingsPane(
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.lg),
     ) {
-        item {
+        item(key = "sys_fw") {
             PenguinDSMaxWidthContainer {
-                PenguinDSCard {
+                Column {
                     SettingsSectionHeader(title = stringResource(id = R.string.settings_section_firmware))
-                    SettingsClickItem(
-                        title = stringResource(id = R.string.settings_username_title),
-                        subtitle = config.firmwareUsername,
-                        iconPainter = painterResource(id = R.drawable.ic_person),
-                        onClick = { showUsernameDialog = true },
-                    )
-                    SettingsClickItem(
-                        title = stringResource(id = R.string.settings_firmware_lang_title),
-                        subtitle = languageLabel(config.firmwareLanguage),
-                        iconPainter = painterResource(id = R.drawable.ic_language),
-                        onClick = { showLanguageDialog = true },
-                    )
-                    SettingsClickItem(
-                        title = stringResource(id = R.string.settings_firmware_birthday_title),
-                        subtitle = "%02d / %02d".format(config.firmwareBirthdayDay, config.firmwareBirthdayMonth),
-                        iconPainter = painterResource(id = R.drawable.ic_calendar),
-                        onClick = { showBirthdayDialog = true },
-                    )
-                    val colorIdx = config.firmwareFavoriteColor.coerceIn(0, DsFirmwarePalette.lastIndex)
-                    val colorSwatch = DsFirmwarePalette[colorIdx]
-                    val colorName = dsColorName(colorIdx)
-                    SettingsClickItem(
-                        title = stringResource(id = R.string.settings_firmware_color_title),
-                        subtitle = "#${colorIdx + 1} · $colorName",
-                        iconPainter = painterResource(id = R.drawable.ic_palette),
-                        showDivider = false,
-                        trailing = {
-                            Box(
-                                modifier = Modifier
-                                    .size(PenguinDSDimens.RowIconSize)
-                                    .clip(CircleShape)
-                                    .background(colorSwatch)
-                                    .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape),
-                            )
-                        },
-                        onClick = { showColorDialog = true },
-                    )
+                    PenguinDSCard {
+                        SettingsClickItem(
+                            title = stringResource(id = R.string.settings_username_title),
+                            subtitle = config.firmwareUsername,
+                            iconPainter = painterResource(id = R.drawable.ic_person),
+                            onClick = { showUsernameDialog = true },
+                        )
+                        SettingsClickItem(
+                            title = stringResource(id = R.string.settings_firmware_lang_title),
+                            subtitle = languageLabel(config.firmwareLanguage),
+                            iconPainter = painterResource(id = R.drawable.ic_language),
+                            onClick = { showLanguageDialog = true },
+                        )
+                        SettingsClickItem(
+                            title = stringResource(id = R.string.settings_firmware_birthday_title),
+                            subtitle = "%02d / %02d".format(config.firmwareBirthdayDay, config.firmwareBirthdayMonth),
+                            iconPainter = painterResource(id = R.drawable.ic_calendar),
+                            onClick = { showBirthdayDialog = true },
+                        )
+                        val colorIdx = config.firmwareFavoriteColor.coerceIn(0, DsFirmwarePalette.lastIndex)
+                        val colorSwatch = DsFirmwarePalette[colorIdx]
+                        val colorName = dsColorName(colorIdx)
+                        SettingsClickItem(
+                            title = stringResource(id = R.string.settings_firmware_color_title),
+                            subtitle = "#${colorIdx + 1} · $colorName",
+                            iconPainter = painterResource(id = R.drawable.ic_palette),
+                            showDivider = false,
+                            trailing = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(PenguinDSDimens.RowIconSize)
+                                        .clip(CircleShape)
+                                        .background(colorSwatch)
+                                        .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape),
+                                )
+                            },
+                            onClick = { showColorDialog = true },
+                        )
+                    }
                 }
             }
         }
-
-        item {
+        item(key = "sys_bios") {
             PenguinDSMaxWidthContainer {
-                PenguinDSAccordionSection(
-                    title = stringResource(id = R.string.settings_advanced_options),
-                    subtitle = stringResource(id = R.string.settings_system_advanced_sub),
-                    iconPainter = painterResource(id = R.drawable.ic_tune),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = PenguinDSSpacing.md, vertical = PenguinDSSpacing.sm),
-                        verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.lg),
-                    ) {
-                        PenguinDSCard {
-                            SettingsSwitchItem(
-                                title = stringResource(id = R.string.settings_use_custom_bios_title),
-                                subtitle = stringResource(id = R.string.settings_use_custom_bios_sub),
-                                iconPainter = painterResource(id = R.drawable.ic_chip),
-                                checked = config.useCustomBios,
-                                badges = {
-                                    PenguinDSBadge(
-                                        text = stringResource(id = R.string.badge_experimental),
-                                        tone = PenguinDSBadgeTone.WARNING,
-                                    )
-                                },
-                                onCheckedChange = onSetUseCustomBios,
-                            )
-                            BiosRow(
-                                title = stringResource(id = R.string.settings_bios_arm9_title),
-                                loaded = biosStatus.hasArm9,
-                                enabled = config.useCustomBios,
-                                onPick = { onPickBiosFile(BiosFileKind.ARM9_BIOS) },
-                                onClear = { onClearBiosFile(BiosFileKind.ARM9_BIOS) },
-                            )
-                            BiosRow(
-                                title = stringResource(id = R.string.settings_bios_arm7_title),
-                                loaded = biosStatus.hasArm7,
-                                enabled = config.useCustomBios,
-                                onPick = { onPickBiosFile(BiosFileKind.ARM7_BIOS) },
-                                onClear = { onClearBiosFile(BiosFileKind.ARM7_BIOS) },
-                            )
-                            BiosRow(
-                                title = stringResource(id = R.string.settings_bios_firmware_title),
-                                loaded = biosStatus.hasFirmware,
-                                enabled = config.useCustomBios,
-                                onPick = { onPickBiosFile(BiosFileKind.FIRMWARE) },
-                                onClear = { onClearBiosFile(BiosFileKind.FIRMWARE) },
-                            )
-                        }
-                        PenguinDSCard {
-                            SettingsSwitchItem(
-                                title = stringResource(id = R.string.settings_jit_title),
-                                subtitle = stringResource(id = R.string.settings_jit_sub),
-                                iconPainter = painterResource(id = R.drawable.ic_speed),
-                                checked = config.useJit,
-                                showDivider = false,
-                                badges = {
-                                    PenguinDSBadge(
-                                        text = stringResource(id = R.string.badge_recommended),
-                                        tone = PenguinDSBadgeTone.SUCCESS,
-                                    )
-                                },
-                                onCheckedChange = onSetUseJit,
-                            )
-                        }
-                        PenguinDSCard {
-                            SettingsSwitchItem(
-                                title = stringResource(id = R.string.settings_rtc_title),
-                                subtitle = stringResource(id = R.string.settings_rtc_sub),
-                                iconPainter = painterResource(id = R.drawable.ic_schedule),
-                                checked = config.syncRtc,
-                                showDivider = false,
-                                onCheckedChange = onSetSyncRtc,
-                            )
-                        }
+                Column {
+                    SettingsSectionHeader(title = stringResource(id = R.string.settings_section_bios))
+                    PenguinDSCard {
+                        SettingsSwitchItem(
+                            title = stringResource(id = R.string.settings_use_custom_bios_title),
+                            subtitle = stringResource(id = R.string.settings_use_custom_bios_sub),
+                            iconPainter = painterResource(id = R.drawable.ic_chip),
+                            checked = config.useCustomBios,
+                            badges = {
+                                PenguinDSBadge(
+                                    text = stringResource(id = R.string.badge_experimental),
+                                    tone = PenguinDSBadgeTone.WARNING,
+                                )
+                            },
+                            onCheckedChange = onSetUseCustomBios,
+                        )
+                        BiosRow(
+                            title = stringResource(id = R.string.settings_bios_arm9_title),
+                            loaded = biosStatus.hasArm9,
+                            enabled = config.useCustomBios,
+                            onPick = { onPickBiosFile(BiosFileKind.ARM9_BIOS) },
+                            onClear = { onClearBiosFile(BiosFileKind.ARM9_BIOS) },
+                        )
+                        BiosRow(
+                            title = stringResource(id = R.string.settings_bios_arm7_title),
+                            loaded = biosStatus.hasArm7,
+                            enabled = config.useCustomBios,
+                            onPick = { onPickBiosFile(BiosFileKind.ARM7_BIOS) },
+                            onClear = { onClearBiosFile(BiosFileKind.ARM7_BIOS) },
+                        )
+                        BiosRow(
+                            title = stringResource(id = R.string.settings_bios_firmware_title),
+                            loaded = biosStatus.hasFirmware,
+                            enabled = config.useCustomBios,
+                            showDivider = false,
+                            onPick = { onPickBiosFile(BiosFileKind.FIRMWARE) },
+                            onClear = { onClearBiosFile(BiosFileKind.FIRMWARE) },
+                        )
+                    }
+                }
+            }
+        }
+        item(key = "sys_emu") {
+            PenguinDSMaxWidthContainer {
+                Column {
+                    SettingsSectionHeader(title = stringResource(id = R.string.settings_section_emulation))
+                    PenguinDSCard {
+                        SettingsSwitchItem(
+                            title = stringResource(id = R.string.settings_jit_title),
+                            subtitle = stringResource(id = R.string.settings_jit_sub),
+                            iconPainter = painterResource(id = R.drawable.ic_speed),
+                            checked = config.useJit,
+                            badges = {
+                                PenguinDSBadge(
+                                    text = stringResource(id = R.string.badge_recommended),
+                                    tone = PenguinDSBadgeTone.SUCCESS,
+                                )
+                            },
+                            onCheckedChange = onSetUseJit,
+                        )
+                        SettingsSwitchItem(
+                            title = stringResource(id = R.string.settings_rtc_title),
+                            subtitle = stringResource(id = R.string.settings_rtc_sub),
+                            iconPainter = painterResource(id = R.drawable.ic_schedule),
+                            checked = config.syncRtc,
+                            showDivider = false,
+                            onCheckedChange = onSetSyncRtc,
+                        )
                     }
                 }
             }
@@ -415,6 +412,7 @@ private fun BiosRow(
     title: String,
     loaded: Boolean,
     enabled: Boolean,
+    showDivider: Boolean = true,
     onPick: () -> Unit,
     onClear: () -> Unit,
 ) {
@@ -427,6 +425,7 @@ private fun BiosRow(
         },
         iconPainter = painterResource(id = R.drawable.ic_save),
         enabled = enabled,
+        showDivider = showDivider,
         footer = if (loaded && enabled) {
             {
                 PenguinDSSecondaryButton(
@@ -657,16 +656,12 @@ fun FavoriteColorPickerDialog(
                     }
                 }
             }
-            FlowRow(
+            PenguinDSSecondaryButton(
+                text = stringResource(id = R.string.action_close),
+                onClick = onDismiss,
+                outlined = true,
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-            ) {
-                PenguinDSSecondaryButton(
-                    text = stringResource(id = R.string.action_close),
-                    onClick = onDismiss,
-                    outlined = true,
-                )
-            }
+            )
         }
     }
 }
@@ -716,10 +711,10 @@ fun InputSettingsScreen(
         InputSettingsPane(
             config = config,
             onSetLeftHanded = viewModel::setLeftHandedMode,
+            onSetControllerSkin = viewModel::setControllerSkin,
             onSetHideGamepad = viewModel::setHideControlsWithGamepad,
             onSetHaptic = viewModel::setHapticFeedback,
             onSetDisableBackButton = viewModel::setDisableBackButton,
-            onSetDisableMenuButton = viewModel::setDisableMenuButton,
             onOpenControlLayout = onOpenControlLayout,
             onOpenKeyMapping = onOpenKeyMapping,
             contentPadding = settingsContentPadding(innerPadding),
@@ -738,116 +733,98 @@ fun InputSettingsPane(
     onOpenKeyMapping: () -> Unit = {},
     contentPadding: PaddingValues,
     onSetDisableBackButton: (Boolean) -> Unit = {},
-    onSetDisableMenuButton: (Boolean) -> Unit = {},
+    onSetControllerSkin: (ControllerSkin) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    var showSkinDialog by rememberSaveable { mutableStateOf(false) }
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.lg),
     ) {
-        item {
+        item(key = "inp_custom") {
             PenguinDSMaxWidthContainer {
-                PenguinDSCard {
-                    SettingsClickItem(
-                        title = stringResource(id = R.string.settings_input_layout_title),
-                        subtitle = stringResource(id = R.string.settings_input_layout_sub),
-                        iconPainter = painterResource(id = R.drawable.ic_gamepad),
-                        showDivider = false,
-                        onClick = onOpenControlLayout,
-                    )
-                }
-            }
-        }
-        item {
-            PenguinDSMaxWidthContainer {
-                PenguinDSCard {
-                    SettingsClickItem(
-                        title = stringResource(id = R.string.settings_input_keys_section),
-                        subtitle = stringResource(id = R.string.settings_input_mapping_sub),
-                        iconPainter = painterResource(id = R.drawable.ic_tune),
-                        onClick = onOpenKeyMapping,
-                    )
-                }
-            }
-        }
-        item {
-            PenguinDSMaxWidthContainer {
-                PenguinDSCard {
-                    SettingsSwitchItem(
-                        title = stringResource(id = R.string.settings_input_hide_gamepad_title),
-                        subtitle = stringResource(id = R.string.settings_input_hide_gamepad_sub),
-                        iconPainter = painterResource(id = R.drawable.ic_gamepad),
-                        checked = config.hideControlsWithGamepad,
-                        showDivider = false,
-                        onCheckedChange = onSetHideGamepad,
-                    )
-                }
-            }
-        }
-        item {
-            PenguinDSMaxWidthContainer {
-                PenguinDSCard {
-                    SettingsSwitchItem(
-                        title = stringResource(id = R.string.settings_input_haptic_title),
-                        subtitle = stringResource(id = R.string.settings_input_haptic_sub),
-                        iconPainter = painterResource(id = R.drawable.ic_vibration),
-                        checked = config.hapticFeedback,
-                        showDivider = false,
-                        onCheckedChange = onSetHaptic,
-                    )
-                }
-            }
-        }
-        item {
-            PenguinDSMaxWidthContainer {
-                PenguinDSCard {
-                    SettingsSwitchItem(
-                        title = stringResource(id = R.string.settings_input_disable_back_title),
-                        subtitle = stringResource(id = R.string.settings_input_disable_back_sub),
-                        iconPainter = painterResource(id = R.drawable.ic_pause),
-                        checked = config.disableBackButton,
-                        onCheckedChange = onSetDisableBackButton,
-                    )
-                    SettingsSwitchItem(
-                        title = stringResource(id = R.string.settings_input_disable_menu_title),
-                        subtitle = stringResource(id = R.string.settings_input_disable_menu_sub),
-                        iconPainter = painterResource(id = R.drawable.ic_pause),
-                        checked = config.disableMenuButton,
-                        showDivider = config.disableBackButton && config.disableMenuButton,
-                        onCheckedChange = onSetDisableMenuButton,
-                    )
-                    if (config.disableBackButton && config.disableMenuButton) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = PenguinDSSpacing.lg, vertical = PenguinDSSpacing.sm),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
-                        ) {
-                            PenguinDSBadge(
-                                text = stringResource(id = R.string.settings_input_pause_access_warning),
-                                tone = PenguinDSBadgeTone.WARNING,
-                            )
-                        }
+                Column {
+                    SettingsSectionHeader(title = stringResource(id = R.string.settings_group_input_custom))
+                    PenguinDSCard {
+                        SettingsClickItem(
+                            title = stringResource(id = R.string.settings_input_layout_title),
+                            subtitle = stringResource(id = R.string.settings_input_layout_sub),
+                            iconPainter = painterResource(id = R.drawable.ic_gamepad),
+                            onClick = onOpenControlLayout,
+                        )
+                        SettingsClickItem(
+                            title = stringResource(id = R.string.settings_input_skin_title),
+                            subtitle = if (config.controllerSkin == ControllerSkin.WHITE) {
+                                stringResource(id = R.string.settings_input_skin_white)
+                            } else {
+                                stringResource(id = R.string.settings_input_skin_dark)
+                            },
+                            iconPainter = painterResource(id = R.drawable.ic_palette),
+                            onClick = { showSkinDialog = true },
+                        )
+                        SettingsClickItem(
+                            title = stringResource(id = R.string.settings_input_keys_section),
+                            subtitle = stringResource(id = R.string.settings_input_mapping_sub),
+                            iconPainter = painterResource(id = R.drawable.ic_tune),
+                            showDivider = false,
+                            onClick = onOpenKeyMapping,
+                        )
                     }
                 }
             }
         }
-        item {
+        item(key = "inp_behavior") {
             PenguinDSMaxWidthContainer {
-                PenguinDSCard {
-                    SettingsSwitchItem(
-                        title = stringResource(id = R.string.settings_input_left_handed_title),
-                        subtitle = stringResource(id = R.string.settings_input_left_handed_sub),
-                        iconPainter = painterResource(id = R.drawable.ic_swap_screens),
-                        checked = config.leftHandedMode,
-                        showDivider = false,
-                        onCheckedChange = onSetLeftHanded,
-                    )
+                Column {
+                    SettingsSectionHeader(title = stringResource(id = R.string.settings_group_input_behavior))
+                    PenguinDSCard {
+                        SettingsSwitchItem(
+                            title = stringResource(id = R.string.settings_input_hide_gamepad_title),
+                            subtitle = stringResource(id = R.string.settings_input_hide_gamepad_sub),
+                            iconPainter = painterResource(id = R.drawable.ic_gamepad),
+                            checked = config.hideControlsWithGamepad,
+                            onCheckedChange = onSetHideGamepad,
+                        )
+                        SettingsSwitchItem(
+                            title = stringResource(id = R.string.settings_input_haptic_title),
+                            subtitle = stringResource(id = R.string.settings_input_haptic_sub),
+                            iconPainter = painterResource(id = R.drawable.ic_vibration),
+                            checked = config.hapticFeedback,
+                            onCheckedChange = onSetHaptic,
+                        )
+                        SettingsSwitchItem(
+                            title = stringResource(id = R.string.settings_input_disable_back_title),
+                            subtitle = stringResource(id = R.string.settings_input_disable_back_sub),
+                            iconPainter = painterResource(id = R.drawable.ic_pause),
+                            checked = config.disableBackButton,
+                            onCheckedChange = onSetDisableBackButton,
+                        )
+                        SettingsSwitchItem(
+                            title = stringResource(id = R.string.settings_input_left_handed_title),
+                            subtitle = stringResource(id = R.string.settings_input_left_handed_sub),
+                            iconPainter = painterResource(id = R.drawable.ic_swap_screens),
+                            checked = config.leftHandedMode,
+                            showDivider = false,
+                            onCheckedChange = onSetLeftHanded,
+                        )
+                    }
                 }
             }
         }
+    }
+
+    if (showSkinDialog) {
+        SingleChoiceDialog(
+            title = stringResource(id = R.string.settings_input_skin_title),
+            options = listOf(
+                ControllerSkin.DARK to stringResource(id = R.string.settings_input_skin_dark),
+                ControllerSkin.WHITE to stringResource(id = R.string.settings_input_skin_white),
+            ),
+            selected = config.controllerSkin,
+            onDismiss = { showSkinDialog = false },
+            onSelect = onSetControllerSkin,
+        )
     }
 
 }

@@ -3,6 +3,7 @@ package com.penguinds.emu.ui.emulator
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +13,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -22,6 +25,8 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -51,10 +56,12 @@ import com.penguinds.emu.R
 import com.penguinds.emu.data.FpsCounterPosition
 import com.penguinds.emu.data.SavestateSlotInfo
 import com.penguinds.emu.data.PenguinDSConfig
+import com.penguinds.emu.data.ScreenArrangement
 import com.penguinds.emu.data.VideoFilterMode
 import com.penguinds.emu.ui.theme.PenguinDSBadge
 import com.penguinds.emu.ui.theme.PenguinDSBadgeTone
 import com.penguinds.emu.ui.theme.PenguinDSButtonShape
+import com.penguinds.emu.ui.settings.SingleChoiceDialog
 import com.penguinds.emu.ui.theme.PenguinDSActionDialog
 import com.penguinds.emu.ui.theme.PenguinDSCard
 import com.penguinds.emu.ui.theme.PenguinDSChipShape
@@ -88,69 +95,92 @@ fun PauseMenuDialog(
         subtitle = romTitle,
         onDismissRequest = onResume,
         actions = {
-            PenguinDSListRow(
-                title = stringResource(R.string.pause_resume),
-                iconPainter = painterResource(R.drawable.ic_play),
-                leadingContentSize = PenguinDSDimens.RowIconContainer,
-                iconSpacing = PenguinDSDimens.RowIconSpacing,
-                rowMinHeight = 64.dp,
-                rowVerticalPadding = 8.dp,
-                onClick = onResume,
-            )
-            PenguinDSListRow(
-                title = stringResource(R.string.pause_save_state),
-                iconPainter = painterResource(R.drawable.ic_save),
-                leadingContentSize = PenguinDSDimens.RowIconContainer,
-                iconSpacing = PenguinDSDimens.RowIconSpacing,
-                rowMinHeight = 64.dp,
-                rowVerticalPadding = 8.dp,
-                onClick = onSaveState,
-            )
-            PenguinDSListRow(
-                title = stringResource(R.string.pause_load_state),
-                iconPainter = painterResource(R.drawable.ic_folder_open),
-                leadingContentSize = PenguinDSDimens.RowIconContainer,
-                iconSpacing = PenguinDSDimens.RowIconSpacing,
-                rowMinHeight = 64.dp,
-                rowVerticalPadding = 8.dp,
-                onClick = onLoadState,
-            )
-            PenguinDSListRow(
-                title = stringResource(R.string.pause_quick_settings),
-                iconPainter = painterResource(R.drawable.ic_tune),
-                leadingContentSize = PenguinDSDimens.RowIconContainer,
-                iconSpacing = PenguinDSDimens.RowIconSpacing,
-                rowMinHeight = 64.dp,
-                rowVerticalPadding = 8.dp,
-                onClick = onQuickSettings,
-            )
-            PenguinDSListRow(
-                title = stringResource(R.string.pause_reset),
-                iconPainter = painterResource(R.drawable.ic_refresh),
-                leadingContentSize = PenguinDSDimens.RowIconContainer,
-                iconSpacing = PenguinDSDimens.RowIconSpacing,
-                rowMinHeight = 64.dp,
-                rowVerticalPadding = 8.dp,
-                onClick = onReset,
-            )
-            PenguinDSListRow(
-                title = stringResource(R.string.pause_exit),
-                iconPainter = painterResource(R.drawable.ic_exit),
-                iconContainerColor = PenguinDSTheme.colors.iconBoxDestructive,
-                iconTint = PenguinDSTheme.colors.onBrand,
-                leadingContentSize = PenguinDSDimens.RowIconContainer,
-                iconSpacing = PenguinDSDimens.RowIconSpacing,
-                rowMinHeight = 64.dp,
-                rowVerticalPadding = 8.dp,
-                showDivider = false,
-                onClick = onExit,
-            )
+            val colors = PenguinDSTheme.colors
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (colors.isDark) 0.30f else 0.36f),
+                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    PenguinDSListRow(
+                        title = stringResource(R.string.pause_resume),
+                        iconPainter = painterResource(R.drawable.ic_play),
+                        iconContainerColor = colors.iconBox,
+                        iconTint = colors.onBrand,
+                        leadingContentSize = 36.dp,
+                        iconSpacing = 12.dp,
+                        rowMinHeight = 56.dp,
+                        rowVerticalPadding = 8.dp,
+                        onClick = onResume,
+                    )
+                    PenguinDSListRow(
+                        title = stringResource(R.string.pause_save_state),
+                        iconPainter = painterResource(R.drawable.ic_save),
+                        iconContainerColor = colors.tonalContainer,
+                        iconTint = colors.accent,
+                        leadingContentSize = 36.dp,
+                        iconSpacing = 12.dp,
+                        rowMinHeight = 56.dp,
+                        rowVerticalPadding = 8.dp,
+                        onClick = onSaveState,
+                    )
+                    PenguinDSListRow(
+                        title = stringResource(R.string.pause_load_state),
+                        iconPainter = painterResource(R.drawable.ic_folder_open),
+                        iconContainerColor = colors.tonalContainer,
+                        iconTint = colors.accent,
+                        leadingContentSize = 36.dp,
+                        iconSpacing = 12.dp,
+                        rowMinHeight = 56.dp,
+                        rowVerticalPadding = 8.dp,
+                        onClick = onLoadState,
+                    )
+                    PenguinDSListRow(
+                        title = stringResource(R.string.pause_quick_settings),
+                        iconPainter = painterResource(R.drawable.ic_tune),
+                        iconContainerColor = colors.tonalContainer,
+                        iconTint = colors.accent,
+                        leadingContentSize = 36.dp,
+                        iconSpacing = 12.dp,
+                        rowMinHeight = 56.dp,
+                        rowVerticalPadding = 8.dp,
+                        onClick = onQuickSettings,
+                    )
+                    PenguinDSListRow(
+                        title = stringResource(R.string.pause_reset),
+                        iconPainter = painterResource(R.drawable.ic_refresh),
+                        iconContainerColor = colors.tonalContainer,
+                        iconTint = colors.accent,
+                        leadingContentSize = 36.dp,
+                        iconSpacing = 12.dp,
+                        rowMinHeight = 56.dp,
+                        rowVerticalPadding = 8.dp,
+                        onClick = onReset,
+                    )
+                    PenguinDSListRow(
+                        title = stringResource(R.string.pause_exit),
+                        iconPainter = painterResource(R.drawable.ic_exit),
+                        iconContainerColor = MaterialTheme.colorScheme.errorContainer,
+                        iconTint = MaterialTheme.colorScheme.error,
+                        leadingContentSize = 36.dp,
+                        iconSpacing = 12.dp,
+                        rowMinHeight = 56.dp,
+                        rowVerticalPadding = 8.dp,
+                        showDivider = false,
+                        onClick = onExit,
+                    )
+                }
+            }
         },
         footer = {
             PenguinDSSecondaryButton(
                 text = stringResource(R.string.action_cancel),
                 onClick = onResume,
                 outlined = true,
+                modifier = Modifier.fillMaxWidth(),
             )
         },
     )
@@ -268,17 +298,13 @@ fun SavestateSlotsDialog(
                 }
             }
 
-            FlowRow(
+            PenguinDSSecondaryButton(
+                text = stringResource(id = R.string.action_close),
+                onClick = onDismiss,
+                enabled = !busy,
+                outlined = true,
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-            ) {
-                PenguinDSSecondaryButton(
-                    text = stringResource(id = R.string.action_close),
-                    onClick = onDismiss,
-                    enabled = !busy,
-                    outlined = true,
-                )
-            }
+            )
         }
     }
 
@@ -347,12 +373,36 @@ fun QuickVideoSettingsDialog(
     onShowFpsChange: (Boolean) -> Unit,
     onFpsPositionChange: (FpsCounterPosition) -> Unit,
     onDismiss: () -> Unit,
-    onRecenterControls: (() -> Unit)? = null,
     onDepth16BitChange: ((Boolean) -> Unit)? = null,
     onEdgeMarkingChange: ((Boolean) -> Unit)? = null,
-    hasGameProfile: Boolean = false,
-    onToggleGameProfile: ((Boolean) -> Unit)? = null,
+    onScreenArrangementChange: ((ScreenArrangement) -> Unit)? = null,
 ) {
+    var showFilterDialog by remember { mutableStateOf(false) }
+    var showFpsPosDialog by remember { mutableStateOf(false) }
+    var showArrangementDialog by remember { mutableStateOf(false) }
+
+    val normalizedArrangement = if (config.screenArrangement == ScreenArrangement.HORIZONTAL) {
+        ScreenArrangement.HORIZONTAL
+    } else {
+        ScreenArrangement.VERTICAL
+    }
+    val arrangementLabel = if (normalizedArrangement == ScreenArrangement.HORIZONTAL) {
+        stringResource(id = R.string.screen_arrangement_horizontal)
+    } else {
+        stringResource(id = R.string.screen_arrangement_vertical)
+    }
+
+    val filterLabel = when (config.videoFilter) {
+        VideoFilterMode.NEAREST -> stringResource(id = R.string.settings_video_filter_nearest)
+        VideoFilterMode.LINEAR -> stringResource(id = R.string.settings_video_filter_linear)
+    }
+    val fpsPosLabel = when (config.fpsPosition) {
+        FpsCounterPosition.TOP_LEFT -> stringResource(id = R.string.settings_fps_top_left)
+        FpsCounterPosition.TOP_RIGHT -> stringResource(id = R.string.settings_fps_top_right)
+        FpsCounterPosition.BOTTOM_LEFT -> stringResource(id = R.string.settings_fps_bottom_left)
+        FpsCounterPosition.BOTTOM_RIGHT -> stringResource(id = R.string.settings_fps_bottom_right)
+    }
+
     PenguinDSModalDialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier.fillMaxWidth(),
@@ -366,51 +416,61 @@ fun QuickVideoSettingsDialog(
                 overflow = TextOverflow.Ellipsis,
             )
 
-            Column(
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (PenguinDSTheme.colors.isDark) 0.30f else 0.36f),
+                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f, fill = false)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
+                    .weight(1f, fill = false),
             ) {
-                if (onToggleGameProfile != null) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = PenguinDSDimens.MinTouchTarget)
-                            .clip(PenguinDSButtonShape)
-                            .toggleable(
-                                value = hasGameProfile,
-                                role = Role.Switch,
-                                onValueChange = onToggleGameProfile,
-                            )
-                            .padding(vertical = PenguinDSSpacing.xs),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(id = R.string.quick_settings_game_profile_title),
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = stringResource(id = R.string.quick_settings_game_profile_sub),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(PenguinDSSpacing.sm))
-                        PenguinDSSwitch(
-                            checked = hasGameProfile,
-                            onCheckedChange = null,
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.xs),
+                ) {
+                // Contador de FPS arriba del menú de ajustes rápidos
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = PenguinDSDimens.MinTouchTarget)
+                        .clip(PenguinDSButtonShape)
+                        .toggleable(
+                            value = config.showFpsCounter,
+                            role = Role.Switch,
+                            onValueChange = onShowFpsChange,
                         )
-                    }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        .padding(vertical = PenguinDSSpacing.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(id = R.string.settings_video_fps_title),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(modifier = Modifier.width(PenguinDSSpacing.sm))
+                    PenguinDSSwitch(
+                        checked = config.showFpsCounter,
+                        onCheckedChange = null,
+                    )
                 }
+
+                if (config.showFpsCounter) {
+                    QuickSelectorRow(
+                        title = stringResource(id = R.string.settings_video_fps_pos_title),
+                        value = fpsPosLabel,
+                        onClick = { showFpsPosDialog = true },
+                    )
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                 Row(
                     modifier = Modifier
@@ -506,112 +566,79 @@ fun QuickVideoSettingsDialog(
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-                Text(
-                    text = stringResource(id = R.string.settings_video_filter_title),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = PenguinDSTheme.colors.accent,
-                    modifier = Modifier.semantics { heading() },
-                )
-                QuickRadioRow(
-                    label = stringResource(id = R.string.settings_video_filter_nearest),
-                    selected = config.videoFilter == VideoFilterMode.NEAREST,
-                    onClick = { onFilterChange(VideoFilterMode.NEAREST) },
-                )
-                QuickRadioRow(
-                    label = stringResource(id = R.string.settings_video_filter_linear),
-                    selected = config.videoFilter == VideoFilterMode.LINEAR,
-                    onClick = { onFilterChange(VideoFilterMode.LINEAR) },
-                )
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = PenguinDSDimens.MinTouchTarget)
-                        .clip(PenguinDSButtonShape)
-                        .toggleable(
-                            value = config.showFpsCounter,
-                            role = Role.Switch,
-                            onValueChange = onShowFpsChange,
-                        )
-                        .padding(vertical = PenguinDSSpacing.xs),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = stringResource(id = R.string.settings_video_fps_title),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
+                if (onScreenArrangementChange != null) {
+                    QuickSelectorRow(
+                        title = stringResource(id = R.string.layout_editor_orientation),
+                        value = arrangementLabel,
+                        onClick = { showArrangementDialog = true },
                     )
-                    Spacer(modifier = Modifier.width(PenguinDSSpacing.sm))
-                    PenguinDSSwitch(
-                        checked = config.showFpsCounter,
-                        onCheckedChange = null,
-                    )
-                }
-
-                if (config.showFpsCounter) {
-                    Text(
-                        text = stringResource(id = R.string.settings_video_fps_pos_title),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = PenguinDSTheme.colors.accent,
-                        modifier = Modifier.semantics { heading() },
-                    )
-                    QuickRadioRow(
-                        label = stringResource(id = R.string.settings_fps_top_left),
-                        selected = config.fpsPosition == FpsCounterPosition.TOP_LEFT,
-                        onClick = { onFpsPositionChange(FpsCounterPosition.TOP_LEFT) },
-                    )
-                    QuickRadioRow(
-                        label = stringResource(id = R.string.settings_fps_top_right),
-                        selected = config.fpsPosition == FpsCounterPosition.TOP_RIGHT,
-                        onClick = { onFpsPositionChange(FpsCounterPosition.TOP_RIGHT) },
-                    )
-                    QuickRadioRow(
-                        label = stringResource(id = R.string.settings_fps_bottom_left),
-                        selected = config.fpsPosition == FpsCounterPosition.BOTTOM_LEFT,
-                        onClick = { onFpsPositionChange(FpsCounterPosition.BOTTOM_LEFT) },
-                    )
-                    QuickRadioRow(
-                        label = stringResource(id = R.string.settings_fps_bottom_right),
-                        selected = config.fpsPosition == FpsCounterPosition.BOTTOM_RIGHT,
-                        onClick = { onFpsPositionChange(FpsCounterPosition.BOTTOM_RIGHT) },
-                    )
-                }
-
-                if (onRecenterControls != null) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    PenguinDSListRow(
-                        title = stringResource(id = R.string.layout_editor_recenter_title),
-                        subtitle = stringResource(id = R.string.layout_editor_recenter_sub),
-                        iconPainter = painterResource(id = R.drawable.ic_restart_alt),
-                        showDivider = false,
-                        onClick = onRecenterControls,
-                    )
+                }
+
+                // Selector de filtro de pantalla igual que en el menú de Video
+                QuickSelectorRow(
+                    title = stringResource(id = R.string.settings_video_filter_title),
+                    value = filterLabel,
+                    onClick = { showFilterDialog = true },
+                )
                 }
             }
 
-            FlowRow(
+            PenguinDSSecondaryButton(
+                text = stringResource(id = R.string.action_close),
+                onClick = onDismiss,
+                outlined = true,
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-            ) {
-                PenguinDSSecondaryButton(
-                    text = stringResource(id = R.string.action_close),
-                    onClick = onDismiss,
-                    outlined = true,
-                )
-            }
+            )
         }
+    }
+
+    if (showArrangementDialog && onScreenArrangementChange != null) {
+        SingleChoiceDialog(
+            title = stringResource(id = R.string.layout_editor_orientation),
+            options = listOf(
+                ScreenArrangement.VERTICAL to stringResource(id = R.string.screen_arrangement_vertical),
+                ScreenArrangement.HORIZONTAL to stringResource(id = R.string.screen_arrangement_horizontal),
+            ),
+            selected = normalizedArrangement,
+            onDismiss = { showArrangementDialog = false },
+            onSelect = onScreenArrangementChange,
+        )
+    }
+
+    if (showFilterDialog) {
+        SingleChoiceDialog(
+            title = stringResource(id = R.string.settings_video_filter_title),
+            options = listOf(
+                VideoFilterMode.NEAREST to stringResource(id = R.string.settings_video_filter_nearest),
+                VideoFilterMode.LINEAR to stringResource(id = R.string.settings_video_filter_linear),
+            ),
+            selected = config.videoFilter,
+            onDismiss = { showFilterDialog = false },
+            onSelect = onFilterChange,
+        )
+    }
+
+    if (showFpsPosDialog) {
+        SingleChoiceDialog(
+            title = stringResource(id = R.string.settings_video_fps_pos_title),
+            options = listOf(
+                FpsCounterPosition.TOP_LEFT to stringResource(id = R.string.settings_fps_top_left),
+                FpsCounterPosition.TOP_RIGHT to stringResource(id = R.string.settings_fps_top_right),
+                FpsCounterPosition.BOTTOM_LEFT to stringResource(id = R.string.settings_fps_bottom_left),
+                FpsCounterPosition.BOTTOM_RIGHT to stringResource(id = R.string.settings_fps_bottom_right),
+            ),
+            selected = config.fpsPosition,
+            onDismiss = { showFpsPosDialog = false },
+            onSelect = onFpsPositionChange,
+        )
     }
 }
 
 @Composable
-private fun QuickRadioRow(
-    label: String,
-    selected: Boolean,
+private fun QuickSelectorRow(
+    title: String,
+    value: String,
     onClick: () -> Unit,
 ) {
     Row(
@@ -619,24 +646,43 @@ private fun QuickRadioRow(
             .fillMaxWidth()
             .heightIn(min = PenguinDSDimens.MinTouchTarget)
             .clip(PenguinDSButtonShape)
-            .selectable(
-                selected = selected,
-                role = Role.RadioButton,
-                onClick = onClick,
-            )
-            .padding(vertical = PenguinDSSpacing.xs),
+            .clickable(onClick = onClick)
+            .padding(vertical = PenguinDSSpacing.sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RadioButton(selected = selected, onClick = null)
-        Spacer(modifier = Modifier.width(PenguinDSSpacing.xs))
         Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
+            text = title,
+            style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
+        Spacer(modifier = Modifier.width(PenguinDSSpacing.sm))
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = PenguinDSTheme.colors.tonalContainer,
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = PenguinDSTheme.colors.onTonalContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(modifier = Modifier.width(2.dp))
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = PenguinDSTheme.colors.onTonalContainer,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
     }
 }
 

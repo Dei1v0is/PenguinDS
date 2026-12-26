@@ -63,6 +63,13 @@ struct ReassembledVideo {
     std::vector<std::uint8_t> rawPayload;
 };
 
+// Frame de video con fragmentos pendientes: el cliente pide esos fragmentos con NACK.
+struct IncompleteVideo {
+    std::uint32_t frameId = 0;
+    std::uint16_t fragCount = 0;
+    std::array<std::uint64_t, 4> missing{};  // bit i = fragmento i pendiente
+};
+
 // Reensambla fragmentos validados reutilizando buffers internos (sin malloc por frame).
 // Verifica CRC32C ANTES de descomprimir con LZ4.
 class VideoReassembler {
@@ -70,6 +77,8 @@ public:
     VideoReassembler();
     void Reset() noexcept;
     bool OnFragment(const VideoFragment& frag, ReassembledVideo& out);
+    // Lista frames incompletos que siguen dentro de la ventana de retransmision.
+    std::size_t CollectIncomplete(IncompleteVideo* out, std::size_t maxOut) const noexcept;
 
 private:
     static constexpr int kSlots = 4;

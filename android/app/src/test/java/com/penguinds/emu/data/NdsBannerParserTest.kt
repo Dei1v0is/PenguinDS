@@ -32,6 +32,25 @@ class NdsBannerParserTest {
         assertEquals("KO", version3.languages.last())
     }
 
+    @Test
+    fun formatsAllCapsTitlesWithoutChangingMixedCase() {
+        assertEquals("Mario Party DS", NdsBannerParser.formatDisplayTitle("MARIO PARTY DS"))
+        assertEquals("New Super Mario Bros.", NdsBannerParser.formatDisplayTitle("NEW SUPER MARIO BROS."))
+        assertEquals("Mario Kart DS", NdsBannerParser.formatDisplayTitle("MARIO KART DS"))
+        assertEquals(
+            "Mario & Luigi: Bowser's Inside Story",
+            NdsBannerParser.formatDisplayTitle("MARIO & LUIGI: BOWSER'S INSIDE STORY"),
+        )
+        assertEquals(
+            "Castlevania: Dawn of Sorrow",
+            NdsBannerParser.formatDisplayTitle("CASTLEVANIA: DAWN OF SORROW"),
+        )
+        assertEquals("LEGO Star Wars II", NdsBannerParser.formatDisplayTitle("LEGO STAR WARS II"))
+        assertEquals("Pokémon Platino", NdsBannerParser.formatDisplayTitle("POKÉMON PLATINO"))
+        assertEquals("Game title", NdsBannerParser.formatDisplayTitle("Game title"))
+        assertEquals("Yu-Gi-Oh! 5D's", NdsBannerParser.formatDisplayTitle("Yu-Gi-Oh! 5D's"))
+    }
+
     private fun parseBanner(version: Int): ParsedRomBanner {
         val bannerOffset = 0x200
         val rom = ByteArray(bannerOffset + 0x840)

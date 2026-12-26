@@ -53,6 +53,25 @@ public:
     void SetDepth16Bit(bool enabled) noexcept;
     void SetTextureCacheBudget(size_t budgetBytes, size_t maxEntries, size_t recycleMaxEntries) noexcept;
 
+    struct TexCacheStats {
+        uint64_t hits = 0;
+        uint64_t misses = 0;
+        uint64_t evictions = 0;
+        uint64_t invalidations = 0;
+        uint64_t currentBytes = 0;
+        uint64_t currentEntries = 0;
+    };
+    TexCacheStats GetTexCacheStats() const noexcept {
+        TexCacheStats s{};
+        s.hits = TexCacheHits.load(std::memory_order_relaxed);
+        s.misses = TexCacheMisses.load(std::memory_order_relaxed);
+        s.evictions = TexCacheEvictions.load(std::memory_order_relaxed);
+        s.invalidations = TexCacheInvalidations.load(std::memory_order_relaxed);
+        s.currentBytes = TexCacheBytesAtomic.load(std::memory_order_relaxed);
+        s.currentEntries = TexCacheEntriesAtomic.load(std::memory_order_relaxed);
+        return s;
+    }
+
     void RenderFrame() override;
     void SkipRenderFrame() override;
     void FinishRendering() override;
@@ -598,6 +617,9 @@ private:
     void TextureLookup(u32 texparam, u32 texpal, s16 s, s16 t, u16* color, u8* alpha) const;
     static inline u32 SampleDecodedTexture(const DecodedTexView& tex, s16 s, s16 t) noexcept;
     std::shared_ptr<DecodedTexture> ResolveTexture(const Polygon* polygon);
+    const DecodedTexture* ResolveTextureFast(const Polygon* polygon,
+                                             std::shared_ptr<const DecodedTexture>& outOwned);
+    void FlushL1TexCacheStats() noexcept;
     void DecodeTexture(DecodedTexture& tex, u32 texparam, u32 texpal) const;
     void RecycleEntryLocked(std::shared_ptr<DecodedTexture>&& entry) noexcept;
     void InvalidateTextureCache(const NonStupidBitField<512*1024/VRAMDirtyGranularity>& textureDirty,
@@ -745,20 +767,36 @@ private:
     u64 PalCacheCoverageSummary[128*1024/VRAMDirtyGranularity/64] {};
     bool CoverageSummaryValid = true;
     size_t TexCacheBytes = 0;
+    std::atomic<uint64_t> TexCacheHits{0};
+    std::atomic<uint64_t> TexCacheMisses{0};
+    std::atomic<uint64_t> TexCacheEvictions{0};
+    std::atomic<uint64_t> TexCacheInvalidations{0};
+    std::atomic<uint64_t> TexCacheBytesAtomic{0};
+    std::atomic<uint64_t> TexCacheEntriesAtomic{0};
     u32 CacheFrame = 0;
     u64 CacheUseTick = 0;
 
-    // Cache L0 de un solo slot para poligonos consecutivos con la misma textura en el frame.
+    // Cache L0 de un solo slot y cache L1 directo (32 slots, sin mutex ni shared_ptr)
+    // para texturas reutilizadas dentro del mismo frame.
+    static constexpr size_t kL1TexCacheSize = 32;
+    static constexpr size_t kL1TexCacheMask = kL1TexCacheSize - 1;
     u64 LastResolvedKey = 0;
     u32 LastResolvedFrame = 0;
     bool LastResolvedValid = false;
+    const DecodedTexture* LastResolvedPtr = nullptr;
     std::shared_ptr<const DecodedTexture> LastResolvedTex;
+    u64 L1TexKey[kL1TexCacheSize] {};
+    u32 L1TexFrame[kL1TexCacheSize] {};
+    const DecodedTexture* L1TexPtr[kL1TexCacheSize] {};
+    uint64_t L1TexHitsPending = 0;
 
     // Listas compactas de poligonos activos por scanline (se reconstruyen una
     // vez por frame para no recorrer todos los poligonos en cada linea).
     static constexpr int BucketThreshold = 12;
     static constexpr int BandParallelThreshold = 128;
-    static constexpr int ScanlinePublishBatch = 2;
+    // Publicar cada 8 scanlines reduce 4x las barreras seq_cst y despertares futex
+    // manteniendo >95% de solapamiento 2D/3D.
+    static constexpr int ScanlinePublishBatch = 8;
     int BandSplitY = 96;
     std::array<u32, 192> ScanlineCounts {};
     std::vector<u32> ScanlineOffsets;
@@ -770,7 +808,6 @@ private:
     std::atomic_bool AllowParallelBands{false};
     Platform::Thread* RenderThread;
     std::atomic_bool RenderThreadRunning;
-    std::atomic_bool RenderThreadRendering;
 
     Platform::Thread* BandThread = nullptr;
     std::atomic_bool BandThreadRunning{false};
@@ -779,11 +816,13 @@ private:
     std::vector<RendererPolygon> BandPolygonList;
     int BandNumPolys = 0;
 
-    // Used by the main thread to tell the render thread to start rendering a frame
-    Platform::Semaphore* Sema_RenderStart;
-
-    // Used by the render thread to tell the main thread that it's done rendering a frame
-    Platform::Semaphore* Sema_RenderDone;
+    // Estado sincronizado del trabajo de render 3D (reemplaza semaforos+bool atomico que podian
+    // interbloquearse bajo preempcion entre Semaphore_Post(Done) y RenderThreadRendering=false).
+    std::mutex RenderJobMutex;
+    std::condition_variable RenderJobCv;
+    bool RenderJobPending = false;
+    bool RenderJobActive = false;
+    bool RenderJobStop = false;
 
     // Watermark atomico de scanlines listas (0..192) para evitar 192 post/wait por frame.
     std::atomic<int> ReadyScanlines{0};

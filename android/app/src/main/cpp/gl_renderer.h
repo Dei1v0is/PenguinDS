@@ -19,6 +19,18 @@
 #include <string>
 #include <vector>
 
+struct GlStatsSnapshot {
+    uint64_t drawCalls = 0;
+    uint64_t texUploads = 0;
+    uint64_t shaderCompiles = 0;
+    uint64_t shaderFailures = 0;
+    uint64_t shaderCacheHits = 0;
+    uint64_t shaderCacheMisses = 0;
+    uint64_t glErrors = 0;
+    uint64_t estTextureBytes = 0;
+    uint64_t estFboBytes = 0;
+};
+
 class GlRenderer {
 public:
     GlRenderer();
@@ -43,13 +55,18 @@ public:
         float topL, float topT, float topR, float topB,
         float botL, float botT, float botR, float botB
     );
-    void SetScreenTransforms(const float* packedTransforms, int length);
+    void SetScreenTransforms(const float* packedTransforms, int length,
+                             int baseWidth = 0, int baseHeight = 0);
     bool CaptureStackedArgb(std::vector<int32_t>& outPixels);
     void RequestScreenshotCapture();
     bool TakeScreenshotCapture(std::vector<int32_t>& outPixels);
     bool IsGles3Ready() const noexcept { return gles3Ready_.load(std::memory_order_acquire); }
     int GetMaxTextureSize() const noexcept { return maxTextureSize_.load(std::memory_order_relaxed); }
     std::string GetGpuRendererName() const;
+    std::string GetGpuVendorName() const;
+    std::string GetGlVersionString() const;
+    std::string GetGlExtensionsSummary() const;
+    GlStatsSnapshot GetStats() const noexcept;
 
     // Llamados desde el hilo GL de GLSurfaceView.
     void OnSurfaceCreated();
@@ -57,12 +74,23 @@ public:
     // Dibuja los dos quads; devuelve la duracion del frame GL en nanosegundos si dibujo un frame.
     int64_t OnDrawFrame();
 
+    // v3: ruta H.264 cliente. La textura GL_TEXTURE_EXTERNAL_OES la rellena SurfaceTexture;
+    // el renderer la dibuja con el shader samplerExternalOES mientras videoOesActive sea true.
+    GLuint GetVideoOesTextureName() const noexcept { return oesTexture_; }
+    void SetVideoOesActive(bool active) noexcept {
+        videoOesActive_.store(active, std::memory_order_release);
+    }
+    void SetVideoOesTransform(const float matrix[16]) noexcept;
+
 private:
     bool CreateProgramVariant(bool rgb565, GLuint& outProgram, GLint& outTexUniform, bool& outSavedToCache);
+    bool CreateOesProgram(GLuint& outProgram, GLint& outTexMatrixLoc, bool& outSavedToCache);
     bool TryLoadProgramBinary(GLuint prog, uint64_t sourceHash, uint64_t metaHash, const std::string& cachePath);
     bool SaveProgramBinary(GLuint prog, uint64_t sourceHash, uint64_t metaHash, const std::string& cachePath);
     void SavePendingShaderBinaries();
+    void PruneShaderCacheDir(const std::string& cacheDir);
     bool IsBinaryFormatSupported(GLenum format) const noexcept;
+    void RecordGlErrors(const char* stage) noexcept;
     void CreateGeometry();
     void CreateTexture(bool rgb565);
     void SwitchFormatResources(bool rgb565);
@@ -79,6 +107,7 @@ private:
     uint64_t shaderMetaHash_ = 0;
     bool rgbaCacheSaved_ = false;
     bool rgb565CacheSaved_ = false;
+    bool oesCacheSaved_ = false;
     std::atomic<bool> shaderCacheInfoSet_{false};
     std::atomic<bool> shaderCacheSavePending_{false};
 
@@ -86,13 +115,26 @@ private:
     GLuint vbo_ = 0;
     GLuint texture_ = 0;
 
-    int viewWidth_ = 0;
-    int viewHeight_ = 0;
+    std::atomic<int> viewWidth_{0};
+    std::atomic<int> viewHeight_{0};
 
     std::atomic<bool> filterLinear_{true};
     bool appliedFilterLinear_ = true;
     std::atomic<bool> lowBandwidthRgb565_{false};
     bool appliedRgb565_ = false;
+
+    // Ruta externa OES (H.264 hardware -> SurfaceTexture -> shader samplerExternalOES).
+    GLuint programOes_ = 0;
+    GLint texMatrixOes_ = -1;
+    GLuint oesTexture_ = 0;
+    bool appliedOesFilterLinear_ = true;
+    std::atomic<bool> videoOesActive_{false};
+    std::array<float, 16> videoOesMatrix_{{
+        1.0f, 0.0f, 0.0f, 0.0f,
+        0.0f, 1.0f, 0.0f, 0.0f,
+        0.0f, 0.0f, 1.0f, 0.0f,
+        0.0f, 0.0f, 0.0f, 1.0f,
+    }};
 
     std::mutex shaderCacheMutex_;
     std::string shaderCacheDir_;
@@ -105,6 +147,8 @@ private:
     }};
     std::array<float, 22> packedTransforms_{};
     int screenTransformCount_ = 0;
+    int transformBaseW_ = 0;
+    int transformBaseH_ = 0;
     bool useScreenTransforms_ = false;
     std::atomic<bool> geomDirty_{true};
     std::atomic<bool> renderRequestPending_{false};
@@ -121,7 +165,7 @@ private:
     std::vector<uint16_t> uploadFrame565_;
     bool pendingIs565_ = false;
     bool uploadIs565_ = false;
-    bool hasFrame_ = false;
+    std::atomic<bool> hasFrame_{false};
     bool hasPending_ = false;
     bool needUpload_ = false;
 
@@ -130,6 +174,17 @@ private:
     std::atomic<int> maxTextureSize_{4096};
     mutable std::mutex gpuInfoMutex_;
     std::string gpuRendererName_;
+    std::string gpuVendorName_;
+    std::string glVersionString_;
+    std::string glExtensionsSummary_;
+    std::atomic<uint64_t> statDrawCalls_{0};
+    std::atomic<uint64_t> statTexUploads_{0};
+    std::atomic<uint64_t> statShaderCompiles_{0};
+    std::atomic<uint64_t> statShaderFailures_{0};
+    std::atomic<uint64_t> statShaderCacheHits_{0};
+    std::atomic<uint64_t> statShaderCacheMisses_{0};
+    std::atomic<uint64_t> statGlErrors_{0};
+    std::atomic<uint64_t> statEstTextureBytes_{0};
     std::atomic<bool> screenshotCaptureRequested_{false};
     bool screenshotCaptureReady_ = false;
     std::vector<int32_t> screenshotCapturePixels_;

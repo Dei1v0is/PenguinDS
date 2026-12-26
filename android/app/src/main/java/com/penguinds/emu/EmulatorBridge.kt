@@ -5,6 +5,7 @@ package com.penguinds.emu
 
 import com.penguinds.emu.data.AudioLatencyMode
 import com.penguinds.emu.data.BiosManager
+import com.penguinds.emu.data.CapacityBenchmarkRequest
 import com.penguinds.emu.data.PenguinDSConfig
 import com.penguinds.emu.data.VideoFilterMode
 import java.io.File
@@ -53,6 +54,8 @@ interface EmulatorBridge {
     fun applySettings(config: PenguinDSConfig, biosManager: BiosManager)
     fun getEmuFps(): Float
     fun getPresentFps(): Float
+    fun setMicPermissionGranted(granted: Boolean) {}
+    fun getMicStatusCode(): Int = 0
     fun setButtons(mask: Int)
     fun touch(x: Int, y: Int, down: Boolean)
     fun setScreenRects(
@@ -67,6 +70,50 @@ interface EmulatorBridge {
     )
     fun setFastForward(on: Boolean)
     fun getHardwareSummaryJson(thermalStatusHint: Int = -1): String = "{}"
+    fun getHardwareSummaryJsonExt(thermalStatusHint: Int, extrasJson: String): String =
+        getHardwareSummaryJson(thermalStatusHint)
+    fun isEmulationActive(): Boolean = false
+    fun capacityRomHash(fd: Int): Long = 0L
+    fun capacityCheckGate(
+        charging: Boolean,
+        batteryPercent: Float,
+        batterySaver: Boolean,
+        thermalStatus: Int,
+        singlePlayerActive: Boolean,
+    ): String = "{\"allowed\":false,\"reasonCode\":\"unavailable\"}"
+    fun capacityStartBenchmark(request: CapacityBenchmarkRequest): String =
+        "{\"ok\":false,\"reasonCode\":\"unavailable\",\"reasonEs\":\"Calibracion no disponible en este build.\",\"reasonEn\":\"Calibration unavailable in this build.\"}"
+    fun capacityCancelBenchmark() {}
+    fun capacityStopBenchmark() {}
+    fun capacityUpdateThermalHint(thermalStatus: Int, headroom: Float, batterySaver: Boolean) {}
+    fun capacityGetBenchmarkStatusJson(): String = "{\"running\":false,\"phase\":\"idle\"}"
+    fun capacityValidateCalibration(
+        recordJson: String,
+        romHash: Long,
+        videoFilter: Int,
+        netProfile: Int,
+        bitrateKbps: Int,
+        keyframeMs: Int,
+        delegateAudioSpu: Boolean,
+        lowBandwidthRgb565: Boolean,
+        extrasJson: String,
+        thermalStatusHint: Int,
+    ): String = "{\"valid\":false,\"reason\":\"sin_calibracion\"}"
+    fun capacitySelectGuests(
+        recordJson: String,
+        romHash: Long,
+        videoFilter: Int,
+        netProfile: Int,
+        bitrateKbps: Int,
+        keyframeMs: Int,
+        delegateAudioSpu: Boolean,
+        lowBandwidthRgb565: Boolean,
+        extrasJson: String,
+        thermalStatusHint: Int,
+        userMaxGuests: Int,
+        gameMaxPlayers: Int,
+    ): String = "{\"valid\":false,\"measured\":false,\"guests\":2,\"limitingFactor\":8,\"limitingName\":\"uncalibrated\",\"limitingNameEs\":\"calibrando\",\"requiresConfirmation\":false}"
+    fun capacityHardwareCsv(extrasJson: String, thermalStatusHint: Int): String = ""
     fun mpStartHost(
         fd: Int,
         romName: String,
@@ -81,6 +128,8 @@ interface EmulatorBridge {
     fun mpStopHost() {}
     fun mpIsHostActive(): Boolean = false
     fun mpGetHostStatusJson(): String = "{}"
+    fun mpUpdateThermalHint(thermalStatus: Int, headroom: Float) {}
+    fun mpDrainSessionEventsJsonl(): String = ""
     fun mpStartDiscovery() {}
     fun mpGetDiscoveredRoomsJson(): String = "[]"
     fun mpConnectClient(
@@ -146,8 +195,8 @@ object NativeEmulatorBridge : EmulatorBridge {
             frameSkipMode = config.frameSkipMode.nativeCode,
             maxConsecutiveFrameSkips = config.maxConsecutiveFrameSkips,
             safeFrameSkip = config.safeFrameSkip,
-            fastForwardMultiplier = config.fastForwardMultiplier,
-            fastForwardFrameSkip = config.fastForwardFrameSkip,
+            fastForwardMultiplier = 200,
+            fastForwardFrameSkip = true,
             audioEnabled = config.audioEnabled,
             audioInterpolation = config.audioInterpolation.nativeCode,
             audioBitDepth = config.audioBitDepth.nativeCode,
@@ -171,6 +220,13 @@ object NativeEmulatorBridge : EmulatorBridge {
     override fun getEmuFps(): Float = NativeBridge.getEmuFps()
 
     override fun getPresentFps(): Float = NativeBridge.getPresentFps()
+
+    override fun setMicPermissionGranted(granted: Boolean) {
+        if (isAvailable) NativeBridge.setMicPermissionGranted(granted)
+    }
+
+    override fun getMicStatusCode(): Int =
+        if (isAvailable) NativeBridge.getMicStatusCode() else 0
 
     override fun getPerformanceSnapshot(): PerformanceSnapshot? {
         if (!isAvailable) return null
@@ -217,6 +273,101 @@ object NativeEmulatorBridge : EmulatorBridge {
     override fun getHardwareSummaryJson(thermalStatusHint: Int): String =
         NativeBridge.getHardwareSummaryJson(thermalStatusHint)
 
+    override fun getHardwareSummaryJsonExt(thermalStatusHint: Int, extrasJson: String): String =
+        NativeBridge.getHardwareSummaryJsonExt(thermalStatusHint, extrasJson)
+
+    override fun isEmulationActive(): Boolean = NativeBridge.isEmulationActive()
+
+    override fun capacityRomHash(fd: Int): Long = NativeBridge.capacityRomHash(fd)
+
+    override fun capacityCheckGate(
+        charging: Boolean,
+        batteryPercent: Float,
+        batterySaver: Boolean,
+        thermalStatus: Int,
+        singlePlayerActive: Boolean,
+    ): String = NativeBridge.capacityCheckGate(
+        charging, batteryPercent, batterySaver, thermalStatus, singlePlayerActive,
+    )
+
+    override fun capacityStartBenchmark(request: CapacityBenchmarkRequest): String =
+        NativeBridge.capacityStartBenchmark(
+            fd = request.fd,
+            romName = request.romName,
+            saveDir = request.saveDir,
+            userMaxGuests = request.userMaxGuests,
+            gameMaxPlayers = request.gameMaxPlayers,
+            maxGuests = request.maxGuests,
+            netProfile = request.netProfile,
+            bitrateKbps = request.bitrateKbps,
+            keyframeMs = request.keyframeMs,
+            delegateAudioSpu = request.delegateAudioSpu,
+            videoFilter = request.videoFilter,
+            lowBandwidthRgb565 = request.lowBandwidthRgb565,
+            warmupSec = request.warmupSec,
+            stepSec = request.stepSec,
+            confirmSec = request.confirmSec,
+            radioProbeMs = request.radioProbeMs,
+            thermalStatusHint = request.thermalStatusHint,
+            extrasJson = request.extrasJson,
+            batterySaver = request.batterySaver,
+            batteryPercent = request.batteryPercent,
+            charging = request.charging,
+            singlePlayerActive = request.singlePlayerActive,
+            thermalHeadroom = request.thermalHeadroom,
+            notes = request.notes,
+        )
+
+    override fun capacityCancelBenchmark() = NativeBridge.capacityCancelBenchmark()
+    override fun capacityStopBenchmark() = NativeBridge.capacityStopBenchmark()
+
+    override fun capacityUpdateThermalHint(
+        thermalStatus: Int,
+        headroom: Float,
+        batterySaver: Boolean,
+    ) = NativeBridge.capacityUpdateThermalHint(thermalStatus, headroom, batterySaver)
+
+    override fun capacityGetBenchmarkStatusJson(): String =
+        NativeBridge.capacityGetBenchmarkStatusJson()
+
+    override fun capacityValidateCalibration(
+        recordJson: String,
+        romHash: Long,
+        videoFilter: Int,
+        netProfile: Int,
+        bitrateKbps: Int,
+        keyframeMs: Int,
+        delegateAudioSpu: Boolean,
+        lowBandwidthRgb565: Boolean,
+        extrasJson: String,
+        thermalStatusHint: Int,
+    ): String = NativeBridge.capacityValidateCalibration(
+        recordJson, romHash, videoFilter, netProfile, bitrateKbps, keyframeMs,
+        delegateAudioSpu, lowBandwidthRgb565, extrasJson, thermalStatusHint,
+    )
+
+    override fun capacitySelectGuests(
+        recordJson: String,
+        romHash: Long,
+        videoFilter: Int,
+        netProfile: Int,
+        bitrateKbps: Int,
+        keyframeMs: Int,
+        delegateAudioSpu: Boolean,
+        lowBandwidthRgb565: Boolean,
+        extrasJson: String,
+        thermalStatusHint: Int,
+        userMaxGuests: Int,
+        gameMaxPlayers: Int,
+    ): String = NativeBridge.capacitySelectGuests(
+        recordJson, romHash, videoFilter, netProfile, bitrateKbps, keyframeMs,
+        delegateAudioSpu, lowBandwidthRgb565, extrasJson, thermalStatusHint,
+        userMaxGuests, gameMaxPlayers,
+    )
+
+    override fun capacityHardwareCsv(extrasJson: String, thermalStatusHint: Int): String =
+        NativeBridge.capacityHardwareCsv(extrasJson, thermalStatusHint)
+
     override fun mpStartHost(
         fd: Int,
         romName: String,
@@ -235,6 +386,9 @@ object NativeEmulatorBridge : EmulatorBridge {
     override fun mpStopHost() = NativeBridge.mpStopHost()
     override fun mpIsHostActive(): Boolean = NativeBridge.mpIsHostActive()
     override fun mpGetHostStatusJson(): String = NativeBridge.mpGetHostStatusJson()
+    override fun mpUpdateThermalHint(thermalStatus: Int, headroom: Float) =
+        NativeBridge.mpUpdateThermalHint(thermalStatus, headroom)
+    override fun mpDrainSessionEventsJsonl(): String = NativeBridge.mpDrainSessionEventsJsonl()
     override fun mpStartDiscovery() = NativeBridge.mpStartDiscovery()
     override fun mpGetDiscoveredRoomsJson(): String = NativeBridge.mpGetDiscoveredRoomsJson()
     override fun mpConnectClient(

@@ -33,6 +33,28 @@ bool ApplyBalancedAffinityForGuest(int guestIndex) noexcept;
 
 // Intenta aplicar prioridad POSIX con fallback seguro ante restricciones OEM/CAP_SYS_NICE.
 int SetCurrentThreadPrioritySafe(int primaryNice, int fallbackNice1 = -8, int fallbackNice2 = -4) noexcept;
+
+// Revisa si el cluster rapido sufre thermal throttling (scaling_max_freq <= 75% de cpuinfo_max_freq)
+// y amplia temporalmente la afinidad del Host (emu + 3D) a todos los nucleos en linea con histeresis.
+void UpdateHostThermalAffinity() noexcept;
+
+// Indica temporalmente que los hilos auxiliares creados en este hilo (p. ej. render 3D)
+// pertenecen a un invitado headless y deben compartir todos los nucleos via EAS.
+class ScopedGuestThreadHint {
+public:
+    explicit ScopedGuestThreadHint(bool isGuest) noexcept;
+    ~ScopedGuestThreadHint() noexcept;
+    ScopedGuestThreadHint(const ScopedGuestThreadHint&) = delete;
+    ScopedGuestThreadHint& operator=(const ScopedGuestThreadHint&) = delete;
+private:
+    bool prev_ = false;
+};
+#else
+inline void UpdateHostThermalAffinity() noexcept {}
+class ScopedGuestThreadHint {
+public:
+    explicit ScopedGuestThreadHint(bool) noexcept {}
+};
 #endif
 
 // Devuelve el numero de nucleos en el cluster rapido (0 si es homogeneo,

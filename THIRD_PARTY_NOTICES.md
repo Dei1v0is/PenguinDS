@@ -67,6 +67,8 @@ Versions verified against `android/app/build.gradle.kts`, `android/build.gradle.
 | Kotlin standard library | 2.2.10 | Kotlin runtime shipped in the APK | Apache-2.0 |
 | Oboe (Google) | 1.9.0 | Low-latency audio and microphone (`audio_oboe.cpp`) | Apache-2.0 |
 
+System NDK libraries linked by the Android target (`android`, `dl`, `log`, `mediandk` for `AMediaCodec`/`AMediaFormat` in `HardwareVideo.cpp` and `Benchmark.cpp`) are part of the Android OS/NDK toolchain and introduce no additional third-party dependency.
+
 Transitive AndroidX, Jetpack and Kotlin Coroutines artifacts shipped by these dependencies use Apache-2.0 as well.
 
 The debug and test variants add these non-shipping dependencies:

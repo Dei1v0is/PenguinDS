@@ -15,11 +15,9 @@ enum class ControlId {
     BTN_Y,
     BTN_L,
     BTN_R,
+    BTN_MENU,
     BTN_START,
     BTN_SELECT,
-    BTN_PAUSE,
-    BTN_FAST_FORWARD,
-    BTN_SWAP_SCREENS,
 }
 
 enum class ControlGroupId(
@@ -33,10 +31,6 @@ enum class ControlGroupId(
     MENU(
         placementKey = ControlId.BTN_START,
         members = listOf(ControlId.BTN_START, ControlId.BTN_SELECT),
-    ),
-    SHORTCUTS(
-        placementKey = ControlId.BTN_PAUSE,
-        members = listOf(ControlId.BTN_PAUSE, ControlId.BTN_FAST_FORWARD, ControlId.BTN_SWAP_SCREENS),
     ),
     ;
 
@@ -199,8 +193,13 @@ object ControlsLayoutCalculator {
     const val MIN_TOUCH_DP = 48f
     const val MIN_CONTROL_GAP_DP = 8f
     const val MIN_GROUP_GAP_DP = 12f
-    const val SCREEN_GAP_DP = 8f
-    const val MIN_BOTTOM_MARGIN_DP = 8f
+    const val SCREEN_GAP_DP = 12f
+    const val PORTRAIT_SCREEN_SIDE_MARGIN_DP = 10f
+    const val PORTRAIT_SCREEN_TOP_MARGIN_DP = 8f
+    const val PORTRAIT_LR_GAP_BELOW_SCREEN_DP = 14f
+    const val LANDSCAPE_SCREEN_SIDE_MARGIN_DP = 6f
+    const val LANDSCAPE_SCREEN_TOP_MARGIN_DP = 6f
+    const val MIN_BOTTOM_MARGIN_DP = 4f
     const val MIN_ACTION_TOUCH_DP = 44f
     const val MIN_ACTION_GAP_DP = 12f
     const val PORTRAIT_MIN_CONTROLS_H_DP = 220f
@@ -235,8 +234,10 @@ object ControlsLayoutCalculator {
         val maxUserScale = if (isTablet) TABLET_MAX_USER_SCALE else PHONE_MAX_USER_SCALE
         val effectiveUserScale = input.userScale.coerceIn(MIN_SCALE_FACTOR, maxUserScale)
 
+        val fullBounds = LayoutRect(0f, 0f, winW, winH)
         val baseLayout = if (input.isLandscape) {
             computeLandscape(
+                full = fullBounds,
                 safe = safeArea,
                 userScale = effectiveUserScale,
                 isTablet = isTablet,
@@ -245,6 +246,7 @@ object ControlsLayoutCalculator {
             )
         } else {
             computePortrait(
+                full = fullBounds,
                 safe = safeArea,
                 userScale = effectiveUserScale,
                 isTablet = isTablet,
@@ -294,6 +296,7 @@ object ControlsLayoutCalculator {
 
         val overlayMode = input.controlsOverlay || baseLayout.isOverlayMode
         val valid = validateAll(
+            screenBounds = fullBounds,
             safe = safeArea,
             screens = listOf(topScreenDp, bottomScreenDp),
             controls = placedMap.values.toList(),
@@ -850,19 +853,17 @@ object ControlsLayoutCalculator {
         sysPx: EdgeInsetsPx,
         gestPx: EdgeInsetsPx,
     ): LayoutRect {
-        val sysL = sysPx.left.coerceAtLeast(0) / density
-        val sysT = sysPx.top.coerceAtLeast(0) / density
-        val sysR = sysPx.right.coerceAtLeast(0) / density
-        val sysB = sysPx.bottom.coerceAtLeast(0) / density
+        // Límites basados en el borde real de la pantalla del dispositivo (sin recortar por barra de navegación ni barra de gestos oculta).
+        val cutoutL = sysPx.left.coerceAtLeast(0) / density
+        val cutoutT = sysPx.top.coerceAtLeast(0) / density
+        val cutoutR = sysPx.right.coerceAtLeast(0) / density
+        @Suppress("UNUSED_PARAMETER")
+        val unusedGest = gestPx
 
-        val gestT = gestPx.top.coerceAtLeast(0) / density
-        val gestB = gestPx.bottom.coerceAtLeast(0) / density
-
-        val sideMarginBase = max(6f, 0.02f * winW)
-        val left = maxOf(sysL, sideMarginBase)
-        val right = winW - maxOf(sysR, sideMarginBase)
-        val top = maxOf(sysT, gestT, 8f)
-        val bottom = winH - maxOf(sysB, gestB, MIN_BOTTOM_MARGIN_DP)
+        val left = maxOf(cutoutL, 4f)
+        val right = winW - maxOf(cutoutR, 4f)
+        val top = maxOf(cutoutT, 4f)
+        val bottom = winH - MIN_BOTTOM_MARGIN_DP
 
         return LayoutRect(
             left = left.coerceIn(0f, winW * 0.45f),
@@ -873,46 +874,51 @@ object ControlsLayoutCalculator {
     }
 
     private fun computePortrait(
+        full: LayoutRect,
         safe: LayoutRect,
         userScale: Float,
         isTablet: Boolean,
         preset: LayoutPreset,
         leftHanded: Boolean,
     ): InternalLayout {
-        val maxScreenW = if (isTablet) min(safe.width, TABLET_MAX_SCREEN_W_DP) else safe.width
-        val screenGapBelow = MIN_GROUP_GAP_DP
-        val idealScreenScale = min(
+        // Las pantallas dejan márgenes izquierdo, derecho y superior y mayor separación entre sí
+        // para enmarcarlas con el fondo mate de la skin NotPink DS.
+        val screenTop = max(safe.top, PORTRAIT_SCREEN_TOP_MARGIN_DP)
+        val availScreenW = (full.width - PORTRAIT_SCREEN_SIDE_MARGIN_DP * 2f).coerceAtLeast(80f)
+        val maxScreenW = if (isTablet) min(availScreenW, TABLET_MAX_SCREEN_W_DP) else availScreenW
+        val baseFullScale = min(
             maxScreenW / DS_W,
-            (
-                safe.height - PORTRAIT_MIN_CONTROLS_H_DP - screenGapBelow - SCREEN_GAP_DP
-                ).coerceAtLeast(80f) / DS_STACKED_H,
+            (full.height - screenTop - SCREEN_GAP_DP - MIN_BOTTOM_MARGIN_DP).coerceAtLeast(80f) / DS_STACKED_H,
         )
-
-        val screenMultipliers = floatArrayOf(1.0f, 0.95f, 0.90f, 0.85f, 0.78f, 0.70f, 0.60f, 0.50f, 0.35f, 0.20f)
         val totalScales = buildScaleCandidates(userScale, isTablet)
         val preferredScales = totalScales.filter { it >= max(MIN_SCALE_FACTOR, userScale * 0.90f) }
         val compactModes = booleanArrayOf(false, true)
+        val screenScaleMultipliers = floatArrayOf(1.0f, 0.96f, 0.92f, 0.88f)
 
-        for (compact in compactModes) {
-            for (scrMult in screenMultipliers.take(3)) {
-                val scrScale = idealScreenScale * scrMult
-                val scrW = DS_W * scrScale
-                val scrTopH = DS_H * scrScale
-                val scrLeft = safe.centerX - scrW * 0.5f
-                val upper = LayoutRect(scrLeft, safe.top, scrLeft + scrW, safe.top + scrTopH)
-                val lower = LayoutRect(
-                    scrLeft,
-                    upper.bottom + SCREEN_GAP_DP,
-                    scrLeft + scrW,
-                    upper.bottom + SCREEN_GAP_DP + scrTopH,
-                )
-                val ctrlTop = lower.bottom + screenGapBelow
-                if (ctrlTop >= safe.bottom - MIN_TOUCH_DP) continue
-
-                val ctrlZone = LayoutRect(safe.left, ctrlTop, safe.right, safe.bottom)
-                for (totalScale in preferredScales) {
+        // Priorizamos pantallas lo más grandes posible con L/R pegados justo debajo sin solapar.
+        for (scrMult in screenScaleMultipliers) {
+            val scrScale = baseFullScale * scrMult
+            val scrW = DS_W * scrScale
+            val scrTopH = DS_H * scrScale
+            val scrLeft = (full.width - scrW) * 0.5f
+            val upper = LayoutRect(scrLeft, screenTop, scrLeft + scrW, screenTop + scrTopH)
+            val lower = LayoutRect(
+                scrLeft,
+                upper.bottom + SCREEN_GAP_DP,
+                scrLeft + scrW,
+                upper.bottom + SCREEN_GAP_DP + scrTopH,
+            )
+            // L y R se separan del borde inferior de la pantalla táctil para no chocar con el marco de la skin.
+            val ctrlTop = lower.bottom + PORTRAIT_LR_GAP_BELOW_SCREEN_DP
+            if (ctrlTop >= safe.bottom - MIN_TOUCH_DP) continue
+            val ctrlZone = LayoutRect(safe.left, ctrlTop, safe.right, safe.bottom)
+            for (compact in compactModes) {
+                for (totalScale in preferredScales + totalScales) {
                     val placed = tryLayoutPortraitControls(
                         zone = ctrlZone,
+                        screenLeftDp = lower.left,
+                        screenRightDp = lower.right,
+                        screenWidthDp = lower.width,
                         safe = safe,
                         totalScale = totalScale,
                         isTablet = isTablet,
@@ -937,51 +943,9 @@ object ControlsLayoutCalculator {
             }
         }
 
-        for (compact in compactModes) {
-            for (scrMult in screenMultipliers.drop(3)) {
-                val scrScale = idealScreenScale * scrMult
-                val scrW = DS_W * scrScale
-                val scrTopH = DS_H * scrScale
-                val scrLeft = safe.centerX - scrW * 0.5f
-                val upper = LayoutRect(scrLeft, safe.top, scrLeft + scrW, safe.top + scrTopH)
-                val lower = LayoutRect(
-                    scrLeft,
-                    upper.bottom + SCREEN_GAP_DP,
-                    scrLeft + scrW,
-                    upper.bottom + SCREEN_GAP_DP + scrTopH,
-                )
-                val ctrlTop = lower.bottom + screenGapBelow
-                if (ctrlTop >= safe.bottom - MIN_TOUCH_DP) continue
-
-                val ctrlZone = LayoutRect(safe.left, ctrlTop, safe.right, safe.bottom)
-                for (totalScale in totalScales) {
-                    val placed = tryLayoutPortraitControls(
-                        zone = ctrlZone,
-                        safe = safe,
-                        totalScale = totalScale,
-                        isTablet = isTablet,
-                        preset = preset,
-                        compactMode = compact,
-                    )
-                    if (placed != null) {
-                        val candidate = if (leftHanded) mirrorControlsHorizontally(placed, safe) else placed
-                        if (isSetValid(safe, listOf(upper, lower), candidate.values, isOverlay = false)) {
-                            return InternalLayout(
-                                upperScreen = upper,
-                                lowerScreen = lower,
-                                controls = placed,
-                                isOverlayMode = false,
-                                isCompactMode = compact,
-                                isSideBySide = false,
-                                appliedScale = (totalScale / userScale).coerceIn(MIN_SCALE_FACTOR, 1.0f),
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
+        // En pantallas cortas o tablets preservamos márgenes y separación en modo overlay.
         return fallbackOverlayLayout(
+            full = full,
             safe = safe,
             userScale = userScale,
             isTablet = isTablet,
@@ -992,6 +956,9 @@ object ControlsLayoutCalculator {
 
     private fun tryLayoutPortraitControls(
         zone: LayoutRect,
+        screenLeftDp: Float,
+        screenRightDp: Float,
+        screenWidthDp: Float,
         safe: LayoutRect,
         totalScale: Float,
         isTablet: Boolean,
@@ -999,68 +966,58 @@ object ControlsLayoutCalculator {
         compactMode: Boolean,
     ): Map<ControlId, ControlSpec>? {
         val m = computeControlMetrics(safe.width, totalScale, isTablet)
-        val map = LinkedHashMap<ControlId, ControlSpec>(12)
+        val map = LinkedHashMap<ControlId, ControlSpec>(10)
 
-        // Fila superior de la zona de controles: L a la izquierda, R a la derecha, 3 íconos en el centro
-        val topRowCenterY = zone.top + max(m.lrTouchH, m.iconTouchSize) * 0.5f
-        val lTouch = LayoutRect(zone.left, topRowCenterY - m.lrTouchH * 0.5f, zone.left + m.lrTouchW, topRowCenterY + m.lrTouchH * 0.5f)
-        val lVis = LayoutRect.centered(lTouch.centerX, lTouch.centerY, m.lrVisW, m.lrVisH)
-        val rTouch = LayoutRect(zone.right - m.lrTouchW, topRowCenterY - m.lrTouchH * 0.5f, zone.right, topRowCenterY + m.lrTouchH * 0.5f)
-        val rVis = LayoutRect.centered(rTouch.centerX, rTouch.centerY, m.lrVisW, m.lrVisH)
+        // L y R anchos y bajos pegados justo bajo la pantalla inferior (estilo NotPink DS).
+        val shoulderVisW = (screenWidthDp * 0.37f).coerceIn(78f, if (isTablet) 148f else 156f)
+        val shoulderVisH = (32f * min(totalScale, 1.15f)).coerceIn(26f, 36f)
+        val shoulderTouchW = max(shoulderVisW, MIN_TOUCH_DP)
+        val shoulderTouchH = max(shoulderVisH, MIN_TOUCH_DP)
+        val lLeft = screenLeftDp.coerceIn(zone.left, (zone.right - shoulderTouchW).coerceAtLeast(zone.left))
+        val rRight = screenRightDp.coerceIn((zone.left + shoulderTouchW).coerceAtMost(zone.right), zone.right)
+        val lTouch = LayoutRect(lLeft, zone.top, lLeft + shoulderTouchW, zone.top + shoulderTouchH)
+        val lVis = LayoutRect(lLeft, zone.top, lLeft + shoulderVisW, zone.top + shoulderVisH)
+        val rTouch = LayoutRect(rRight - shoulderTouchW, zone.top, rRight, zone.top + shoulderTouchH)
+        val rVis = LayoutRect(rRight - shoulderVisW, zone.top, rRight, zone.top + shoulderVisH)
 
         if (lTouch.signedGapTo(rTouch) < MIN_GROUP_GAP_DP) return null
         map[ControlId.BTN_L] = ControlSpec(ControlId.BTN_L, ControlShape.PILL, lVis, lTouch)
         map[ControlId.BTN_R] = ControlSpec(ControlId.BTN_R, ControlShape.PILL, rVis, rTouch)
 
-        var topRowBottom = max(lTouch.bottom, rTouch.bottom)
+        val topRowBottom = max(lTouch.bottom, rTouch.bottom)
 
-        run {
-            val iconIds = listOf(ControlId.BTN_PAUSE, ControlId.BTN_FAST_FORWARD, ControlId.BTN_SWAP_SCREENS)
-            val totalIconsW = iconIds.size * m.iconTouchSize + (iconIds.size - 1) * MIN_ACTION_GAP_DP
-            val availBetweenLr = (rTouch.left - MIN_GROUP_GAP_DP) - (lTouch.right + MIN_GROUP_GAP_DP)
-            if (totalIconsW > availBetweenLr) return null
-
-            var curX = zone.centerX - totalIconsW * 0.5f
-            for (id in iconIds) {
-                val tRect = LayoutRect(
-                    curX,
-                    topRowCenterY - m.iconTouchSize * 0.5f,
-                    curX + m.iconTouchSize,
-                    topRowCenterY + m.iconTouchSize * 0.5f,
-                )
-                val vRect = LayoutRect.centered(tRect.centerX, tRect.centerY, m.iconVisSize, m.iconVisSize)
-                map[id] = ControlSpec(id, ControlShape.ICON, vRect, tRect)
-                topRowBottom = max(topRowBottom, tRect.bottom)
-                curX += m.iconTouchSize + MIN_ACTION_GAP_DP
-            }
-        }
-
+        val alignedInset = max(0f, screenLeftDp - zone.left).coerceAtMost(14f)
+        val extraInward = (zone.width * 0.032f).coerceIn(8f, 14f)
+        val maxSafeInset = max(0f, (zone.width - m.dpadSide - m.diamondSpan - MIN_GROUP_GAP_DP) * 0.5f)
         val edgeInset = when (preset) {
-            LayoutPreset.STANDARD -> 0f
-            LayoutPreset.COMPACT -> min(12f, max(0f, (zone.width - m.dpadSide - m.diamondSpan - MIN_GROUP_GAP_DP) * 0.10f))
-            LayoutPreset.SPACED -> 0f
+            LayoutPreset.STANDARD -> (alignedInset + extraInward).coerceAtMost(maxSafeInset)
+            LayoutPreset.COMPACT -> min(
+                alignedInset + extraInward + 8f,
+                max(0f, (zone.width - m.dpadSide - m.diamondSpan - MIN_GROUP_GAP_DP) * 0.16f),
+            )
+            LayoutPreset.SPACED -> (alignedInset + extraInward * 0.4f).coerceAtMost(maxSafeInset)
         }
 
-        // ¿Caben SELECT y START centrados entre Cruceta y ABXY en una misma fila?
-        val centerSysW = m.sysTouchW * 2f + MIN_GROUP_GAP_DP
-        val centerGapAvailable = zone.width - (m.dpadSide + m.diamondSpan + edgeInset * 2f + MIN_GROUP_GAP_DP * 2f)
-        val canPlaceSysPairInMiddle = !compactMode && centerGapAvailable >= centerSysW
-        val canStackSysPairInMiddle = !compactMode &&
-            centerGapAvailable >= m.sysTouchW &&
-            zone.height >= topRowBottom - zone.top + max(
-                max(m.dpadSide, m.diamondSpan),
-                m.sysTouchH * 2f + MIN_CONTROL_GAP_DP,
-            ) + MIN_GROUP_GAP_DP
-        val placeSysInMiddle = canPlaceSysPairInMiddle || canStackSysPairInMiddle
+        // Fila inferior fija estilo NotPink DS: MENU (izquierda), START (centro), SELECT (derecha).
+        val sysTouchW = min(m.sysTouchW, (zone.width - MIN_CONTROL_GAP_DP * 2f) / 3f).coerceAtLeast(MIN_TOUCH_DP)
+        val sysVisW = min(m.sysVisW, sysTouchW)
+        val sysTouchH = m.sysTouchH
+        val sysVisH = m.sysVisH
+        if (sysTouchW * 3f + MIN_CONTROL_GAP_DP * 2f > zone.width + 0.05f) return null
+        val rowInset = if (zone.width - alignedInset * 2f >= sysTouchW * 3f + MIN_CONTROL_GAP_DP * 2f) {
+            alignedInset
+        } else {
+            0f
+        }
 
         val mainAreaTop = topRowBottom + MIN_CONTROL_GAP_DP
-        val bottomRowHeight = if (placeSysInMiddle) 0f else (m.sysTouchH + MIN_CONTROL_GAP_DP)
+        val bottomRowHeight = sysTouchH + MIN_CONTROL_GAP_DP
         val mainAreaBottom = zone.bottom - bottomRowHeight
         val mainAreaH = mainAreaBottom - mainAreaTop
         val neededMainH = max(m.dpadSide, m.diamondSpan)
         if (mainAreaH < neededMainH) return null
 
-        val padCenterY = mainAreaTop + mainAreaH * 0.52f
+        val padCenterY = mainAreaTop + mainAreaH * 0.50f
         val clampedPadY = padCenterY.coerceIn(
             mainAreaTop + neededMainH * 0.5f,
             mainAreaBottom - neededMainH * 0.5f,
@@ -1074,201 +1031,230 @@ object ControlsLayoutCalculator {
         if (dpadRect.right + MIN_GROUP_GAP_DP > diamondCenterX - m.diamondHalfSpan) return null
         addDiamondControls(map, diamondCenterX, clampedPadY, m)
 
-        val sysCenterY = if (placeSysInMiddle) clampedPadY else (zone.bottom - m.sysTouchH * 0.5f)
-        val selectTouch = if (canStackSysPairInMiddle && !canPlaceSysPairInMiddle) {
-            LayoutRect.centered(
-                (dpadRect.right + diamondCenterX - m.diamondHalfSpan) * 0.5f,
-                sysCenterY - (m.sysTouchH + MIN_CONTROL_GAP_DP) * 0.5f,
-                m.sysTouchW,
-                m.sysTouchH,
-            )
-        } else {
-            LayoutRect(
-                zone.centerX - MIN_GROUP_GAP_DP * 0.5f - m.sysTouchW,
-                sysCenterY - m.sysTouchH * 0.5f,
-                zone.centerX - MIN_GROUP_GAP_DP * 0.5f,
-                sysCenterY + m.sysTouchH * 0.5f,
-            )
-        }
-        val selectVis = LayoutRect.centered(selectTouch.centerX, selectTouch.centerY, m.sysVisW, m.sysVisH)
-        val startTouch = if (canStackSysPairInMiddle && !canPlaceSysPairInMiddle) {
-            LayoutRect.centered(
-                selectTouch.centerX,
-                sysCenterY + (m.sysTouchH + MIN_CONTROL_GAP_DP) * 0.5f,
-                m.sysTouchW,
-                m.sysTouchH,
-            )
-        } else {
-            LayoutRect(
-                zone.centerX + MIN_GROUP_GAP_DP * 0.5f,
-                sysCenterY - m.sysTouchH * 0.5f,
-                zone.centerX + MIN_GROUP_GAP_DP * 0.5f + m.sysTouchW,
-                sysCenterY + m.sysTouchH * 0.5f,
-            )
-        }
-        val startVis = LayoutRect.centered(startTouch.centerX, startTouch.centerY, m.sysVisW, m.sysVisH)
-
-        map[ControlId.BTN_SELECT] = ControlSpec(ControlId.BTN_SELECT, ControlShape.PILL, selectVis, selectTouch)
-        map[ControlId.BTN_START] = ControlSpec(ControlId.BTN_START, ControlShape.PILL, startVis, startTouch)
+        val sysCenterY = zone.bottom - sysTouchH * 0.5f
+        val menuTouch = LayoutRect(
+            zone.left + rowInset,
+            sysCenterY - sysTouchH * 0.5f,
+            zone.left + rowInset + sysTouchW,
+            sysCenterY + sysTouchH * 0.5f,
+        )
+        val startTouch = LayoutRect.centered(zone.centerX, sysCenterY, sysTouchW, sysTouchH)
+        val selectTouch = LayoutRect(
+            zone.right - rowInset - sysTouchW,
+            sysCenterY - sysTouchH * 0.5f,
+            zone.right - rowInset,
+            sysCenterY + sysTouchH * 0.5f,
+        )
+        map[ControlId.BTN_MENU] = ControlSpec(
+            ControlId.BTN_MENU,
+            ControlShape.PILL,
+            LayoutRect.centered(menuTouch.centerX, menuTouch.centerY, sysVisW, sysVisH),
+            menuTouch,
+        )
+        map[ControlId.BTN_START] = ControlSpec(
+            ControlId.BTN_START,
+            ControlShape.PILL,
+            LayoutRect.centered(startTouch.centerX, startTouch.centerY, sysVisW, sysVisH),
+            startTouch,
+        )
+        map[ControlId.BTN_SELECT] = ControlSpec(
+            ControlId.BTN_SELECT,
+            ControlShape.PILL,
+            LayoutRect.centered(selectTouch.centerX, selectTouch.centerY, sysVisW, sysVisH),
+            selectTouch,
+        )
 
         return map
     }
 
     private fun computeLandscape(
+        full: LayoutRect,
         safe: LayoutRect,
         userScale: Float,
         isTablet: Boolean,
         preset: LayoutPreset,
         leftHanded: Boolean,
     ): InternalLayout {
+        // Distribución horizontal asimétrica equilibrada:
+        // - Izquierda: L (130%, centrado) + Cruceta (centrada debajo de L)
+        // - Centro: Pantalla principal GRANDE (4:3, bajada en equilibrio vertical) + SELECT / MENU / START
+        // - Derecha (separada del borde derecho): R (130%, centrado) + Segunda pantalla + rombo X/Y/A/B centrado
+        val leftOuterPad = if (safe.width >= 680f) 14f else 0f
+        val rightOuterPad = if (safe.width >= 680f) 22f else 0f
+        val topControlPad = if (safe.height >= 320f) 6f else 0f
+        val topMargin = if (safe.height >= 320f) max(safe.top, 16f) else max(safe.top, LANDSCAPE_SCREEN_TOP_MARGIN_DP)
+        val screenGap = min(SCREEN_GAP_DP, 10f)
+        val bottomRowH = MIN_TOUCH_DP
+        val bottomRowTop = safe.bottom - bottomRowH
+        val screenBottomMax = bottomRowTop - MIN_CONTROL_GAP_DP
+        val availBigH = (screenBottomMax - topMargin).coerceAtLeast(80f)
+
+        val bigHeightFractions = floatArrayOf(0.93f, 0.88f, 0.82f, 0.76f)
         for (totalScale in buildScaleCandidates(userScale, isTablet)) {
-            val m = computeControlMetrics(safe.width * 0.45f, totalScale, isTablet)
-            val actionRowHeight = max(m.lrTouchH, m.iconTouchSize)
-            val actionRowBottom = safe.top + actionRowHeight
-            val menuTop = safe.bottom - m.sysTouchH
-            val screenTop = actionRowBottom + MIN_GROUP_GAP_DP
-            val screenBottom = menuTop - MIN_GROUP_GAP_DP
-            val screenArea = LayoutRect(safe.left, screenTop, safe.right, screenBottom)
-            val controlTop = actionRowBottom + MIN_CONTROL_GAP_DP
-            val controlBottom = menuTop - MIN_CONTROL_GAP_DP
-            if (screenArea.height <= 0f || controlBottom <= controlTop) continue
+            val m = computeControlMetrics(min(safe.width * 0.42f, 340f), totalScale, isTablet)
+            val baseLrVisW = min(m.lrVisW.coerceAtLeast(64f), 88f)
+            val baseLrVisH = 30f
+            // Solo en horizontal: L y R crecen al 130%.
+            val lrVisW = (baseLrVisW * 1.30f).coerceAtMost(120f)
+            val lrVisH = baseLrVisH * 1.30f
+            val lrTouchW = max(lrVisW, MIN_TOUCH_DP)
+            val lrTouchH = max(lrVisH, MIN_TOUCH_DP)
+            val lrTop = safe.top + topControlPad
 
-            val wingWidth = max(m.dpadSide, m.diamondSpan) + MIN_GROUP_GAP_DP
-            val screenLeft = safe.left + wingWidth + MIN_GROUP_GAP_DP
-            val screenRight = safe.right - wingWidth - MIN_GROUP_GAP_DP
-            val screenWidthAvailable = screenRight - screenLeft
-            if (screenWidthAvailable <= 0f) continue
+            val dpadAvailTop = lrTop + lrTouchH + MIN_CONTROL_GAP_DP
+            val dpadAvailH = safe.bottom - dpadAvailTop
+            if (dpadAvailH < 88f) continue
+            val dpadSide = m.dpadSide.coerceAtMost(dpadAvailH)
+            val leftWingW = max(dpadSide, lrTouchW)
+            val rightWingMinW = max(m.diamondSpan, lrTouchW)
+            val smallTop = lrTop + lrTouchH + 6f
+            val maxSmallHForAbxy = safe.bottom - smallTop - m.diamondSpan - MIN_CONTROL_GAP_DP
+            if (maxSmallHForAbxy < 48f) continue
 
-            val screenScale = min(
-                (screenWidthAvailable - SCREEN_GAP_DP) / (DS_W * 2f),
-                screenArea.height / DS_H,
-            )
-            if (screenScale <= 0f) continue
+            val innerLeft = safe.left + leftOuterPad
+            val innerRight = safe.right - rightOuterPad
+            val leftWingCenterX = innerLeft + leftWingW * 0.5f
+            val lTouch = LayoutRect.centered(leftWingCenterX, lrTop + lrTouchH * 0.5f, lrTouchW, lrTouchH)
+            val lVis = LayoutRect.centered(leftWingCenterX, lrTop + lrVisH * 0.5f, lrVisW, lrVisH)
 
-            val screenWidth = DS_W * screenScale
-            val screenHeight = DS_H * screenScale
-            val startX = (screenLeft + screenRight - screenWidth * 2f) * 0.5f
-            val startY = screenArea.centerY - screenHeight * 0.5f
-            val leftScreen = LayoutRect(startX, startY, startX + screenWidth, startY + screenHeight)
-            val rightScreen = LayoutRect(
-                leftScreen.right + SCREEN_GAP_DP,
-                startY,
-                leftScreen.right + SCREEN_GAP_DP + screenWidth,
-                startY + screenHeight,
-            )
+            for (frac in bigHeightFractions) {
+                val maxBigH = availBigH * frac
+                val availScreensW = innerRight - innerLeft - leftWingW - screenGap * 2f
+                val maxBigWFromWidth = (availScreensW - rightWingMinW).coerceAtLeast(80f)
+                val bigH = min(maxBigH, maxBigWFromWidth * (DS_H / DS_W)).coerceAtLeast(60f)
+                val bigW = bigH * (DS_W / DS_H)
+                val smallW = (innerRight - (innerLeft + leftWingW + screenGap + bigW + screenGap)).coerceAtLeast(60f)
+                if (smallW < min(rightWingMinW, 120f)) continue
 
-            val map = LinkedHashMap<ControlId, ControlSpec>(12)
-            val actionCenterY = safe.top + actionRowHeight * 0.5f
-            val lTouch = LayoutRect(
-                safe.left,
-                actionCenterY - m.lrTouchH * 0.5f,
-                safe.left + m.lrTouchW,
-                actionCenterY + m.lrTouchH * 0.5f,
-            )
-            val rTouch = LayoutRect(
-                safe.right - m.lrTouchW,
-                actionCenterY - m.lrTouchH * 0.5f,
-                safe.right,
-                actionCenterY + m.lrTouchH * 0.5f,
-            )
-            map[ControlId.BTN_L] = ControlSpec(
-                ControlId.BTN_L,
-                ControlShape.PILL,
-                LayoutRect.centered(lTouch.centerX, lTouch.centerY, m.lrVisW, m.lrVisH),
-                lTouch,
-            )
-            map[ControlId.BTN_R] = ControlSpec(
-                ControlId.BTN_R,
-                ControlShape.PILL,
-                LayoutRect.centered(rTouch.centerX, rTouch.centerY, m.lrVisW, m.lrVisH),
-                rTouch,
-            )
+                val smallH = min(smallW * (DS_H / DS_W), min(bigH * 0.88f, maxSmallHForAbxy))
+                if (smallH < 48f) continue
+                val actualSmallW = smallH * (DS_W / DS_H)
 
-            val actionIds = listOf(ControlId.BTN_PAUSE, ControlId.BTN_FAST_FORWARD, ControlId.BTN_SWAP_SCREENS)
-            val actionsWidth = actionIds.size * m.iconTouchSize + (actionIds.size - 1) * MIN_ACTION_GAP_DP
-            val actionStartX = safe.centerX - actionsWidth * 0.5f
-            if (
-                actionStartX - lTouch.right < MIN_GROUP_GAP_DP ||
-                rTouch.left - (actionStartX + actionsWidth) < MIN_GROUP_GAP_DP
-            ) {
-                continue
-            }
-            actionIds.forEachIndexed { index, id ->
-                val left = actionStartX + index * (m.iconTouchSize + MIN_ACTION_GAP_DP)
-                val touchRect = LayoutRect(
-                    left,
-                    actionCenterY - m.iconTouchSize * 0.5f,
-                    left + m.iconTouchSize,
-                    actionCenterY + m.iconTouchSize * 0.5f,
+                val rightZoneW = max(actualSmallW, rightWingMinW)
+                val rightZoneLeft = innerRight - rightZoneW
+                if (rightZoneLeft < innerLeft + leftWingW + screenGap + bigW + screenGap - 0.05f) continue
+
+                val bigAreaLeft = innerLeft + leftWingW + screenGap
+                val bigAreaRight = rightZoneLeft - screenGap
+                val bigLeft = bigAreaLeft + (bigAreaRight - bigAreaLeft - bigW) * 0.5f
+                val bigTop = topMargin + (screenBottomMax - topMargin - bigH) * 0.5f
+                val bigScreen = LayoutRect(bigLeft, bigTop, bigLeft + bigW, bigTop + bigH)
+
+                val rightWingCenterX = rightZoneLeft + rightZoneW * 0.5f
+                val smallLeft = rightWingCenterX - actualSmallW * 0.5f
+                val smallScreen = LayoutRect(smallLeft, smallTop, smallLeft + actualSmallW, smallTop + smallH)
+
+                val rTouch = LayoutRect.centered(rightWingCenterX, lrTop + lrTouchH * 0.5f, lrTouchW, lrTouchH)
+                val rVis = LayoutRect.centered(rightWingCenterX, lrTop + lrVisH * 0.5f, lrVisW, lrVisH)
+
+                val map = LinkedHashMap<ControlId, ControlSpec>(10)
+                val dpadCenterY = (dpadAvailTop + safe.bottom) * 0.5f
+                val dpadRect = LayoutRect.centered(
+                    leftWingCenterX,
+                    dpadCenterY.coerceIn(dpadAvailTop + dpadSide * 0.5f, safe.bottom - dpadSide * 0.5f),
+                    dpadSide,
+                    dpadSide,
                 )
-                map[id] = ControlSpec(
-                    id,
-                    ControlShape.ICON,
-                    LayoutRect.centered(touchRect.centerX, touchRect.centerY, m.iconVisSize, m.iconVisSize),
-                    touchRect,
+                map[ControlId.DPAD] = ControlSpec(ControlId.DPAD, ControlShape.DPAD, dpadRect, dpadRect)
+
+                val abxyAvailTop = smallScreen.bottom + MIN_CONTROL_GAP_DP
+                val abxyAvailBottom = safe.bottom
+                if (abxyAvailBottom - abxyAvailTop < m.diamondSpan) continue
+                val diamondCenterY = (abxyAvailTop + abxyAvailBottom) * 0.5f
+                addDiamondControls(map, rightWingCenterX, diamondCenterY, m)
+
+                map[ControlId.BTN_L] = ControlSpec(ControlId.BTN_L, ControlShape.PILL, lVis, lTouch)
+                map[ControlId.BTN_R] = ControlSpec(ControlId.BTN_R, ControlShape.PILL, rVis, rTouch)
+
+                val sysCenterZoneW = rightZoneLeft - dpadRect.right - MIN_CONTROL_GAP_DP * 2f
+                val sysTouchW = min(m.sysTouchW, (sysCenterZoneW - MIN_CONTROL_GAP_DP * 2f) / 3f)
+                    .coerceAtLeast(MIN_TOUCH_DP)
+                val sysVisW = min(m.sysVisW, sysTouchW)
+                val sysVisH = m.sysVisH
+                val totalSysW = sysTouchW * 3f + MIN_CONTROL_GAP_DP * 2f
+                val minSysX = dpadRect.right + MIN_CONTROL_GAP_DP
+                val maxSysX = rightZoneLeft - MIN_CONTROL_GAP_DP - totalSysW
+                if (totalSysW > sysCenterZoneW + 0.05f || minSysX > maxSysX) continue
+                val sysStartX = bigScreen.centerX - totalSysW * 0.5f
+                val clampedSysStartX = sysStartX.coerceIn(minSysX, maxSysX)
+                val menuCenterY = bottomRowTop + bottomRowH * 0.5f
+                val selectTouch = LayoutRect(clampedSysStartX, bottomRowTop, clampedSysStartX + sysTouchW, safe.bottom)
+                val menuTouch = LayoutRect(
+                    selectTouch.right + MIN_CONTROL_GAP_DP,
+                    bottomRowTop,
+                    selectTouch.right + MIN_CONTROL_GAP_DP + sysTouchW,
+                    safe.bottom,
                 )
-            }
-
-            val controlHalfHeight = max(m.dpadSide * 0.5f, m.diamondHalfSpan)
-            val minControlCenterY =
-                safe.top + actionRowHeight + MIN_CONTROL_GAP_DP + controlHalfHeight
-            val maxControlCenterY = safe.bottom - controlHalfHeight
-            if (minControlCenterY > maxControlCenterY) continue
-            val controlCenterY = ((controlTop + controlBottom) * 0.5f)
-                .coerceAtLeast(minControlCenterY)
-                .coerceAtMost(maxControlCenterY)
-            val dpad = LayoutRect.centered(
-                safe.left + wingWidth * 0.5f,
-                controlCenterY,
-                m.dpadSide,
-                m.dpadSide,
-            )
-            map[ControlId.DPAD] = ControlSpec(ControlId.DPAD, ControlShape.DPAD, dpad, dpad)
-            val diamondCenterX = safe.right - wingWidth * 0.5f
-            addDiamondControls(map, diamondCenterX, controlCenterY, m)
-
-            val menuCenterY = menuTop + m.sysTouchH * 0.5f
-            val menuCenterX = (dpad.right + diamondCenterX - m.diamondHalfSpan) * 0.5f
-            val selectTouch = LayoutRect(
-                menuCenterX - MIN_GROUP_GAP_DP * 0.5f - m.sysTouchW,
-                menuCenterY - m.sysTouchH * 0.5f,
-                menuCenterX - MIN_GROUP_GAP_DP * 0.5f,
-                menuCenterY + m.sysTouchH * 0.5f,
-            )
-            val startTouch = LayoutRect(
-                menuCenterX + MIN_GROUP_GAP_DP * 0.5f,
-                menuCenterY - m.sysTouchH * 0.5f,
-                menuCenterX + MIN_GROUP_GAP_DP * 0.5f + m.sysTouchW,
-                menuCenterY + m.sysTouchH * 0.5f,
-            )
-            map[ControlId.BTN_SELECT] = ControlSpec(
-                ControlId.BTN_SELECT,
-                ControlShape.PILL,
-                LayoutRect.centered(selectTouch.centerX, selectTouch.centerY, m.sysVisW, m.sysVisH),
-                selectTouch,
-            )
-            map[ControlId.BTN_START] = ControlSpec(
-                ControlId.BTN_START,
-                ControlShape.PILL,
-                LayoutRect.centered(startTouch.centerX, startTouch.centerY, m.sysVisW, m.sysVisH),
-                startTouch,
-            )
-
-            val candidate = if (leftHanded) mirrorControlsHorizontally(map, safe) else map
-            if (isSetValid(safe, listOf(leftScreen, rightScreen), candidate.values, isOverlay = false)) {
-                return InternalLayout(
-                    upperScreen = leftScreen,
-                    lowerScreen = rightScreen,
-                    controls = map,
-                    isOverlayMode = false,
-                    isCompactMode = false,
-                    isSideBySide = true,
-                    appliedScale = (totalScale / userScale).coerceIn(MIN_SCALE_FACTOR, 1.0f),
+                val startTouch = LayoutRect(
+                    menuTouch.right + MIN_CONTROL_GAP_DP,
+                    bottomRowTop,
+                    menuTouch.right + MIN_CONTROL_GAP_DP + sysTouchW,
+                    safe.bottom,
                 )
+                map[ControlId.BTN_SELECT] = ControlSpec(
+                    ControlId.BTN_SELECT,
+                    ControlShape.PILL,
+                    LayoutRect.centered(selectTouch.centerX, menuCenterY, sysVisW, sysVisH),
+                    selectTouch,
+                )
+                map[ControlId.BTN_MENU] = ControlSpec(
+                    ControlId.BTN_MENU,
+                    ControlShape.PILL,
+                    LayoutRect.centered(menuTouch.centerX, menuCenterY, sysVisW, sysVisH),
+                    menuTouch,
+                )
+                map[ControlId.BTN_START] = ControlSpec(
+                    ControlId.BTN_START,
+                    ControlShape.PILL,
+                    LayoutRect.centered(startTouch.centerX, menuCenterY, sysVisW, sysVisH),
+                    startTouch,
+                )
+
+                // Escala ligeramente la pantalla principal en su mismo centro sin mover ningún otro control ni la segunda pantalla.
+                val expMinLeft = dpadRect.right + MIN_CONTROL_GAP_DP
+                val expMaxRight = smallScreen.left - MIN_CONTROL_GAP_DP
+                val expMinTop = if (safe.height >= 320f) max(safe.top + 8f, 12f) else safe.top + 4f
+                val expMaxBottom = bottomRowTop - MIN_CONTROL_GAP_DP
+                val maxExpW = (expMaxRight - expMinLeft).coerceAtLeast(bigScreen.width)
+                val maxExpH = (expMaxBottom - expMinTop).coerceAtLeast(bigScreen.height)
+                val targetExpH = min(bigScreen.height * 1.12f, min(maxExpH, maxExpW * (DS_H / DS_W)))
+                val finalBigScreen = if (targetExpH > bigScreen.height + 0.5f) {
+                    val expW = targetExpH * (DS_W / DS_H)
+                    val minCx = expMinLeft + expW * 0.5f
+                    val maxCx = expMaxRight - expW * 0.5f
+                    val minCy = expMinTop + targetExpH * 0.5f
+                    val maxCy = expMaxBottom - targetExpH * 0.5f
+                    if (minCx <= maxCx && minCy <= maxCy) {
+                        LayoutRect.centered(
+                            bigScreen.centerX.coerceIn(minCx, maxCx),
+                            bigScreen.centerY.coerceIn(minCy, maxCy),
+                            expW,
+                            targetExpH,
+                        )
+                    } else {
+                        bigScreen
+                    }
+                } else {
+                    bigScreen
+                }
+
+                val candidate = if (leftHanded) mirrorControlsHorizontally(map, safe) else map
+                if (isSetValid(safe, listOf(finalBigScreen, smallScreen), candidate.values, isOverlay = false)) {
+                    return InternalLayout(
+                        upperScreen = finalBigScreen,
+                        lowerScreen = smallScreen,
+                        controls = map,
+                        isOverlayMode = false,
+                        isCompactMode = false,
+                        isSideBySide = true,
+                        appliedScale = (totalScale / userScale).coerceIn(MIN_SCALE_FACTOR, 1.0f),
+                    )
+                }
             }
         }
 
         return fallbackOverlayLayout(
+            full = full,
             safe = safe,
             userScale = userScale,
             isTablet = isTablet,
@@ -1279,9 +1265,10 @@ object ControlsLayoutCalculator {
 
     /**
      * Red de seguridad para ventanas extremas (split-screen, pop-up view, plegables compactos):
-     * garantiza pantallas y controles dentro del área segura sin lanzar excepciones.
+     * mantiene márgenes y SCREEN_GAP_DP en las pantallas y controles dentro de safeArea.
      */
     private fun fallbackOverlayLayout(
+        full: LayoutRect,
         safe: LayoutRect,
         userScale: Float,
         isTablet: Boolean,
@@ -1289,27 +1276,27 @@ object ControlsLayoutCalculator {
         sideBySide: Boolean,
     ): InternalLayout {
         val (upper, lower) = if (sideBySide) {
-            val scale = min(
-                ((safe.width - SCREEN_GAP_DP).coerceAtLeast(2f)) / (DS_W * 2f),
-                safe.height / DS_H,
-            ).coerceAtLeast(0.05f)
+            val topMargin = min(LANDSCAPE_SCREEN_TOP_MARGIN_DP, max(0f, (full.height - 60f) * 0.08f))
+            val availW = (full.width - LANDSCAPE_SCREEN_SIDE_MARGIN_DP * 2f - SCREEN_GAP_DP).coerceAtLeast(2f)
+            val availH = (full.height - topMargin - MIN_BOTTOM_MARGIN_DP).coerceAtLeast(2f)
+            val scale = min(availW / (DS_W * 2f), availH / DS_H).coerceAtLeast(0.05f)
             val w = DS_W * scale
             val h = DS_H * scale
-            val startX = safe.centerX - (w * 2f + SCREEN_GAP_DP) * 0.5f
-            val startY = safe.centerY - h * 0.5f
+            val startX = full.centerX - (w * 2f + SCREEN_GAP_DP) * 0.5f
+            val startY = topMargin + (availH - h) * 0.25f
             val left = LayoutRect(startX, startY, startX + w, startY + h)
             val right = LayoutRect(left.right + SCREEN_GAP_DP, startY, left.right + SCREEN_GAP_DP + w, startY + h)
             left to right
         } else {
-            val scale = min(
-                safe.width / DS_W,
-                ((safe.height - SCREEN_GAP_DP).coerceAtLeast(2f)) / DS_STACKED_H,
-            ).coerceAtLeast(0.05f)
+            val topMargin = max(safe.top, PORTRAIT_SCREEN_TOP_MARGIN_DP).coerceAtMost(max(0f, (full.height - 120f) * 0.15f))
+            val availW = (full.width - PORTRAIT_SCREEN_SIDE_MARGIN_DP * 2f).coerceAtLeast(2f)
+            val maxW = if (isTablet) min(availW, TABLET_MAX_SCREEN_W_DP) else availW
+            val availH = (full.height - topMargin - SCREEN_GAP_DP - MIN_BOTTOM_MARGIN_DP).coerceAtLeast(2f)
+            val scale = min(maxW / DS_W, availH / DS_STACKED_H).coerceAtLeast(0.05f)
             val w = DS_W * scale
             val h = DS_H * scale
-            val startX = safe.centerX - w * 0.5f
-            val startY = safe.centerY - (h * 2f + SCREEN_GAP_DP) * 0.5f
-            val top = LayoutRect(startX, startY, startX + w, startY + h)
+            val startX = full.centerX - w * 0.5f
+            val top = LayoutRect(startX, topMargin, startX + w, topMargin + h)
             val bot = LayoutRect(startX, top.bottom + SCREEN_GAP_DP, startX + w, top.bottom + SCREEN_GAP_DP + h)
             top to bot
         }
@@ -1329,110 +1316,23 @@ object ControlsLayoutCalculator {
 
     private fun emergencyMinimalControls(safe: LayoutRect): Map<ControlId, ControlSpec> {
         val m = computeControlMetrics(min(safe.width * 0.55f, 360f), MIN_SCALE_FACTOR, isTablet = false)
-        val map = LinkedHashMap<ControlId, ControlSpec>(12)
+        val map = LinkedHashMap<ControlId, ControlSpec>(9)
         val topY = (safe.top + m.lrTouchH * 0.5f).coerceAtMost(safe.centerY)
         val botY = (safe.bottom - m.dpadSide * 0.5f).coerceAtLeast(safe.centerY)
         val lTouch = LayoutRect.centered(safe.left + m.lrTouchW * 0.5f, topY, m.lrTouchW, m.lrTouchH)
         val rTouch = LayoutRect.centered(safe.right - m.lrTouchW * 0.5f, topY, m.lrTouchW, m.lrTouchH)
         map[ControlId.BTN_L] = ControlSpec(ControlId.BTN_L, ControlShape.PILL, LayoutRect.centered(lTouch.centerX, lTouch.centerY, m.lrVisW, m.lrVisH), lTouch)
         map[ControlId.BTN_R] = ControlSpec(ControlId.BTN_R, ControlShape.PILL, LayoutRect.centered(rTouch.centerX, rTouch.centerY, m.lrVisW, m.lrVisH), rTouch)
-        val iconIds = listOf(ControlId.BTN_PAUSE, ControlId.BTN_FAST_FORWARD, ControlId.BTN_SWAP_SCREENS)
-        iconIds.forEachIndexed { idx, id ->
-            val fraction = (idx + 1f) / (iconIds.size + 1f)
-            val cx = safe.left + safe.width * fraction
-            val t = LayoutRect.centered(cx, topY, m.iconTouchSize, m.iconTouchSize)
-            val v = LayoutRect.centered(cx, topY, m.iconVisSize, m.iconVisSize)
-            map[id] = ControlSpec(id, ControlShape.ICON, v, t)
-        }
         val dpad = LayoutRect.centered(safe.left + m.dpadSide * 0.5f, botY, m.dpadSide, m.dpadSide)
         map[ControlId.DPAD] = ControlSpec(ControlId.DPAD, ControlShape.DPAD, dpad, dpad)
         addDiamondControls(map, (safe.right - m.diamondHalfSpan).coerceAtLeast(safe.centerX), botY, m)
-        val sel = LayoutRect.centered(safe.centerX - m.sysTouchW * 0.55f, safe.bottom - m.sysTouchH * 0.5f, m.sysTouchW, m.sysTouchH)
-        val sta = LayoutRect.centered(safe.centerX + m.sysTouchW * 0.55f, safe.bottom - m.sysTouchH * 0.5f, m.sysTouchW, m.sysTouchH)
-        map[ControlId.BTN_SELECT] = ControlSpec(ControlId.BTN_SELECT, ControlShape.PILL, LayoutRect.centered(sel.centerX, sel.centerY, m.sysVisW, m.sysVisH), sel)
-        map[ControlId.BTN_START] = ControlSpec(ControlId.BTN_START, ControlShape.PILL, LayoutRect.centered(sta.centerX, sta.centerY, m.sysVisW, m.sysVisH), sta)
-        return map
-    }
-
-    private fun tryLayoutLandscapeWings(
-        leftWing: LayoutRect,
-        rightWing: LayoutRect,
-        safe: LayoutRect,
-        totalScale: Float,
-        isTablet: Boolean,
-        compactMode: Boolean,
-    ): Map<ControlId, ControlSpec>? {
-        val m = computeControlMetrics(safe.width * 0.45f, totalScale, isTablet)
-        val map = LinkedHashMap<ControlId, ControlSpec>(12)
-
-        // Ala izquierda: L arriba-izquierda, Cruceta centrada verticalmente, SELECT abajo
-        val lTouch = LayoutRect(leftWing.left, leftWing.top, leftWing.left + m.lrTouchW, leftWing.top + m.lrTouchH)
-        val lVis = LayoutRect.centered(lTouch.centerX, lTouch.centerY, m.lrVisW, m.lrVisH)
-        val rTouch = LayoutRect(rightWing.right - m.lrTouchW, rightWing.top, rightWing.right, rightWing.top + m.lrTouchH)
-        val rVis = LayoutRect.centered(rTouch.centerX, rTouch.centerY, m.lrVisW, m.lrVisH)
-        if (!lTouch.isInside(leftWing) || !rTouch.isInside(rightWing)) return null
-
-        map[ControlId.BTN_L] = ControlSpec(ControlId.BTN_L, ControlShape.PILL, lVis, lTouch)
-        map[ControlId.BTN_R] = ControlSpec(ControlId.BTN_R, ControlShape.PILL, rVis, rTouch)
-
-        val selectTouch = LayoutRect(
-            leftWing.centerX - m.sysTouchW * 0.5f,
-            leftWing.bottom - m.sysTouchH,
-            leftWing.centerX + m.sysTouchW * 0.5f,
-            leftWing.bottom,
-        )
-        val selectVis = LayoutRect.centered(selectTouch.centerX, selectTouch.centerY, m.sysVisW, m.sysVisH)
-        val startTouch = LayoutRect(
-            rightWing.centerX - m.sysTouchW * 0.5f,
-            rightWing.bottom - m.sysTouchH,
-            rightWing.centerX + m.sysTouchW * 0.5f,
-            rightWing.bottom,
-        )
-        val startVis = LayoutRect.centered(startTouch.centerX, startTouch.centerY, m.sysVisW, m.sysVisH)
-        map[ControlId.BTN_SELECT] = ControlSpec(ControlId.BTN_SELECT, ControlShape.PILL, selectVis, selectTouch)
-        map[ControlId.BTN_START] = ControlSpec(ControlId.BTN_START, ControlShape.PILL, startVis, startTouch)
-
-        if (!compactMode) {
-            // 2 íconos en ala izquierda (derecha de L) y 1 en ala derecha (izquierda de R), o todos repartidos arriba
-            val iconsLeftX = lTouch.right + MIN_GROUP_GAP_DP
-            val pauseTouch = LayoutRect(iconsLeftX, leftWing.top, iconsLeftX + m.iconTouchSize, leftWing.top + m.iconTouchSize)
-            val ffLeftX = pauseTouch.right + MIN_CONTROL_GAP_DP
-            val ffTouch = LayoutRect(ffLeftX, leftWing.top, ffLeftX + m.iconTouchSize, leftWing.top + m.iconTouchSize)
-            val swapTouch = LayoutRect(
-                rTouch.left - MIN_GROUP_GAP_DP - m.iconTouchSize,
-                rightWing.top,
-                rTouch.left - MIN_GROUP_GAP_DP,
-                rightWing.top + m.iconTouchSize,
-            )
-            if (!pauseTouch.isInside(leftWing) || !ffTouch.isInside(leftWing) || !swapTouch.isInside(rightWing)) {
-                return null
-            }
-            map[ControlId.BTN_FAST_FORWARD] = ControlSpec(
-                ControlId.BTN_FAST_FORWARD,
-                ControlShape.ICON,
-                LayoutRect.centered(ffTouch.centerX, ffTouch.centerY, m.iconVisSize, m.iconVisSize),
-                ffTouch,
-            )
-            map[ControlId.BTN_SWAP_SCREENS] = ControlSpec(
-                ControlId.BTN_SWAP_SCREENS,
-                ControlShape.ICON,
-                LayoutRect.centered(swapTouch.centerX, swapTouch.centerY, m.iconVisSize, m.iconVisSize),
-                swapTouch,
-            )
-        }
-
-        val leftMainTop = max(lTouch.bottom, map[ControlId.BTN_PAUSE]?.touchRect?.bottom ?: lTouch.bottom) + MIN_GROUP_GAP_DP
-        val leftMainBottom = selectTouch.top - MIN_GROUP_GAP_DP
-        if (leftMainBottom - leftMainTop < m.dpadSide || leftWing.width < m.dpadSide) return null
-
-        val dpadRect = LayoutRect.centered(leftWing.centerX, (leftMainTop + leftMainBottom) * 0.5f, m.dpadSide, m.dpadSide)
-        map[ControlId.DPAD] = ControlSpec(ControlId.DPAD, ControlShape.DPAD, dpadRect, dpadRect)
-
-        val rightMainTop = max(rTouch.bottom, map[ControlId.BTN_SWAP_SCREENS]?.touchRect?.bottom ?: rTouch.bottom) + MIN_GROUP_GAP_DP
-        val rightMainBottom = startTouch.top - MIN_GROUP_GAP_DP
-        if (rightMainBottom - rightMainTop < m.diamondSpan || rightWing.width < m.diamondSpan) return null
-
-        addDiamondControls(map, rightWing.centerX, (rightMainTop + rightMainBottom) * 0.5f, m)
+        val sysW = min(m.sysTouchW, (safe.width - MIN_CONTROL_GAP_DP * 2f) / 3f).coerceAtLeast(MIN_TOUCH_DP)
+        val men = LayoutRect.centered(safe.centerX - sysW - MIN_CONTROL_GAP_DP, safe.bottom - m.sysTouchH * 0.5f, sysW, m.sysTouchH)
+        val sta = LayoutRect.centered(safe.centerX, safe.bottom - m.sysTouchH * 0.5f, sysW, m.sysTouchH)
+        val sel = LayoutRect.centered(safe.centerX + sysW + MIN_CONTROL_GAP_DP, safe.bottom - m.sysTouchH * 0.5f, sysW, m.sysTouchH)
+        map[ControlId.BTN_MENU] = ControlSpec(ControlId.BTN_MENU, ControlShape.PILL, LayoutRect.centered(men.centerX, men.centerY, min(m.sysVisW, sysW), m.sysVisH), men)
+        map[ControlId.BTN_START] = ControlSpec(ControlId.BTN_START, ControlShape.PILL, LayoutRect.centered(sta.centerX, sta.centerY, min(m.sysVisW, sysW), m.sysVisH), sta)
+        map[ControlId.BTN_SELECT] = ControlSpec(ControlId.BTN_SELECT, ControlShape.PILL, LayoutRect.centered(sel.centerX, sel.centerY, min(m.sysVisW, sysW), m.sysVisH), sel)
         return map
     }
 
@@ -1444,118 +1344,103 @@ object ControlsLayoutCalculator {
     ): Map<ControlId, ControlSpec> {
         val refW = min(safe.width * 0.55f, 420f)
         val totalScales = buildScaleCandidates(userScale, isTablet)
-        for (compact in booleanArrayOf(false, true)) {
-            for (totalScale in totalScales) {
-                val m = computeControlMetrics(refW, totalScale, isTablet)
-                val map = LinkedHashMap<ControlId, ControlSpec>(12)
+        for (totalScale in totalScales) {
+            val m = computeControlMetrics(refW, totalScale, isTablet)
+            val map = LinkedHashMap<ControlId, ControlSpec>(9)
 
-                val lTouch = LayoutRect(safe.left, safe.top, safe.left + m.lrTouchW, safe.top + m.lrTouchH)
-                val rTouch = LayoutRect(safe.right - m.lrTouchW, safe.top, safe.right, safe.top + m.lrTouchH)
-                map[ControlId.BTN_L] = ControlSpec(
-                    ControlId.BTN_L,
-                    ControlShape.PILL,
-                    LayoutRect.centered(lTouch.centerX, lTouch.centerY, m.lrVisW, m.lrVisH),
-                    lTouch,
-                )
-                map[ControlId.BTN_R] = ControlSpec(
-                    ControlId.BTN_R,
-                    ControlShape.PILL,
-                    LayoutRect.centered(rTouch.centerX, rTouch.centerY, m.lrVisW, m.lrVisH),
-                    rTouch,
-                )
+            val lTouch = LayoutRect(safe.left, safe.top, safe.left + m.lrTouchW, safe.top + m.lrTouchH)
+            val rTouch = LayoutRect(safe.right - m.lrTouchW, safe.top, safe.right, safe.top + m.lrTouchH)
+            map[ControlId.BTN_L] = ControlSpec(
+                ControlId.BTN_L,
+                ControlShape.PILL,
+                LayoutRect.centered(lTouch.centerX, lTouch.centerY, m.lrVisW, m.lrVisH),
+                lTouch,
+            )
+            map[ControlId.BTN_R] = ControlSpec(
+                ControlId.BTN_R,
+                ControlShape.PILL,
+                LayoutRect.centered(rTouch.centerX, rTouch.centerY, m.lrVisW, m.lrVisH),
+                rTouch,
+            )
 
-                if (!compact) {
-                    val iconIds = listOf(ControlId.BTN_PAUSE, ControlId.BTN_FAST_FORWARD, ControlId.BTN_SWAP_SCREENS)
-                    val totalIconsW = iconIds.size * m.iconTouchSize + (iconIds.size - 1) * MIN_CONTROL_GAP_DP
-                    if (totalIconsW <= (rTouch.left - MIN_GROUP_GAP_DP) - (lTouch.right + MIN_GROUP_GAP_DP)) {
-                        var curX = safe.centerX - totalIconsW * 0.5f
-                        val cy = safe.top + m.iconTouchSize * 0.5f
-                        for (id in iconIds) {
-                            val t = LayoutRect(curX, safe.top, curX + m.iconTouchSize, safe.top + m.iconTouchSize)
-                            map[id] = ControlSpec(
-                                id,
-                                ControlShape.ICON,
-                                LayoutRect.centered(t.centerX, cy, m.iconVisSize, m.iconVisSize),
-                                t,
-                            )
-                            curX += m.iconTouchSize + MIN_CONTROL_GAP_DP
-                        }
-                    } else {
-                        continue
-                    }
-                }
+            val inset = if (preset == LayoutPreset.COMPACT) 8f else 0f
+            val dpadRect = LayoutRect(
+                safe.left + inset,
+                safe.bottom - m.dpadSide,
+                safe.left + inset + m.dpadSide,
+                safe.bottom,
+            )
+            map[ControlId.DPAD] = ControlSpec(ControlId.DPAD, ControlShape.DPAD, dpadRect, dpadRect)
 
-                val inset = if (preset == LayoutPreset.COMPACT) 8f else 0f
-                val dpadRect = LayoutRect(
-                    safe.left + inset,
-                    safe.bottom - m.dpadSide,
-                    safe.left + inset + m.dpadSide,
+            val diamondCx = safe.right - inset - m.diamondHalfSpan
+            val diamondCy = safe.bottom - m.diamondHalfSpan
+            addDiamondControls(map, diamondCx, diamondCy, m)
+
+            val bottomGapAvail = (diamondCx - m.diamondHalfSpan - MIN_GROUP_GAP_DP) - (dpadRect.right + MIN_GROUP_GAP_DP)
+            val sysThreeW = m.sysTouchW * 3f + MIN_CONTROL_GAP_DP * 2f
+            if (bottomGapAvail >= sysThreeW) {
+                val menT = LayoutRect(
+                    safe.centerX - m.sysTouchW * 1.5f - MIN_CONTROL_GAP_DP,
+                    safe.bottom - m.sysTouchH,
+                    safe.centerX - m.sysTouchW * 0.5f - MIN_CONTROL_GAP_DP,
                     safe.bottom,
                 )
-                map[ControlId.DPAD] = ControlSpec(ControlId.DPAD, ControlShape.DPAD, dpadRect, dpadRect)
+                val staT = LayoutRect.centered(safe.centerX, safe.bottom - m.sysTouchH * 0.5f, m.sysTouchW, m.sysTouchH)
+                val selT = LayoutRect(
+                    safe.centerX + m.sysTouchW * 0.5f + MIN_CONTROL_GAP_DP,
+                    safe.bottom - m.sysTouchH,
+                    safe.centerX + m.sysTouchW * 1.5f + MIN_CONTROL_GAP_DP,
+                    safe.bottom,
+                )
+                map[ControlId.BTN_MENU] = ControlSpec(
+                    ControlId.BTN_MENU,
+                    ControlShape.PILL,
+                    LayoutRect.centered(menT.centerX, menT.centerY, m.sysVisW, m.sysVisH),
+                    menT,
+                )
+                map[ControlId.BTN_START] = ControlSpec(
+                    ControlId.BTN_START,
+                    ControlShape.PILL,
+                    LayoutRect.centered(staT.centerX, staT.centerY, m.sysVisW, m.sysVisH),
+                    staT,
+                )
+                map[ControlId.BTN_SELECT] = ControlSpec(
+                    ControlId.BTN_SELECT,
+                    ControlShape.PILL,
+                    LayoutRect.centered(selT.centerX, selT.centerY, m.sysVisW, m.sysVisH),
+                    selT,
+                )
+            } else {
+                val sideTop = safe.bottom - max(m.dpadSide, m.diamondSpan)
+                val rowY = sideTop - MIN_CONTROL_GAP_DP - m.sysTouchH * 0.5f
+                val sysW = min(m.sysTouchW, (safe.width - inset * 2f - MIN_CONTROL_GAP_DP * 2f) / 3f)
+                    .coerceAtLeast(MIN_TOUCH_DP)
+                val visW = min(m.sysVisW, sysW)
+                val menT = LayoutRect.centered(safe.left + inset + sysW * 0.5f, rowY, sysW, m.sysTouchH)
+                val staT = LayoutRect.centered(safe.centerX, rowY, sysW, m.sysTouchH)
+                val selT = LayoutRect.centered(safe.right - inset - sysW * 0.5f, rowY, sysW, m.sysTouchH)
+                map[ControlId.BTN_MENU] = ControlSpec(
+                    ControlId.BTN_MENU,
+                    ControlShape.PILL,
+                    LayoutRect.centered(menT.centerX, menT.centerY, visW, m.sysVisH),
+                    menT,
+                )
+                map[ControlId.BTN_START] = ControlSpec(
+                    ControlId.BTN_START,
+                    ControlShape.PILL,
+                    LayoutRect.centered(staT.centerX, staT.centerY, visW, m.sysVisH),
+                    staT,
+                )
+                map[ControlId.BTN_SELECT] = ControlSpec(
+                    ControlId.BTN_SELECT,
+                    ControlShape.PILL,
+                    LayoutRect.centered(selT.centerX, selT.centerY, visW, m.sysVisH),
+                    selT,
+                )
+            }
 
-                val diamondCx = safe.right - inset - m.diamondHalfSpan
-                val diamondCy = safe.bottom - m.diamondHalfSpan
-                addDiamondControls(map, diamondCx, diamondCy, m)
-
-                val bottomGapAvail = (diamondCx - m.diamondHalfSpan - MIN_GROUP_GAP_DP) - (dpadRect.right + MIN_GROUP_GAP_DP)
-                val sysPairW = m.sysTouchW * 2f + MIN_GROUP_GAP_DP
-                if (bottomGapAvail >= sysPairW) {
-                    val selT = LayoutRect(
-                        safe.centerX - MIN_GROUP_GAP_DP * 0.5f - m.sysTouchW,
-                        safe.bottom - m.sysTouchH,
-                        safe.centerX - MIN_GROUP_GAP_DP * 0.5f,
-                        safe.bottom,
-                    )
-                    val staT = LayoutRect(
-                        safe.centerX + MIN_GROUP_GAP_DP * 0.5f,
-                        safe.bottom - m.sysTouchH,
-                        safe.centerX + MIN_GROUP_GAP_DP * 0.5f + m.sysTouchW,
-                        safe.bottom,
-                    )
-                    map[ControlId.BTN_SELECT] = ControlSpec(
-                        ControlId.BTN_SELECT,
-                        ControlShape.PILL,
-                        LayoutRect.centered(selT.centerX, selT.centerY, m.sysVisW, m.sysVisH),
-                        selT,
-                    )
-                    map[ControlId.BTN_START] = ControlSpec(
-                        ControlId.BTN_START,
-                        ControlShape.PILL,
-                        LayoutRect.centered(staT.centerX, staT.centerY, m.sysVisW, m.sysVisH),
-                        staT,
-                    )
-                } else {
-                    // Coloca SELECT sobre la cruceta y START sobre ABXY si abajo no hay espacio horizontal
-                    val selT = LayoutRect(
-                        dpadRect.left,
-                        dpadRect.top - MIN_CONTROL_GAP_DP - m.sysTouchH,
-                        dpadRect.left + m.sysTouchW,
-                        dpadRect.top - MIN_CONTROL_GAP_DP,
-                    )
-                    val staT = LayoutRect(
-                        safe.right - inset - m.sysTouchW,
-                        (diamondCy - m.diamondHalfSpan) - MIN_CONTROL_GAP_DP - m.sysTouchH,
-                        safe.right - inset,
-                        (diamondCy - m.diamondHalfSpan) - MIN_CONTROL_GAP_DP,
-                    )
-                    map[ControlId.BTN_SELECT] = ControlSpec(
-                        ControlId.BTN_SELECT,
-                        ControlShape.PILL,
-                        LayoutRect.centered(selT.centerX, selT.centerY, m.sysVisW, m.sysVisH),
-                        selT,
-                    )
-                    map[ControlId.BTN_START] = ControlSpec(
-                        ControlId.BTN_START,
-                        ControlShape.PILL,
-                        LayoutRect.centered(staT.centerX, staT.centerY, m.sysVisW, m.sysVisH),
-                        staT,
-                    )
-                }
-
-                if (isSetValid(safe, emptyList(), map.values, isOverlay = true)) {
-                    return map
-                }
+            if (isSetValid(safe, emptyList(), map.values, isOverlay = true)) {
+                return map
             }
         }
         return emptyMap()
@@ -1883,13 +1768,14 @@ object ControlsLayoutCalculator {
     }
 
     private fun validateAll(
+        screenBounds: LayoutRect,
         safe: LayoutRect,
         screens: List<LayoutRect>,
         controls: Collection<PlacedControl>,
         isOverlayMode: Boolean,
     ): Boolean {
         for (scr in screens) {
-            if (!scr.isInside(safe) || scr.height <= 0f) return false
+            if (!scr.isInside(screenBounds) || scr.height <= 0f) return false
             val ratio = scr.width / scr.height
             if (!ratio.isFinite() || abs(ratio - (DS_W / DS_H)) > 0.02f) return false
         }

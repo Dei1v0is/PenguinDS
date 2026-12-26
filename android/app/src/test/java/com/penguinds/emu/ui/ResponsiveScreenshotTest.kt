@@ -321,7 +321,7 @@ class ResponsiveScreenshotTest {
                 onNavigateBack = {},
             )
         }
-        composeRule.onNodeWithText("Configuración del firmware").assertIsDisplayed()
+        composeRule.onNodeWithText("Nombre de usuario").assertIsDisplayed()
         composeRule.onRoot().captureRoboImage()
     }
 
@@ -664,14 +664,12 @@ class ResponsiveScreenshotTest {
 
     @Test
     @Config(qualifiers = "es-w360dp-h780dp-port-xhdpi")
-    fun videoSettingsExposePercentageFastForwardSpeeds() {
-        var selectedSpeed: Int? = null
+    fun videoSettingsHideFastForwardOptions() {
         setPenguinDSContent {
             SettingsScaffold(title = "Video", onNavigateBack = {}) { innerPadding ->
                 VideoSettingsPane(
                     config = PenguinDSConfig(),
                     onSetThreadedRender = {},
-                    onSetFastForwardMultiplier = { selectedSpeed = it },
                     onSetVideoFilter = {},
                     onSetShowFpsCounter = {},
                     onSetFpsPosition = {},
@@ -680,12 +678,9 @@ class ResponsiveScreenshotTest {
             }
         }
 
-        composeRule.onNodeWithText("Velocidad de avance rápido")
-            .performScrollTo()
-            .performClick()
-        composeRule.onNodeWithText("50%").assertIsDisplayed()
-        composeRule.onNodeWithText("150%").performClick()
-        composeRule.runOnIdle { assertEquals(150, selectedSpeed) }
+        composeRule.onNodeWithText("Velocidad de avance rápido").assertDoesNotExist()
+        composeRule.onNodeWithText("Indicador de avance rápido").assertDoesNotExist()
+        composeRule.onNodeWithText("Frameskip medido en avance rápido").assertDoesNotExist()
     }
 
     @Test

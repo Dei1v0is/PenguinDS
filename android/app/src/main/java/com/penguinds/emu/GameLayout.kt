@@ -11,17 +11,20 @@ import android.opengl.GLSurfaceView
 import android.os.Handler
 import android.os.Looper
 import android.view.InputDevice
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.widget.FrameLayout
 import androidx.annotation.Keep
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.penguinds.emu.data.TouchControlsLayout
+import com.penguinds.emu.data.ControllerSkin
 import com.penguinds.emu.data.ControlsScreenMode
 import com.penguinds.emu.data.ScreenArrangement
 import com.penguinds.emu.data.ScreenAspect
 import com.penguinds.emu.data.ScreenRotation
 import com.penguinds.emu.data.ScreenSizing
+import com.penguinds.emu.ui.emulator.input.GamepadInputMapper
 import com.penguinds.emu.ui.emulator.layout.ControlId
 import com.penguinds.emu.ui.emulator.layout.ControlsLayoutCalculator
 import com.penguinds.emu.ui.emulator.layout.ControlsLayoutInput
@@ -44,10 +47,10 @@ import kotlin.math.roundToInt
  */
 class GameLayout(context: Context) : FrameLayout(context) {
 
-    var onPauseRequested: (() -> Unit)? = null
-    var onFastForwardToggled: (() -> Unit)? = null
-    var onSwapScreensRequested: (() -> Unit)? = null
+    var onMenuRequested: (() -> Unit)? = null
     var onLayoutComputed: ((ControlsLayoutOutput) -> Unit)? = null
+    var onViewportChanged: ((width: Int, height: Int, insetL: Int, insetT: Int, insetR: Int, insetB: Int, cutoutT: Int) -> Unit)? = null
+    var onSurfaceEvent: ((event: String, width: Int, height: Int) -> Unit)? = null
 
     private val glView = GLSurfaceView(context).apply {
         setEGLContextClientVersion(3)
@@ -56,11 +59,16 @@ class GameLayout(context: Context) : FrameLayout(context) {
         preserveEGLContextOnPause = true
         setRenderer(object : GLSurfaceView.Renderer {
             override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+                runCatching {
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY)
+                }
                 NativeBridge.onGlSurfaceCreated()
+                onSurfaceEvent?.invoke("egl_surface_created", width, height)
             }
 
             override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
                 NativeBridge.onGlSurfaceChanged(width, height)
+                onSurfaceEvent?.invoke("egl_surface_changed", width, height)
             }
 
             override fun onDrawFrame(gl: GL10?) {
@@ -79,6 +87,7 @@ class GameLayout(context: Context) : FrameLayout(context) {
     private var gameActive = false
     private var touchMask = 0
     private var hardwareKeyMask = 0
+    private var motionKeyMask = 0
     private var combinedMask = 0
 
     private var layoutPreset = LayoutPreset.STANDARD
@@ -133,10 +142,20 @@ class GameLayout(context: Context) : FrameLayout(context) {
 
     private val inputManager = context.getSystemService(Context.INPUT_SERVICE) as? InputManager
     private var hasPhysicalGamepad = false
+    private val connectedGamepadIds = mutableSetOf<Int>()
+    private var lastCutoutTopPx = 0
 
     private val inputDeviceListener = object : InputManager.InputDeviceListener {
         override fun onInputDeviceAdded(deviceId: Int) = refreshGamepadPresence()
-        override fun onInputDeviceRemoved(deviceId: Int) = refreshGamepadPresence()
+        override fun onInputDeviceRemoved(deviceId: Int) {
+            val wasGamepad = connectedGamepadIds.remove(deviceId)
+            if (wasGamepad && (hardwareKeyMask != 0 || motionKeyMask != 0)) {
+                hardwareKeyMask = 0
+                motionKeyMask = 0
+                syncButtons()
+            }
+            refreshGamepadPresence()
+        }
         override fun onInputDeviceChanged(deviceId: Int) = refreshGamepadPresence()
     }
 
@@ -144,7 +163,7 @@ class GameLayout(context: Context) : FrameLayout(context) {
         setBackgroundColor(Color.BLACK)
         addView(glView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         controls.outlineProvider = null
-        controls.elevation = 1f
+        controls.elevation = 0f
         addView(controls, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         controls.bringToFront()
 
@@ -162,19 +181,10 @@ class GameLayout(context: Context) : FrameLayout(context) {
                 )
             }
 
-            override fun onPauseRequested() {
+            override fun onMenuRequested() {
                 releaseAllInputs()
-                this@GameLayout.onPauseRequested?.invoke()
+                this@GameLayout.onMenuRequested?.invoke()
             }
-
-            override fun onFastForwardToggled() {
-                this@GameLayout.onFastForwardToggled?.invoke()
-            }
-
-            override fun onSwapScreensRequested() {
-                this@GameLayout.onSwapScreensRequested?.invoke()
-            }
-
         }
 
         ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
@@ -261,13 +271,10 @@ class GameLayout(context: Context) : FrameLayout(context) {
         if (!active) releaseAllInputs()
     }
 
-    fun setFastForwardActive(active: Boolean) {
-        controls.setFastForwardActive(active)
-    }
-
     fun applyInputSettings(
         layout: TouchControlsLayout,
         opacity: Float,
+        controllerSkin: ControllerSkin = ControllerSkin.DARK,
         buttonScale: Float = 1f,
         componentScalesPortrait: Map<ControlId, Float> = emptyMap(),
         componentScalesLandscape: Map<ControlId, Float> = emptyMap(),
@@ -313,6 +320,7 @@ class GameLayout(context: Context) : FrameLayout(context) {
         customPlacementsPortrait = portraitPlacements
         customPlacementsLandscape = landscapePlacements
 
+        controls.setSkin(controllerSkin)
         controls.setOpacity(safeOpacity)
         controls.setHapticEnabled(haptic)
         controls.setControlsHidden(hideWhenGamepadConnected && hasPhysicalGamepad)
@@ -334,6 +342,7 @@ class GameLayout(context: Context) : FrameLayout(context) {
         controls.releaseAll()
         touchMask = 0
         hardwareKeyMask = 0
+        motionKeyMask = 0
         if (combinedMask != 0) {
             combinedMask = 0
             NativeBridge.setButtons(0)
@@ -341,14 +350,17 @@ class GameLayout(context: Context) : FrameLayout(context) {
         NativeBridge.touch(0, 0, false)
     }
 
-    fun handleHardwareKey(keyCode: Int, isDown: Boolean, mappings: Map<Int, Int>): Boolean {
-        if (!gameActive) return false
-        var matchedMask = 0
-        for ((dsButton, mappedKey) in mappings) {
-            if (mappedKey == keyCode) {
-                matchedMask = matchedMask or dsButton
-            }
+    fun handleHardwareKey(
+        keyCode: Int,
+        isDown: Boolean,
+        mappings: Map<Int, Int>,
+        repeatCount: Int = 0,
+    ): Boolean {
+        if (!gameActive || GamepadInputMapper.shouldIgnoreSystemKey(keyCode)) return false
+        if (isDown && repeatCount > 0) {
+            return matchesMappedHardwareKey(keyCode, mappings)
         }
+        val matchedMask = resolveMappedHardwareMask(keyCode, mappings)
         if (matchedMask == 0) return false
 
         hardwareKeyMask = if (isDown) {
@@ -360,8 +372,38 @@ class GameLayout(context: Context) : FrameLayout(context) {
         return true
     }
 
+    fun handleGenericMotionEvent(event: MotionEvent, mappings: Map<Int, Int>): Boolean {
+        if (!gameActive || !GamepadInputMapper.isGamepadOrJoystickMotion(event)) return false
+        val nextMotionMask = GamepadInputMapper.computeMotionButtonMask(event, mappings)
+        if (nextMotionMask != motionKeyMask) {
+            motionKeyMask = nextMotionMask
+            syncButtons()
+        }
+        return true
+    }
+
+    private fun resolveMappedHardwareMask(keyCode: Int, mappings: Map<Int, Int>): Int {
+        var matchedMask = 0
+        for ((dsButton, mappedKey) in mappings) {
+            if (mappedKey == keyCode && keyCode != KeyEvent.KEYCODE_UNKNOWN) {
+                matchedMask = matchedMask or dsButton
+            }
+        }
+        if (matchedMask == 0) {
+            matchedMask = when (keyCode) {
+                KeyEvent.KEYCODE_BUTTON_L2 -> Buttons.L
+                KeyEvent.KEYCODE_BUTTON_R2 -> Buttons.R
+                else -> 0
+            }
+        }
+        return matchedMask
+    }
+
+    private fun matchesMappedHardwareKey(keyCode: Int, mappings: Map<Int, Int>): Boolean =
+        resolveMappedHardwareMask(keyCode, mappings) != 0
+
     private fun syncButtons() {
-        val next = touchMask or hardwareKeyMask
+        val next = touchMask or hardwareKeyMask or motionKeyMask
         if (next != combinedMask) {
             combinedMask = next
             NativeBridge.setButtons(next)
@@ -370,21 +412,16 @@ class GameLayout(context: Context) : FrameLayout(context) {
     }
 
     private fun refreshGamepadPresence() {
-        var found = false
+        val nextIds = mutableSetOf<Int>()
         for (id in InputDevice.getDeviceIds()) {
             val dev = InputDevice.getDevice(id) ?: continue
-            if (dev.isVirtual) continue
-            val src = dev.sources
-            val isGamepad = (src and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
-            val isExternalJoystick =
-                (src and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK &&
-                    dev.vendorId != 0 &&
-                    dev.productId != 0
-            if (isGamepad || isExternalJoystick) {
-                found = true
-                break
+            if (GamepadInputMapper.isExternalGamepad(dev)) {
+                nextIds.add(id)
             }
         }
+        connectedGamepadIds.clear()
+        connectedGamepadIds.addAll(nextIds)
+        val found = nextIds.isNotEmpty()
         if (hasPhysicalGamepad != found) {
             hasPhysicalGamepad = found
             controls.setControlsHidden(hideWhenGamepadConnected && hasPhysicalGamepad)
@@ -392,27 +429,25 @@ class GameLayout(context: Context) : FrameLayout(context) {
     }
 
     private fun updateInsetsFromCompat(insets: WindowInsetsCompat, recompute: Boolean = true) {
-        val statusAndCutout = insets.getInsetsIgnoringVisibility(
-            WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout(),
-        )
-        val visibleNavBars = insets.getInsets(WindowInsetsCompat.Type.navigationBars())
+        // Respetamos recortes de pantalla (cutouts) y barras del sistema visibles (p. ej.
+        // en pantalla dividida/multiwindow/plegables), manteniendo pantalla completa real en modo inmersivo.
+        val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+        val visibleBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
         val gestures = insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemGestures())
-        val mandatoryGestures = insets.getInsetsIgnoringVisibility(
-            WindowInsetsCompat.Type.mandatorySystemGestures(),
-        )
 
         val newSys = EdgeInsetsPx(
-            left = maxOf(statusAndCutout.left, visibleNavBars.left),
-            top = maxOf(statusAndCutout.top, visibleNavBars.top),
-            right = maxOf(statusAndCutout.right, visibleNavBars.right),
-            bottom = maxOf(statusAndCutout.bottom, visibleNavBars.bottom),
+            left = maxOf(cutout.left, visibleBars.left),
+            top = maxOf(cutout.top, visibleBars.top),
+            right = maxOf(cutout.right, visibleBars.right),
+            bottom = maxOf(cutout.bottom, visibleBars.bottom),
         )
         val newGest = EdgeInsetsPx(
             left = gestures.left,
-            top = maxOf(gestures.top, mandatoryGestures.top),
+            top = 0,
             right = gestures.right,
-            bottom = maxOf(gestures.bottom, mandatoryGestures.bottom),
+            bottom = 0,
         )
+        lastCutoutTopPx = cutout.top
 
         if (newSys != sysInsetsPx || newGest != gestInsetsPx) {
             sysInsetsPx = newSys
@@ -514,7 +549,11 @@ class GameLayout(context: Context) : FrameLayout(context) {
             ),
         )
         val output = computedOutput.withoutControls(hiddenControls)
-        val useLayoutScreenRectangles = screenArrangement == ScreenArrangement.NATURAL &&
+        val useLayoutScreenRectangles = (
+            (screenArrangement == ScreenArrangement.NATURAL) ||
+                (screenArrangement == ScreenArrangement.VERTICAL && !isLandscape) ||
+                (screenArrangement == ScreenArrangement.HORIZONTAL && isLandscape)
+            ) &&
             screenRotation == ScreenRotation.DEG_0 &&
             screenSizing == ScreenSizing.EVEN &&
             topScreenAspect == ScreenAspect.NATIVE &&
@@ -614,10 +653,19 @@ class GameLayout(context: Context) : FrameLayout(context) {
                         transforms[matrixOffset + 4] += originX
                         transforms[matrixOffset + 5] += originY
                     }
-                    NativeBridge.setScreenTransforms(transforms)
+                    NativeBridge.setScreenTransformsWithViewport(transforms, viewW, viewH)
                 }
             }
         }
+        onViewportChanged?.invoke(
+            viewW,
+            viewH,
+            sysInsetsPx.left,
+            sysInsetsPx.top,
+            sysInsetsPx.right,
+            sysInsetsPx.bottom,
+            lastCutoutTopPx,
+        )
         glView.requestRender()
         onLayoutComputed?.invoke(output)
     }

@@ -410,16 +410,12 @@ private fun LegalDocumentDialog(
                     color = MaterialTheme.colorScheme.onSurface,
                 )
             }
-            FlowRow(
+            PenguinDSSecondaryButton(
+                text = stringResource(id = R.string.action_close),
+                onClick = onDismiss,
+                outlined = true,
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-            ) {
-                PenguinDSSecondaryButton(
-                    text = stringResource(id = R.string.action_close),
-                    onClick = onDismiss,
-                    outlined = true,
-                )
-            }
+            )
         }
     }
 }

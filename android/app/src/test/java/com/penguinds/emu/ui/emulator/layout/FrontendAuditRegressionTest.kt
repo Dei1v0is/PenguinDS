@@ -51,14 +51,14 @@ class FrontendAuditRegressionTest {
     }
 
     @Test
-    fun hidingOneShortcutKeepsOtherShortcutsVisible() {
+    fun hidingOneMenuButtonKeepsOtherMenuButtonVisible() {
         val out = ControlsLayoutCalculator.compute(
             ControlsLayoutInput(
                 windowWidthPx = 1080,
                 windowHeightPx = 2400,
                 density = 3f,
                 customPlacements = mapOf(
-                    ControlId.BTN_PAUSE to CustomControlPlacement(
+                    ControlId.BTN_SELECT to CustomControlPlacement(
                         centerX = 0.5f,
                         centerY = 0.5f,
                         scale = 1f,
@@ -69,9 +69,8 @@ class FrontendAuditRegressionTest {
             ),
         )
 
-        assertFalse(ControlId.BTN_PAUSE in out.controls)
-        assertTrue(ControlId.BTN_FAST_FORWARD in out.controls)
-        assertTrue(ControlId.BTN_SWAP_SCREENS in out.controls)
+        assertFalse(ControlId.BTN_SELECT in out.controls)
+        assertTrue(ControlId.BTN_START in out.controls)
     }
 
     @Test
@@ -98,17 +97,17 @@ class FrontendAuditRegressionTest {
     }
 
     @Test
-    fun gestureBottomInsetIsRespectedInSafeArea() {
+    fun gestureBottomInsetDoesNotShrinkSafeArea() {
         val out = ControlsLayoutCalculator.compute(
             ControlsLayoutInput(
                 windowWidthPx = 1080,
                 windowHeightPx = 2400,
                 density = 3f,
-                safeSystemInsetsPx = EdgeInsetsPx(top = 96, bottom = 0),
+                safeSystemInsetsPx = EdgeInsetsPx(top = 96, bottom = 144),
                 gestureInsetsPx = EdgeInsetsPx(left = 48, right = 48, bottom = 90),
             ),
         )
-        assertEquals(770f, out.safeAreaDp.bottom, 0.05f)
+        assertEquals(800f - ControlsLayoutCalculator.MIN_BOTTOM_MARGIN_DP, out.safeAreaDp.bottom, 0.05f)
     }
 
     @Test
@@ -170,7 +169,7 @@ class FrontendAuditRegressionTest {
     }
 
     @Test
-    fun preferencesKeepActiveProfileSyncedWithQuickSettersAndFastForwardClear() = runBlocking {
+    fun preferencesKeepActiveProfileSyncedWithQuickSetters() = runBlocking {
         val app = RuntimeEnvironment.getApplication()
         val prefs = AppPreferences(app)
 
@@ -188,9 +187,6 @@ class FrontendAuditRegressionTest {
         assertTrue(cfg.customPlacementsPortrait.isEmpty())
 
         prefs.setKeyMapping(-1, KeyEvent.KEYCODE_BUTTON_R2)
-        assertEquals(KeyEvent.KEYCODE_BUTTON_R2, prefs.config.first().keyMappings[-1])
-
-        prefs.setKeyMapping(-1, KeyEvent.KEYCODE_UNKNOWN)
         assertNull(prefs.config.first().keyMappings[-1])
     }
 }

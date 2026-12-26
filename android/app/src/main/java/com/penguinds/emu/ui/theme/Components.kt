@@ -521,6 +521,9 @@ fun PenguinDSCard(
 fun PenguinDSSectionHeader(
     title: String,
     modifier: Modifier = Modifier,
+    horizontalPadding: Dp = PenguinDSSpacing.lg,
+    topPadding: Dp = PenguinDSSpacing.lg,
+    bottomPadding: Dp = PenguinDSSpacing.sm,
 ) {
     Text(
         text = title,
@@ -532,10 +535,10 @@ fun PenguinDSSectionHeader(
             .fillMaxWidth()
             .semantics { heading() }
             .padding(
-                start = PenguinDSSpacing.lg,
-                end = PenguinDSSpacing.lg,
-                top = PenguinDSSpacing.lg,
-                bottom = PenguinDSSpacing.sm,
+                start = horizontalPadding,
+                end = horizontalPadding,
+                top = topPadding,
+                bottom = bottomPadding,
             ),
     )
 }
@@ -738,7 +741,11 @@ fun PenguinDSListRow(
         if (showDivider) {
             HorizontalDivider(
                 modifier = Modifier.padding(
-                    start = if (hasLeadingContent) PenguinDSDimens.RowDividerInset else 0.dp,
+                    start = if (hasLeadingContent) {
+                        rowHorizontalPadding + leadingContentSize + iconSpacing
+                    } else {
+                        rowHorizontalPadding
+                    },
                 ),
                 thickness = 0.5.dp,
                 color = MaterialTheme.colorScheme.outlineVariant,
@@ -1089,7 +1096,9 @@ fun PenguinDSActionDialog(
             modifier = modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.md),
         ) {
-            Column(modifier = Modifier.graphicsLayer { alpha = headerAlpha }) {
+            Column(
+                modifier = if (headerAlpha < 0.999f) Modifier.graphicsLayer { alpha = headerAlpha } else Modifier,
+            ) {
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleLarge,
@@ -1113,12 +1122,14 @@ fun PenguinDSActionDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)
-                    .graphicsLayer { alpha = actionsContainerAlpha }
+                    .let { if (actionsContainerAlpha < 0.999f) it.graphicsLayer { alpha = actionsContainerAlpha } else it }
                     .verticalScroll(rememberScrollState()),
                 content = actions,
             )
             Row(
-                modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = footerAlpha },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .let { if (footerAlpha < 0.999f) it.graphicsLayer { alpha = footerAlpha } else it },
                 horizontalArrangement = Arrangement.End,
                 content = footer,
             )

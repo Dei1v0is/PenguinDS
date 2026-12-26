@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -27,6 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -99,7 +101,12 @@ fun SettingsScaffold(
 
 @Composable
 fun SettingsSectionHeader(title: String) {
-    PenguinDSSectionHeader(title = title)
+    PenguinDSSectionHeader(
+        title = title,
+        horizontalPadding = 4.dp,
+        topPadding = 0.dp,
+        bottomPadding = 8.dp,
+    )
 }
 
 @Composable
@@ -119,6 +126,7 @@ fun SettingsCategoryRow(
         iconVector = iconVector,
         selected = selected,
         rowModifier = Modifier.semantics { this.selected = selected },
+        rowMinHeight = 60.dp,
         showDivider = showDivider,
         onClick = onClick,
     )
@@ -140,9 +148,26 @@ fun SettingsClickItem(
     textOverflow: TextOverflow = TextOverflow.Ellipsis,
     onClick: () -> Unit,
 ) {
+    val colors = PenguinDSTheme.colors
+    val containerColor = if (isDestructive) {
+        MaterialTheme.colorScheme.errorContainer
+    } else {
+        colors.tonalContainer
+    }
+    val tint = if (isDestructive) {
+        MaterialTheme.colorScheme.error
+    } else {
+        colors.accent
+    }
     PenguinDSListRow(
         title = title,
         subtitle = subtitle.takeIf { it.isNotBlank() },
+        iconPainter = iconPainter,
+        iconVector = iconVector,
+        iconContainerColor = containerColor,
+        iconTint = tint,
+        leadingContentSize = 36.dp,
+        iconSpacing = 12.dp,
         badges = badges,
         footer = footer,
         trailing = trailing,
@@ -151,6 +176,7 @@ fun SettingsClickItem(
         titleMaxLines = 2,
         subtitleMaxLines = subtitleMaxLines,
         textOverflow = textOverflow,
+        rowMinHeight = 58.dp,
         onClick = onClick,
     )
 }
@@ -168,15 +194,23 @@ fun SettingsSwitchItem(
     badges: (@Composable () -> Unit)? = null,
     onCheckedChange: (Boolean) -> Unit,
 ) {
+    val colors = PenguinDSTheme.colors
     PenguinDSListRow(
         title = title,
         subtitle = subtitle,
+        iconPainter = iconPainter,
+        iconVector = iconVector,
+        iconContainerColor = colors.tonalContainer,
+        iconTint = colors.accent,
+        leadingContentSize = 36.dp,
+        iconSpacing = 12.dp,
         badges = badges,
         enabled = enabled,
         showDivider = showDivider,
         titleMaxLines = if (wrapText) Int.MAX_VALUE else 2,
         subtitleMaxLines = if (wrapText) Int.MAX_VALUE else 2,
         textOverflow = if (wrapText) TextOverflow.Clip else TextOverflow.Ellipsis,
+        rowMinHeight = 58.dp,
         rowModifier = Modifier.toggleable(
             value = checked,
             enabled = enabled,
@@ -269,6 +303,17 @@ fun SnoSlider(
                 ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (iconVector != null || iconPainter != null) {
+                PenguinDSIconBox(
+                    iconVector = iconVector,
+                    iconPainter = iconPainter,
+                    containerColor = PenguinDSTheme.colors.tonalContainer,
+                    iconTint = PenguinDSTheme.colors.accent,
+                    containerSize = 36.dp,
+                    enabled = enabled,
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -277,18 +322,24 @@ fun SnoSlider(
                     Text(
                         text = title,
                         style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = if (enabled) MaterialTheme.colorScheme.onSurface else PenguinDSTheme.colors.textDisabled,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
                     Spacer(modifier = Modifier.width(PenguinDSSpacing.sm))
-                    Text(
-                        text = formatValue(sliderValue),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = PenguinDSTheme.colors.accent,
-                        maxLines = 1,
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = PenguinDSTheme.colors.tonalContainer,
+                    ) {
+                        Text(
+                            text = formatValue(sliderValue),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = PenguinDSTheme.colors.onTonalContainer,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.height(PenguinDSSpacing.xs))
                 Slider(
@@ -318,7 +369,13 @@ fun SnoSlider(
         }
         if (showDivider) {
             HorizontalDivider(
-                modifier = Modifier.padding(start = PenguinDSDimens.RowDividerInset),
+                modifier = Modifier.padding(
+                    start = if (iconVector != null || iconPainter != null) {
+                        horizontalContentPadding + 36.dp + 12.dp
+                    } else {
+                        horizontalContentPadding
+                    },
+                ),
                 thickness = 0.5.dp,
                 color = MaterialTheme.colorScheme.outlineVariant,
             )
@@ -389,16 +446,13 @@ fun <T> SingleChoiceDialog(
                     }
                 }
             }
-            FlowRow(
+            Spacer(modifier = Modifier.height(PenguinDSSpacing.xs))
+            PenguinDSSecondaryButton(
+                text = stringResource(id = R.string.action_close),
+                onClick = onDismiss,
+                outlined = true,
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-            ) {
-                PenguinDSSecondaryButton(
-                    text = stringResource(id = R.string.action_close),
-                    onClick = onDismiss,
-                    outlined = true,
-                )
-            }
+            )
         }
     }
 }

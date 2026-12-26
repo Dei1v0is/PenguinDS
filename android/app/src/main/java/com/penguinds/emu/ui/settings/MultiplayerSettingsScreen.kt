@@ -3,12 +3,10 @@ package com.penguinds.emu.ui.settings
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,11 +14,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -30,12 +26,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.documentfile.provider.DocumentFile
 import com.penguinds.emu.R
@@ -44,14 +38,12 @@ import com.penguinds.emu.data.DiscoveredRoomInfo
 import com.penguinds.emu.data.HardwareSummary
 import com.penguinds.emu.data.HostStatusSnapshot
 import com.penguinds.emu.data.MultiplayerJsonParser
-import com.penguinds.emu.data.MultiplayerNetProfile
 import com.penguinds.emu.data.MultiplayerPlatformHelper
 import com.penguinds.emu.data.MultiplayerRole
 import com.penguinds.emu.data.PenguinDSConfig
-import com.penguinds.emu.data.VideoFilterMode
+import com.penguinds.emu.ui.theme.PenguinDSActionDialog
 import com.penguinds.emu.ui.theme.PenguinDSBadge
 import com.penguinds.emu.ui.theme.PenguinDSBadgeTone
-import com.penguinds.emu.ui.theme.PenguinDSButtonShape
 import com.penguinds.emu.ui.theme.PenguinDSCard
 import com.penguinds.emu.ui.theme.PenguinDSDestructiveButton
 import com.penguinds.emu.ui.theme.PenguinDSDimens
@@ -60,16 +52,14 @@ import com.penguinds.emu.ui.theme.PenguinDSMaxWidthContainer
 import com.penguinds.emu.ui.theme.PenguinDSPrimaryButton
 import com.penguinds.emu.ui.theme.PenguinDSSecondaryButton
 import com.penguinds.emu.ui.theme.PenguinDSSpacing
-import com.penguinds.emu.ui.theme.PenguinDSTheme
 import kotlinx.coroutines.Dispatchers
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.Locale
 
-// Pantalla de Multijugador 100% OFFLINE (LAN / Wi-Fi 5 GHz / Hotspot local).
-// Usa SettingsScaffold (misma barra azul PenguinDSTopBar y estilo que el resto de Ajustes).
-// Dentro del panel no hay iconos, vectores, emojis ni drawables decorativos.
 @Composable
 fun MultiplayerSettingsScreen(
     config: PenguinDSConfig,
@@ -105,15 +95,21 @@ fun MultiplayerSettingsPane(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val bridge = viewModel?.getBridge()
-    val isSpanish = remember { Locale.getDefault().language.lowercase(Locale.ROOT).startsWith("es") }
 
     var hwSummary by remember { mutableStateOf(HardwareSummary()) }
     var hostStatus by remember { mutableStateOf(HostStatusSnapshot()) }
     var clientStatus by remember { mutableStateOf(ClientStatusSnapshot()) }
     var discoveredRooms by remember { mutableStateOf<List<DiscoveredRoomInfo>>(emptyList()) }
-    var hostIpInput by remember(config.mpLastHostIp) { mutableStateOf(config.mpLastHostIp) }
     var isScanning by remember { mutableStateOf(false) }
+    var hasScanned by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf("") }
+
+    // El selector de multijugador solo expone Host y Cliente (sin afectar el modo individual).
+    val activeRole = if (config.mpRole == MultiplayerRole.CLIENT) {
+        MultiplayerRole.CLIENT
+    } else {
+        MultiplayerRole.HOST
+    }
 
     val multicastLock = remember(context) { MultiplayerPlatformHelper.acquireMulticastLock(context) }
     DisposableEffect(multicastLock) {
@@ -148,128 +144,79 @@ fun MultiplayerSettingsPane(
         }
     }
 
-    LaunchedEffect(bridge) {
+    val mpLifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(bridge, mpLifecycleOwner) {
         if (bridge == null || !bridge.isAvailable) return@LaunchedEffect
-        while (true) {
-            val h = withContext(Dispatchers.IO) {
-                MultiplayerJsonParser.parseHostStatus(bridge.mpGetHostStatusJson())
+        mpLifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                val h = withContext(Dispatchers.IO) {
+                    MultiplayerJsonParser.parseHostStatus(bridge.mpGetHostStatusJson())
+                }
+                val c = withContext(Dispatchers.IO) {
+                    MultiplayerJsonParser.parseClientStatus(bridge.mpGetClientStatusJson())
+                }
+                hostStatus = h
+                clientStatus = c
+                delay(600)
             }
-            val c = withContext(Dispatchers.IO) {
-                MultiplayerJsonParser.parseClientStatus(bridge.mpGetClientStatusJson())
-            }
-            hostStatus = h
-            clientStatus = c
-            delay(600)
         }
     }
 
     LaunchedEffect(isScanning, bridge) {
-        if (!isScanning || bridge == null || !bridge.isAvailable) return@LaunchedEffect
+        if (!isScanning) return@LaunchedEffect
+        hasScanned = true
+        if (bridge == null || !bridge.isAvailable) {
+            isScanning = false
+            discoveredRooms = emptyList()
+            return@LaunchedEffect
+        }
         withContext(Dispatchers.IO) { bridge.mpStartDiscovery() }
-        repeat(6) {
+        var found: List<DiscoveredRoomInfo> = emptyList()
+        for (attempt in 0 until 6) {
             delay(500)
-            discoveredRooms = withContext(Dispatchers.IO) {
+            found = withContext(Dispatchers.IO) {
                 MultiplayerJsonParser.parseDiscoveredRooms(bridge.mpGetDiscoveredRoomsJson())
             }
+            discoveredRooms = found
+            if (found.isNotEmpty()) break
         }
         isScanning = false
-        if (discoveredRooms.isEmpty()) {
-            statusMessage = context.getString(R.string.mp_no_rooms_found)
-        }
-    }
-
-    val recommendationLine = remember(hwSummary, isSpanish) {
-        val raw = if (isSpanish) hwSummary.recommendationEs else hwSummary.recommendationEn
-        if (raw.isNotBlank()) {
-            raw
-        } else {
-            val n = hwSummary.recommendedMaxGuests.coerceIn(1, 7)
-            if (isSpanish) {
-                "Recomendado para tu dispositivo: hasta $n ${if (n == 1) "invitado" else "invitados"} (Host + $n)."
-            } else {
-                "Recommended for your device: up to $n ${if (n == 1) "guest" else "guests"} (Host + $n)."
-            }
-        }
-    }
-
-    val thermalLabel = when {
-        hwSummary.thermalStatus >= 3 -> stringResource(id = R.string.mp_thermal_high)
-        hwSummary.thermalStatus == 2 -> stringResource(id = R.string.mp_thermal_moderate)
-        hwSummary.thermalStatus == 1 -> stringResource(id = R.string.mp_thermal_light)
-        else -> stringResource(id = R.string.mp_thermal_normal)
     }
 
     val roleOptions = listOf(
-        MultiplayerRole.SINGLE to stringResource(id = R.string.mp_role_single),
         MultiplayerRole.HOST to stringResource(id = R.string.mp_role_host),
         MultiplayerRole.CLIENT to stringResource(id = R.string.mp_role_client),
     )
 
     val guestOptions = (1..7).map { count ->
-        val label = if (count == 1) {
-            stringResource(id = R.string.mp_guest_option_singular, count, count + 1)
-        } else {
-            stringResource(id = R.string.mp_guest_option_plural, count, count + 1)
-        }
-        count to label
+        count to stringResource(id = R.string.mp_players_option, count + 1)
     }
-
-    val profileOptions = listOf(
-        MultiplayerNetProfile.LIGHT to stringResource(id = R.string.mp_profile_light),
-        MultiplayerNetProfile.BALANCED to stringResource(id = R.string.mp_profile_balanced),
-        MultiplayerNetProfile.HIGH_QUALITY to stringResource(id = R.string.mp_profile_high),
-    )
-
-    val filterOptions = listOf(
-        VideoFilterMode.LINEAR to stringResource(id = R.string.settings_video_filter_linear),
-        VideoFilterMode.NEAREST to stringResource(id = R.string.settings_video_filter_nearest),
-    )
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.lg),
     ) {
-        // 1. Resumen de hardware y recomendacion en texto plano (sin bloqueos ni modo Auto)
+        // 1. Informacion LAN offline compacta
         item {
             PenguinDSMaxWidthContainer {
                 PenguinDSCard {
-                    SettingsSectionHeader(title = stringResource(id = R.string.mp_section_offline_lan))
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(
-                                start = PenguinDSDimens.RowHorizontalPadding,
-                                end = PenguinDSDimens.RowHorizontalPadding,
-                                bottom = PenguinDSSpacing.lg,
+                                horizontal = PenguinDSDimens.RowHorizontalPadding,
+                                vertical = PenguinDSSpacing.md,
                             ),
-                        verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
+                        verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.xs),
                     ) {
                         Text(
-                            text = stringResource(id = R.string.mp_offline_description),
+                            text = stringResource(id = R.string.mp_offline_description_compact),
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = recommendationLine,
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = PenguinDSTheme.colors.accent,
-                        )
-                        Text(
-                            text = stringResource(
-                                id = R.string.mp_hardware_detail,
-                                hwSummary.abi,
-                                hwSummary.totalCores,
-                                hwSummary.fastCores,
-                                hwSummary.availableRamMiB,
-                                thermalLabel,
-                                if (hwSummary.gles3Available) "GLES 3.0" else "GLES",
-                            ),
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            text = stringResource(id = R.string.mp_local_ip_label, hwSummary.localIp),
+                            text = stringResource(id = R.string.mp_local_ip_label, hwSummary.localIp.ifBlank { "-" }),
                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -278,14 +225,14 @@ fun MultiplayerSettingsPane(
             }
         }
 
-        // 2. Rol de sesion (lista desplegable con las 3 opciones)
+        // 2. Rol de sesion (Host / Cliente)
         item {
             PenguinDSMaxWidthContainer {
                 PenguinDSCard {
                     PlainDropdownRow(
                         title = stringResource(id = R.string.mp_section_role),
                         options = roleOptions,
-                        selected = config.mpRole,
+                        selected = activeRole,
                         showDivider = false,
                         onSelect = { viewModel?.setMpRole(it) },
                     )
@@ -293,8 +240,8 @@ fun MultiplayerSettingsPane(
             }
         }
 
-        // 3. Configuracion de Host (listas desplegables + switches + botones alineados)
-        if (config.mpRole == MultiplayerRole.HOST) {
+        // 3. Configuracion de Host y zona de clientes
+        if (activeRole == MultiplayerRole.HOST) {
             item {
                 PenguinDSMaxWidthContainer {
                     PenguinDSCard {
@@ -302,47 +249,12 @@ fun MultiplayerSettingsPane(
 
                         val guestCount = config.mpGuestCount.coerceIn(1, 7)
                         PlainDropdownRow(
-                            title = stringResource(id = R.string.mp_guest_count_title),
+                            title = stringResource(id = R.string.mp_players_count_title),
                             options = guestOptions,
                             selected = guestCount,
-                            supportingText = stringResource(id = R.string.mp_guest_count_hint),
+                            supportingText = stringResource(id = R.string.mp_players_count_hint),
                             showDivider = true,
                             onSelect = { viewModel?.setMpGuestCount(it) },
-                        )
-
-                        PlainDropdownRow(
-                            title = stringResource(id = R.string.mp_profile_title),
-                            options = profileOptions,
-                            selected = config.mpNetProfile,
-                            showDivider = true,
-                            onSelect = { viewModel?.setMpNetProfile(it) },
-                        )
-
-                        SettingsSwitchItem(
-                            title = stringResource(id = R.string.mp_delegate_audio_title),
-                            subtitle = stringResource(id = R.string.mp_delegate_audio_sub),
-                            checked = config.mpDelegateAudioSpu,
-                            wrapText = true,
-                            showDivider = true,
-                            onCheckedChange = { viewModel?.setMpDelegateAudioSpu(it) },
-                        )
-
-                        SettingsSwitchItem(
-                            title = stringResource(id = R.string.mp_adaptive_skip_title),
-                            subtitle = stringResource(id = R.string.mp_adaptive_skip_sub),
-                            checked = config.mpAdaptiveGuestSkip,
-                            wrapText = true,
-                            showDivider = true,
-                            onCheckedChange = { viewModel?.setMpAdaptiveGuestSkip(it) },
-                        )
-
-                        SettingsSwitchItem(
-                            title = stringResource(id = R.string.mp_allow_save_transfer_title),
-                            subtitle = stringResource(id = R.string.mp_allow_save_transfer_sub),
-                            checked = config.mpAllowSaveTransfer,
-                            wrapText = true,
-                            showDivider = true,
-                            onCheckedChange = { viewModel?.setMpAllowSaveTransfer(it) },
                         )
 
                         SettingsClickItem(
@@ -396,20 +308,19 @@ fun MultiplayerSettingsPane(
                 }
             }
 
-            // Estado de sala en vivo (Host)
+            // Zona visible de jugadores conectados en el Host
             item {
                 PenguinDSMaxWidthContainer {
                     PenguinDSCard {
-                        SettingsSectionHeader(title = stringResource(id = R.string.mp_section_room_status))
+                        SettingsSectionHeader(title = stringResource(id = R.string.mp_section_host_players))
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(
                                     start = PenguinDSDimens.RowHorizontalPadding,
                                     end = PenguinDSDimens.RowHorizontalPadding,
-                                    bottom = PenguinDSSpacing.lg,
+                                    bottom = PenguinDSSpacing.sm,
                                 ),
-                            verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.xs),
                         ) {
                             Text(
                                 text = if (hostStatus.running) {
@@ -425,30 +336,60 @@ fun MultiplayerSettingsPane(
                                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            hostStatus.slots.forEach { slot ->
-                                val stateText = when {
-                                    slot.ready -> stringResource(id = R.string.mp_slot_ready)
-                                    slot.connected -> stringResource(id = R.string.mp_slot_connecting)
-                                    else -> stringResource(id = R.string.mp_slot_waiting)
-                                }
-                                Text(
-                                    text = "P${slot.slot + 1}: $stateText | ${slot.clientIp.ifBlank { "-" }} | ${"%.1f".format(slot.rttMs)} ms | ${"%.1f".format(slot.fps)} fps | ${"%.0f".format(slot.kbps)} kbps | skip ${slot.skippedFrames}",
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
+                        }
+                        val slotCount = if (hostStatus.running && hostStatus.slots.isNotEmpty()) {
+                            hostStatus.slots.size
+                        } else {
+                            config.mpGuestCount.coerceIn(1, 7)
+                        }
+                        repeat(slotCount) { idx ->
+                            val slot = hostStatus.slots.getOrNull(idx)
+                            val isReady = slot?.ready == true
+                            val isConnecting = slot?.connected == true && !isReady
+                            val stateText = when {
+                                isReady -> stringResource(id = R.string.mp_slot_ready)
+                                isConnecting -> stringResource(id = R.string.mp_slot_connecting)
+                                else -> stringResource(id = R.string.mp_slot_waiting)
                             }
+                            val badgeTone = when {
+                                isReady -> PenguinDSBadgeTone.SUCCESS
+                                isConnecting -> PenguinDSBadgeTone.WARNING
+                                else -> PenguinDSBadgeTone.NEUTRAL
+                            }
+                            val displayName = slot?.clientName
+                                ?.takeIf { it.isNotBlank() && slot.connected }
+                                ?: "P${(slot?.slot ?: (idx + 1)) + 1}"
+                            val detail = if (slot != null && slot.connected) {
+                                val codecText = if (slot.videoCodec == "h264") {
+                                    stringResource(id = R.string.mp_codec_h264)
+                                } else {
+                                    stringResource(id = R.string.mp_codec_raw)
+                                }
+                                "${slot.clientIp.ifBlank { "-" }} · $codecText · ${"%.1f".format(slot.rttMs)} ms · ${"%.1f".format(slot.fps)} fps"
+                            } else {
+                                stringResource(id = R.string.mp_client_slot_empty)
+                            }
+                            PenguinDSListRow(
+                                title = displayName,
+                                subtitle = detail,
+                                showDivider = idx < slotCount - 1,
+                                trailing = {
+                                    PenguinDSBadge(text = stateText, tone = badgeTone)
+                                },
+                            )
                         }
                     }
                 }
             }
         }
 
-        // 4. Configuracion de Cliente (Thin-Client GLES 3.0)
-        if (config.mpRole == MultiplayerRole.CLIENT) {
+        // 4. Configuracion de Cliente y tarjeta de cliente (solo visible en modo Cliente)
+        if (activeRole == MultiplayerRole.CLIENT) {
+            val localUserName = config.firmwareUsername.ifBlank { "PenguinDS" }
             item {
                 PenguinDSMaxWidthContainer {
                     PenguinDSCard {
-                        SettingsSectionHeader(title = stringResource(id = R.string.mp_section_client_config))
+                        SettingsSectionHeader(title = stringResource(id = R.string.mp_section_client_card))
 
                         Column(
                             modifier = Modifier
@@ -458,52 +399,33 @@ fun MultiplayerSettingsPane(
                                     end = PenguinDSDimens.RowHorizontalPadding,
                                     bottom = PenguinDSSpacing.md,
                                 ),
-                            verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
+                            verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.xs),
                         ) {
-                            OutlinedTextField(
-                                value = hostIpInput,
-                                onValueChange = {
-                                    hostIpInput = it
-                                    viewModel?.setMpLastHostIp(it)
+                            Text(
+                                text = stringResource(id = R.string.mp_client_username_label, localUserName),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = stringResource(id = R.string.mp_client_username_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(modifier = Modifier.height(PenguinDSSpacing.xs))
+                            PenguinDSPrimaryButton(
+                                text = if (isScanning) {
+                                    stringResource(id = R.string.mp_scanning)
+                                } else {
+                                    stringResource(id = R.string.mp_action_scan)
                                 },
-                                label = { Text(text = stringResource(id = R.string.mp_host_ip_label)) },
-                                placeholder = { Text(text = "192.168.43.1") },
-                                singleLine = true,
-                                shape = PenguinDSButtonShape,
+                                enabled = !isScanning,
+                                onClick = {
+                                    statusMessage = ""
+                                    discoveredRooms = emptyList()
+                                    isScanning = true
+                                },
                                 modifier = Modifier.fillMaxWidth(),
                             )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
-                            ) {
-                                PenguinDSSecondaryButton(
-                                    text = if (isScanning) {
-                                        stringResource(id = R.string.mp_scanning)
-                                    } else {
-                                        stringResource(id = R.string.mp_action_scan_lan)
-                                    },
-                                    outlined = true,
-                                    enabled = !isScanning,
-                                    onClick = {
-                                        statusMessage = ""
-                                        isScanning = true
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                )
-                                PenguinDSPrimaryButton(
-                                    text = stringResource(id = R.string.mp_action_connect),
-                                    onClick = {
-                                        val target = hostIpInput.trim()
-                                        if (target.isNotEmpty()) {
-                                            viewModel?.setMpLastHostIp(target)
-                                            onLaunchClientSession(target, 0L)
-                                        } else {
-                                            statusMessage = context.getString(R.string.mp_error_enter_ip)
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
                             if (clientStatus.state == 3) {
                                 PenguinDSDestructiveButton(
                                     text = stringResource(id = R.string.mp_action_disconnect),
@@ -518,13 +440,58 @@ fun MultiplayerSettingsPane(
                             }
                         }
 
-                        if (discoveredRooms.isNotEmpty()) {
+                        if (clientStatus.state > 0 || clientStatus.lastError.isNotBlank()) {
                             HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
-                            SettingsSectionHeader(title = stringResource(id = R.string.mp_discovered_rooms))
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(
+                                        horizontal = PenguinDSDimens.RowHorizontalPadding,
+                                        vertical = PenguinDSSpacing.sm,
+                                    ),
+                                verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.xs),
+                            ) {
+                                val cliVideo = if (clientStatus.videoCodec == "h264") {
+                                    stringResource(id = R.string.mp_codec_h264)
+                                } else {
+                                    stringResource(id = R.string.mp_codec_raw)
+                                }
+                                val cliFb = if (clientStatus.videoFallback) {
+                                    " (${stringResource(id = R.string.mp_codec_fallback)})"
+                                } else {
+                                    ""
+                                }
+                                val playerTitle = clientStatus.playerName
+                                    .ifBlank { localUserName }
+                                val hostTitle = clientStatus.hostName
+                                    .ifBlank { clientStatus.hostIp.ifBlank { "-" } }
+                                Text(
+                                    text = "$playerTitle ↔ $hostTitle · $cliVideo$cliFb · ${"%.1f".format(clientStatus.rttMs)} ms · ${"%.1f".format(clientStatus.videoFps)} fps",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                if (clientStatus.lastError.isNotBlank()) {
+                                    Text(
+                                        text = clientStatus.lastError,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+
+                        if (discoveredRooms.isNotEmpty()) {
                             discoveredRooms.forEachIndexed { idx, room ->
+                                val roomTitle = room.hostName.ifBlank { room.hostIp }
                                 PenguinDSListRow(
-                                    title = room.hostIp,
-                                    subtitle = "Libres: ${room.freeSlots} | KF ${room.keyframeMs} ms",
+                                    title = roomTitle,
+                                    subtitle = stringResource(
+                                        id = R.string.mp_discovered_room_detail,
+                                        room.hostIp,
+                                        room.freeSlots,
+                                    ),
                                     showDivider = idx < discoveredRooms.lastIndex,
                                     trailing = {
                                         PenguinDSSecondaryButton(
@@ -537,47 +504,20 @@ fun MultiplayerSettingsPane(
                                     },
                                 )
                             }
-                        }
-
-                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
-
-                        PlainDropdownRow(
-                            title = stringResource(id = R.string.mp_client_local_render_title),
-                            options = filterOptions,
-                            selected = config.videoFilter,
-                            showDivider = true,
-                            onSelect = { viewModel?.setVideoFilter(it) },
-                        )
-
-                        SettingsSwitchItem(
-                            title = stringResource(id = R.string.mp_want_save_leave_title),
-                            subtitle = stringResource(id = R.string.mp_want_save_leave_sub),
-                            checked = config.mpWantSaveOnLeave,
-                            wrapText = true,
-                            showDivider = clientStatus.state > 0 || clientStatus.lastError.isNotBlank(),
-                            onCheckedChange = { viewModel?.setMpWantSaveOnLeave(it) },
-                        )
-
-                        if (clientStatus.state > 0 || clientStatus.lastError.isNotBlank()) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(PenguinDSDimens.RowHorizontalPadding),
-                                verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.xs),
-                            ) {
-                                Text(
-                                    text = "Estado: ${clientStatus.state} | Host: ${clientStatus.hostIp.ifBlank { "-" }} | P${clientStatus.slot + 1} | ${"%.1f".format(clientStatus.rttMs)} ms | ${"%.1f".format(clientStatus.videoFps)} fps | ${"%.0f".format(clientStatus.kbps)} kbps | ${if (clientStatus.audioDelegatedSpu) "SPU" else "ADPCM"}",
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                if (clientStatus.lastError.isNotBlank()) {
-                                    Text(
-                                        text = clientStatus.lastError,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.error,
-                                    )
-                                }
-                            }
+                        } else {
+                            Text(
+                                text = when {
+                                    isScanning -> stringResource(id = R.string.mp_scanning)
+                                    hasScanned -> stringResource(id = R.string.mp_no_rooms_found_clean)
+                                    else -> stringResource(id = R.string.mp_client_card_idle)
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(
+                                    horizontal = PenguinDSDimens.RowHorizontalPadding,
+                                    vertical = PenguinDSSpacing.md,
+                                ),
+                            )
                         }
                     }
                 }
@@ -617,7 +557,6 @@ private fun <T> PlainDropdownRow(
     var expanded by remember { mutableStateOf(false) }
     val selectedLabel = options.firstOrNull { it.first == selected }?.second
         ?: options.firstOrNull()?.second.orEmpty()
-    val selectedSuffix = stringResource(id = R.string.mp_selected_suffix)
 
     Box(modifier = Modifier.fillMaxWidth()) {
         PenguinDSListRow(
@@ -638,34 +577,44 @@ private fun <T> PlainDropdownRow(
             },
             onClick = { expanded = true },
         )
+    }
 
-        DropdownMenu(
-            expanded = expanded,
+    if (expanded) {
+        PenguinDSActionDialog(
+            title = title,
+            subtitle = supportingText,
             onDismissRequest = { expanded = false },
-            modifier = Modifier.background(MaterialTheme.colorScheme.surface),
-        ) {
-            options.forEach { (value, label) ->
-                val isSelected = value == selected
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            text = if (isSelected) "$label $selectedSuffix" else label,
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                            ),
-                            color = if (isSelected) {
-                                PenguinDSTheme.colors.accent
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
-                        )
-                    },
-                    onClick = {
-                        expanded = false
-                        onSelect(value)
-                    },
+            actions = {
+                options.forEachIndexed { idx, (value, label) ->
+                    val isSelected = value == selected
+                    PenguinDSListRow(
+                        title = label,
+                        selected = isSelected,
+                        showDivider = idx < options.lastIndex,
+                        titleMaxLines = 2,
+                        rowMinHeight = 56.dp,
+                        rowVerticalPadding = 8.dp,
+                        trailing = {
+                            RadioButton(
+                                selected = isSelected,
+                                onClick = null,
+                            )
+                        },
+                        onClick = {
+                            expanded = false
+                            onSelect(value)
+                        },
+                    )
+                }
+            },
+            footer = {
+                PenguinDSSecondaryButton(
+                    text = stringResource(id = R.string.action_cancel),
+                    onClick = { expanded = false },
+                    outlined = true,
+                    modifier = Modifier.fillMaxWidth(),
                 )
-            }
-        }
+            },
+        )
     }
 }

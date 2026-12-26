@@ -18,14 +18,20 @@ std::uint32_t MakeCrc32cTableEntry(std::uint32_t n) noexcept
     return c;
 }
 
-const std::array<std::uint32_t, 256>& Crc32cTable() noexcept
+const std::array<std::array<std::uint32_t, 256>, 4>& Crc32cTables() noexcept
 {
-    static const std::array<std::uint32_t, 256> table = [] {
-        std::array<std::uint32_t, 256> t{};
-        for (std::uint32_t i = 0; i < 256; ++i) t[i] = MakeCrc32cTableEntry(i);
+    static const std::array<std::array<std::uint32_t, 256>, 4> tables = [] {
+        std::array<std::array<std::uint32_t, 256>, 4> t{};
+        for (std::uint32_t i = 0; i < 256; ++i) t[0][i] = MakeCrc32cTableEntry(i);
+        for (std::uint32_t k = 1; k < 4; ++k) {
+            for (std::uint32_t i = 0; i < 256; ++i) {
+                const std::uint32_t prev = t[k - 1][i];
+                t[k][i] = (prev >> 8) ^ t[0][prev & 0xFFu];
+            }
+        }
         return t;
     }();
-    return table;
+    return tables;
 }
 
 inline std::uint16_t Read16(const std::uint8_t* p) noexcept
@@ -98,15 +104,22 @@ bool DecodeRawPayload(VideoFrameType type, const std::uint8_t* wire, std::size_t
                       VideoCodec codec, std::uint32_t rawSize, std::uint32_t expectedCrc,
                       std::vector<std::uint8_t>& rawOut)
 {
+    if (rawSize == 0) return false;
+    if (codec == VideoCodec::H264) {
+        // H.264 Annex B: wire == raw y CRC32C sobre el access unit completo.
+        if (wireSize != rawSize || rawSize > kMaxH264AccessUnitBytes) return false;
+        if (Crc32c(wire, wireSize) != expectedCrc) return false;
+        rawOut.assign(wire, wire + wireSize);
+        return true;
+    }
     const std::size_t maxRaw = (type == VideoFrameType::Keyframe) ? kFrameBytes : kMaxDeltaRawSize;
-    if (rawSize == 0 || rawSize > maxRaw) return false;
+    if (rawSize > maxRaw) return false;
     // Verificar CRC32C ANTES de descomprimir para descartar paquetes danados sin trabajo extra.
     if (Crc32c(wire, wireSize) != expectedCrc) return false;
 
     if (codec == VideoCodec::Raw) {
         if (wireSize != rawSize) return false;
-        rawOut.resize(rawSize);
-        std::memcpy(rawOut.data(), wire, wireSize);
+        rawOut.assign(wire, wire + wireSize);
     } else if (codec == VideoCodec::Lz4) {
         rawOut.resize(rawSize);
         const int got = Lz4Decompress(wire, rawOut.data(), static_cast<int>(wireSize),
@@ -124,9 +137,22 @@ std::uint32_t Crc32c(const void* data, std::size_t len, std::uint32_t seed) noex
 {
     const auto* p = static_cast<const std::uint8_t*>(data);
     std::uint32_t crc = ~seed;
-    const auto& table = Crc32cTable();
-    for (std::size_t i = 0; i < len; ++i) {
-        crc = table[(crc ^ p[i]) & 0xFFu] ^ (crc >> 8);
+    const auto& t = Crc32cTables();
+    // Slicing-by-4: 4x menos iteraciones que la tabla byte-a-byte, portable en ARM32/ARM64.
+    while (len >= 4) {
+        std::uint32_t w = 0;
+        std::memcpy(&w, p, 4);
+        crc ^= w;
+        crc = t[3][crc & 0xFFu] ^
+              t[2][(crc >> 8) & 0xFFu] ^
+              t[1][(crc >> 16) & 0xFFu] ^
+              t[0][(crc >> 24) & 0xFFu];
+        p += 4;
+        len -= 4;
+    }
+    while (len > 0) {
+        crc = t[0][(crc ^ *p++) & 0xFFu] ^ (crc >> 8);
+        --len;
     }
     return ~crc;
 }
@@ -477,12 +503,16 @@ void CompressMediaPayload(const std::uint8_t* raw, std::size_t rawSize,
     crcOut = Crc32c(wireOut.data(), wireOut.size());
 }
 
+// Ventana de retransmision: un delta incompleto se conserva 16 frames (~266 ms a 60 fps) y un
+// keyframe incompleto 16 frames (proteccion ya existente), para recibir sus fragmentos repetidos.
+constexpr std::uint32_t kRepairWindow = 16;
+
 VideoReassembler::VideoReassembler()
 {
     for (auto& slot : slots_) {
-        slot.wire.reserve(kMaxDeltaRawSize);
+        slot.wire.reserve(kMaxH264AccessUnitBytes);
     }
-    decodeScratch_.reserve(kMaxDeltaRawSize);
+    decodeScratch_.reserve(kMaxH264AccessUnitBytes);
 }
 
 void VideoReassembler::Reset() noexcept
@@ -498,7 +528,9 @@ bool VideoReassembler::OnFragment(const VideoFragment& frag, ReassembledVideo& o
     if (frag.fragIndex >= frag.fragCount || frag.wireSize == 0) return false;
     if (frag.fragCount != (frag.wireSize + kVideoFragData - 1) / kVideoFragData) return false;
     if (frag.frameId == 0 || frag.frameId <= lastCompletedFrameId_) return false;
-    if (frag.wireSize > kMaxDeltaRawSize) return false;
+    if (frag.wireSize > (frag.codec == VideoCodec::H264 ? kMaxH264AccessUnitBytes : kMaxDeltaRawSize)) {
+        return false;
+    }
 
     if (frag.frameId > maxActiveFrameId_) {
         for (auto& slot : slots_) {
@@ -510,7 +542,7 @@ bool VideoReassembler::OnFragment(const VideoFragment& frag, ReassembledVideo& o
                 frag.frameId - slot.frameId < 16) {
                 continue;
             }
-            if (frag.frameId - slot.frameId >= 2) {
+            if (frag.frameId - slot.frameId >= kRepairWindow) {
                 slot.ClearKeepCapacity();
             }
         }
@@ -555,11 +587,22 @@ bool VideoReassembler::OnFragment(const VideoFragment& frag, ReassembledVideo& o
 
     if (!slot->active) {
         if (frag.wireSize > static_cast<std::size_t>(frag.fragCount) * kVideoFragData) return false;
+        const bool h264 = frag.codec == VideoCodec::H264;
         if (frag.frameType == VideoFrameType::Keyframe) {
-            if (frag.rawSize != kFrameBytes || frag.baseFrameId != 0) return false;
+            if (h264) {
+                if (frag.rawSize != frag.wireSize || frag.baseFrameId != 0 ||
+                    frag.rawSize > kMaxH264AccessUnitBytes) return false;
+            } else if (frag.rawSize != kFrameBytes || frag.baseFrameId != 0) {
+                return false;
+            }
         } else if (frag.frameType == VideoFrameType::Delta) {
-            if (frag.rawSize < sizeof(DeltaHeader) || frag.rawSize > kMaxDeltaRawSize) return false;
-            if (frag.baseFrameId == 0 || frag.baseFrameId >= frag.frameId) return false;
+            if (h264) {
+                if (frag.rawSize != frag.wireSize || frag.rawSize > kMaxH264AccessUnitBytes) return false;
+                if (frag.baseFrameId == 0 || frag.baseFrameId >= frag.frameId) return false;
+            } else {
+                if (frag.rawSize < sizeof(DeltaHeader) || frag.rawSize > kMaxDeltaRawSize) return false;
+                if (frag.baseFrameId == 0 || frag.baseFrameId >= frag.frameId) return false;
+            }
         } else {
             return false;
         }
@@ -574,7 +617,7 @@ bool VideoReassembler::OnFragment(const VideoFragment& frag, ReassembledVideo& o
         slot->fragCount = frag.fragCount;
         slot->receivedBits.fill(0);
         slot->receivedCount = 0;
-        if (slot->wire.capacity() < frag.wireSize) slot->wire.reserve(kMaxDeltaRawSize);
+        if (slot->wire.capacity() < frag.wireSize) slot->wire.reserve(kMaxH264AccessUnitBytes);
         slot->wire.resize(frag.wireSize);
     } else {
         if (slot->baseFrameId != frag.baseFrameId ||
@@ -619,10 +662,35 @@ bool VideoReassembler::OnFragment(const VideoFragment& frag, ReassembledVideo& o
     return true;
 }
 
+std::size_t VideoReassembler::CollectIncomplete(IncompleteVideo* out, std::size_t maxOut) const noexcept
+{
+    if (!out) return 0;
+    std::size_t n = 0;
+    for (const auto& s : slots_) {
+        if (n >= maxOut) break;
+        if (!s.active || s.fragCount == 0 || s.receivedCount >= s.fragCount) continue;
+        IncompleteVideo& v = out[n++];
+        v.frameId = s.frameId;
+        v.fragCount = s.fragCount;
+        for (std::size_t w = 0; w < 4; ++w) {
+            const std::size_t start = w * 64;
+            std::uint64_t miss = 0;
+            if (start < s.fragCount) {
+                const std::size_t valid = s.fragCount - start;
+                const std::uint64_t mask = valid >= 64 ? ~0ull : ((1ull << valid) - 1ull);
+                miss = (~s.receivedBits[w]) & mask;
+            }
+            v.missing[w] = miss;
+        }
+    }
+    return n;
+}
+
 bool ApplyReassembledVideo(const ReassembledVideo& frame, std::uint8_t* currentFrame565,
                            std::uint32_t& currentFrameId, bool& needsKeyframe) noexcept
 {
     if (!currentFrame565) return false;
+    if (frame.codec == VideoCodec::H264) return false; // ruta H.264: decoder hardware aparte
     if (frame.frameType == VideoFrameType::Keyframe) {
         if (frame.rawPayload.size() != kFrameBytes) return false;
         std::memcpy(currentFrame565, frame.rawPayload.data(), kFrameBytes);

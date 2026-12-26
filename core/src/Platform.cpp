@@ -35,6 +35,38 @@ static std::string g_dataDir = ".";
 void SetLocalDataDir(const std::string& dir) { g_dataDir = dir.empty() ? "." : dir; }
 
 #ifdef __ANDROID__
+namespace {
+std::mutex g_affinityCacheMutex;
+bool g_affinityCacheInit = false;
+bool g_hasBigLittle = false;
+cpu_set_t g_fastCoreMask{};
+cpu_set_t g_allOnlineCoreMask{};
+int g_fastCoreIds[CPU_SETSIZE]{};
+int g_fastCoreCount = 0;
+long long g_maxFastCmax = 0;
+std::atomic<bool> g_hostAffinityThrottled{false};
+std::atomic<uint32_t> g_hostAffinityEpoch{0};
+thread_local bool t_isHost3dThread = false;
+thread_local uint32_t t_appliedAffinityEpoch = 0;
+thread_local uint32_t t_waitTick = 0;
+
+long long ReadCpuSysfsLL(int cpu, const char* leaf) {
+    char path[160];
+    std::snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/%s", cpu, leaf);
+    FILE* f = std::fopen(path, "r");
+    if (!f) return -1;
+    long long v = -1;
+    if (std::fscanf(f, "%lld", &v) != 1) v = -1;
+    std::fclose(f);
+    return v;
+}
+
+void ApplyHostMaskForCurrentState(const cpu_set_t& fastMask, const cpu_set_t& allMask, bool throttled) noexcept {
+    const cpu_set_t& target = throttled ? allMask : fastMask;
+    ::sched_setaffinity(0, sizeof(target), &target);
+}
+} // namespace
+
 FastCoreAffinityResult ApplyFastCoreAffinityToCurrentThread() {
     FastCoreAffinityResult result;
 
@@ -42,31 +74,23 @@ FastCoreAffinityResult ApplyFastCoreAffinityToCurrentThread() {
     if (ncpus <= 0) ncpus = 8;
     if (ncpus > CPU_SETSIZE) ncpus = CPU_SETSIZE;
 
-    auto readSysfsLL = [](int cpu, const char* leaf) -> long long {
-        char path[160];
-        std::snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/%s", cpu, leaf);
-        FILE* f = std::fopen(path, "r");
-        if (!f) return -1;
-        long long v = -1;
-        if (std::fscanf(f, "%lld", &v) != 1) v = -1;
-        std::fclose(f);
-        return v;
-    };
-
     long long freqs[CPU_SETSIZE];
     long long caps[CPU_SETSIZE];
     bool online[CPU_SETSIZE]{};
     bool allHaveCapacity = true;
     int onlineCount = 0;
+    cpu_set_t allSet;
+    CPU_ZERO(&allSet);
 
     for (int cpu = 0; cpu < (int)ncpus; ++cpu) {
         freqs[cpu] = -1;
         caps[cpu] = -1;
-        const long long on = readSysfsLL(cpu, "online");
+        const long long on = ReadCpuSysfsLL(cpu, "online");
         if (on == 0) continue;  // si no existe el archivo (cpu0), se asume en linea
+        CPU_SET(cpu, &allSet);
 
-        freqs[cpu] = readSysfsLL(cpu, "cpufreq/cpuinfo_max_freq");
-        caps[cpu] = readSysfsLL(cpu, "cpu_capacity");
+        freqs[cpu] = ReadCpuSysfsLL(cpu, "cpufreq/cpuinfo_max_freq");
+        caps[cpu] = ReadCpuSysfsLL(cpu, "cpu_capacity");
         if (freqs[cpu] <= 0 && caps[cpu] <= 0) continue;
 
         online[cpu] = true;
@@ -95,11 +119,16 @@ FastCoreAffinityResult ApplyFastCoreAffinityToCurrentThread() {
 
     cpu_set_t set;
     CPU_ZERO(&set);
+    int fastIds[CPU_SETSIZE]{};
+    int fastCount = 0;
+    long long maxFastCmax = 0;
     // Excluye unicamente el cluster mas lento (conserva medios + prime en 1+3+4, etc.).
     const long long threshold = minMetric + 1;
     for (int cpu = 0; cpu < (int)ncpus; ++cpu) {
         if (online[cpu] && metric[cpu] >= threshold) {
             CPU_SET(cpu, &set);
+            if (fastCount < CPU_SETSIZE) fastIds[fastCount++] = cpu;
+            if (freqs[cpu] > maxFastCmax) maxFastCmax = freqs[cpu];
             char b[16];
             std::snprintf(b, sizeof(b), "cpu%d ", cpu);
             result.selectedSummary += b;
@@ -108,12 +137,73 @@ FastCoreAffinityResult ApplyFastCoreAffinityToCurrentThread() {
     }
 
     if (result.selectedCount > 0) {
+        {
+            std::lock_guard<std::mutex> lk(g_affinityCacheMutex);
+            g_fastCoreMask = set;
+            g_allOnlineCoreMask = allSet;
+            std::memcpy(g_fastCoreIds, fastIds, sizeof(fastIds));
+            g_fastCoreCount = fastCount;
+            g_maxFastCmax = maxFastCmax;
+            g_hasBigLittle = true;
+            g_affinityCacheInit = true;
+        }
         result.detected = true;
-        result.schedResult = ::sched_setaffinity(0, sizeof(set), &set);
+        const bool throttled = g_hostAffinityThrottled.load(std::memory_order_acquire);
+        const cpu_set_t& target = throttled ? allSet : set;
+        result.schedResult = ::sched_setaffinity(0, sizeof(target), &target);
         result.schedErrno = result.schedResult == 0 ? 0 : errno;
         result.applied = (result.schedResult == 0);
     }
     return result;
+}
+
+void UpdateHostThermalAffinity() noexcept {
+    int fastIds[CPU_SETSIZE]{};
+    int fastCount = 0;
+    long long maxFastCmax = 0;
+    cpu_set_t fastMask{};
+    cpu_set_t allMask{};
+    {
+        std::lock_guard<std::mutex> lk(g_affinityCacheMutex);
+        if (!g_affinityCacheInit || !g_hasBigLittle || g_fastCoreCount <= 0 || g_maxFastCmax <= 0) {
+            return;
+        }
+        fastCount = g_fastCoreCount;
+        maxFastCmax = g_maxFastCmax;
+        std::memcpy(fastIds, g_fastCoreIds, sizeof(fastIds));
+        fastMask = g_fastCoreMask;
+        allMask = g_allOnlineCoreMask;
+    }
+
+    long long maxFastSmax = 0;
+    for (int i = 0; i < fastCount; ++i) {
+        const long long smax = ReadCpuSysfsLL(fastIds[i], "cpufreq/scaling_max_freq");
+        if (smax > maxFastSmax) maxFastSmax = smax;
+    }
+    if (maxFastSmax <= 0) return;
+
+    const bool curThrottled = g_hostAffinityThrottled.load(std::memory_order_acquire);
+    // Un A75 a 1.3 GHz (65%) equivale aprox. a un A55 a 1.8 GHz: ampliar con histeresis 65%/78%.
+    const long long dropThreshold = (maxFastCmax * 65) / 100;
+    const long long restoreThreshold = (maxFastCmax * 78) / 100;
+    if (!curThrottled && maxFastSmax <= dropThreshold) {
+        g_hostAffinityThrottled.store(true, std::memory_order_release);
+        g_hostAffinityEpoch.fetch_add(1, std::memory_order_release);
+        ApplyHostMaskForCurrentState(fastMask, allMask, true);
+        __android_log_print(ANDROID_LOG_INFO, "PenguinDS",
+            "Host affinity widened to all cores (thermal throttle: fastSmax=%lld/%lld)",
+            maxFastSmax, maxFastCmax);
+    } else if (curThrottled && maxFastSmax >= restoreThreshold) {
+        g_hostAffinityThrottled.store(false, std::memory_order_release);
+        g_hostAffinityEpoch.fetch_add(1, std::memory_order_release);
+        ApplyHostMaskForCurrentState(fastMask, allMask, false);
+        __android_log_print(ANDROID_LOG_INFO, "PenguinDS",
+            "Host affinity restored to fastCores (fastSmax=%lld/%lld)",
+            maxFastSmax, maxFastCmax);
+    } else {
+        // Mantener al hilo Host emu alineado tras reinicios si el estado global no cambio.
+        ApplyHostMaskForCurrentState(fastMask, allMask, curThrottled);
+    }
 }
 
 static std::atomic<int> g_cachedFastCoreCount{-1};
@@ -177,25 +267,30 @@ int GetFastCoreCount() {
     return fastCount;
 }
 
-bool ApplyBalancedAffinityForGuest(int guestIndex) noexcept {
+bool ApplyBalancedAffinityForGuest(int /*guestIndex*/) noexcept {
     long ncpus = ::sysconf(_SC_NPROCESSORS_ONLN);
     if (ncpus <= 1) return false;
     if (ncpus > CPU_SETSIZE) ncpus = CPU_SETSIZE;
 
+    // Permitir que el planificador EAS del kernel use todos los nucleos en linea (incluidos
+    // los nucleos grandes). En SoCs big.LITTLE (p. ej. mt6768: cpu0..5 A55 + cpu6..7 A75),
+    // fijar invitados solo a cpu1..4 los deja atados a los nucleos lentos (~30 fps).
+    // La prioridad del Host se protege mediante nice (-10 frente a 0).
     cpu_set_t set;
     CPU_ZERO(&set);
-    // Distribuye los hilos invitados sobre 2 nucleos consecutivos o todos excepto cpu0 si hay >=4.
-    if (ncpus >= 4) {
-        const int span = std::max(2, static_cast<int>(ncpus) / 2);
-        const int base = (guestIndex % static_cast<int>(ncpus));
-        for (int i = 0; i < span; ++i) {
-            CPU_SET((base + i) % static_cast<int>(ncpus), &set);
-        }
-    } else {
-        for (int c = 0; c < static_cast<int>(ncpus); ++c) CPU_SET(c, &set);
-    }
-    // Fallback seguro: si el kernel/OEM restringe sched_setaffinity, continuar sin bloquear.
+    for (int c = 0; c < static_cast<int>(ncpus); ++c) CPU_SET(c, &set);
     return ::sched_setaffinity(0, sizeof(set), &set) == 0;
+}
+
+static thread_local bool t_creatingGuestThread = false;
+
+ScopedGuestThreadHint::ScopedGuestThreadHint(bool isGuest) noexcept
+    : prev_(t_creatingGuestThread) {
+    t_creatingGuestThread = isGuest;
+}
+
+ScopedGuestThreadHint::~ScopedGuestThreadHint() noexcept {
+    t_creatingGuestThread = prev_;
 }
 
 int SetCurrentThreadPrioritySafe(int primaryNice, int fallbackNice1, int fallbackNice2) noexcept {
@@ -340,25 +435,43 @@ void Log(LogLevel level, const char* fmt, ...) {
 struct Thread { std::thread t; };
 
 Thread* Thread_Create(std::function<void()> func) {
-    auto* th = new Thread();
-    th->t = std::thread([fn = std::move(func)]() mutable {
 #ifdef __ANDROID__
-        ::pthread_setname_np(::pthread_self(), "penguinds-3d");
-        // En apps normales de Android setpriority con nice negativo siempre se deniega
-        // (sin CAP_SYS_NICE), asi que no lo intentamos aqui para no ensuciar el log.
-        const int actualNice = ::getpriority(PRIO_PROCESS, 0);
-        const penguinds::FastCoreAffinityResult affinity =
-            penguinds::ApplyFastCoreAffinityToCurrentThread();
-        if (affinity.detected) {
+    const bool isGuest3d = penguinds::t_creatingGuestThread;
+#endif
+    auto* th = new Thread();
+    th->t = std::thread([fn = std::move(func)
+#ifdef __ANDROID__
+        , isGuest3d
+#endif
+    ]() mutable {
+#ifdef __ANDROID__
+        ::pthread_setname_np(::pthread_self(), isGuest3d ? "penguinds-g3d" : "penguinds-3d");
+        // Host 3D usa nice=-8 (por debajo de penguinds-emu -10 y por encima de invitados -4/-2)
+        // para que un invitado nunca expulse al render 3D del Host en los nucleos grandes.
+        const int actualNice = isGuest3d
+            ? penguinds::SetCurrentThreadPrioritySafe(-2, -1, 0)
+            : penguinds::SetCurrentThreadPrioritySafe(-8, -6, -4);
+        if (isGuest3d) {
+            const bool ok = penguinds::ApplyBalancedAffinityForGuest(1);
             __android_log_print(ANDROID_LOG_INFO, "PenguinDS",
-                "3D render thread: nice=%d | metric=%s | fastCores=[%s] | sched_setaffinity=%s (errno=%d)",
-                actualNice, affinity.useCapacity ? "cpu_capacity" : "max_freq",
-                affinity.selectedSummary.c_str(),
-                affinity.applied ? "OK" : "FAILED", affinity.schedErrno);
+                "Guest 3D thread: nice=%d | balanced_affinity=%s",
+                actualNice, ok ? "OK" : "FALLBACK");
         } else {
-            __android_log_print(ANDROID_LOG_INFO, "PenguinDS",
-                "3D render thread: nice=%d | fast-core affinity not applied (homogeneous or unreadable)",
-                actualNice);
+            const penguinds::FastCoreAffinityResult affinity =
+                penguinds::ApplyFastCoreAffinityToCurrentThread();
+            penguinds::t_isHost3dThread = true;
+            penguinds::t_appliedAffinityEpoch = penguinds::g_hostAffinityEpoch.load(std::memory_order_acquire);
+            if (affinity.detected) {
+                __android_log_print(ANDROID_LOG_INFO, "PenguinDS",
+                    "3D render thread: nice=%d | metric=%s | fastCores=[%s] | sched_setaffinity=%s (errno=%d)",
+                    actualNice, affinity.useCapacity ? "cpu_capacity" : "max_freq",
+                    affinity.selectedSummary.c_str(),
+                    affinity.applied ? "OK" : "FAILED", affinity.schedErrno);
+            } else {
+                __android_log_print(ANDROID_LOG_INFO, "PenguinDS",
+                    "3D render thread: nice=%d | fast-core affinity not applied (homogeneous or unreadable)",
+                    actualNice);
+            }
         }
 #endif
         fn();
@@ -400,6 +513,28 @@ static inline bool Semaphore_TryConsume(Semaphore* s) {
     return false;
 }
 void Semaphore_Wait(Semaphore* s) {
+#ifdef __ANDROID__
+    if (penguinds::t_isHost3dThread && (++penguinds::t_waitTick & 255u) == 0u) {
+        const uint32_t epoch = penguinds::g_hostAffinityEpoch.load(std::memory_order_acquire);
+        if (epoch != penguinds::t_appliedAffinityEpoch) {
+            penguinds::t_appliedAffinityEpoch = epoch;
+            cpu_set_t fastMask{}, allMask{};
+            bool valid = false;
+            {
+                std::lock_guard<std::mutex> lk(penguinds::g_affinityCacheMutex);
+                if (penguinds::g_affinityCacheInit && penguinds::g_hasBigLittle) {
+                    fastMask = penguinds::g_fastCoreMask;
+                    allMask = penguinds::g_allOnlineCoreMask;
+                    valid = true;
+                }
+            }
+            if (valid) {
+                penguinds::ApplyHostMaskForCurrentState(
+                    fastMask, allMask, penguinds::g_hostAffinityThrottled.load(std::memory_order_acquire));
+            }
+        }
+    }
+#endif
     if (Semaphore_TryConsume(s)) return;
     std::unique_lock<std::mutex> lk(s->m);
     s->waiters.fetch_add(1, std::memory_order_seq_cst);

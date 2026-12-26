@@ -21,7 +21,7 @@ class TouchLayoutProfileTest {
             buttonScale = 1.6f,
             componentScalesPortrait = mapOf(ControlId.DPAD to 1.5f),
             componentScalesLandscape = mapOf(ControlId.BTN_A to 1.25f),
-            components = setOf(ControlId.DPAD, ControlId.BTN_A, ControlId.BTN_PAUSE),
+            components = setOf(ControlId.DPAD, ControlId.BTN_A, ControlId.BTN_L),
             portraitPlacements = mapOf(
                 ControlId.DPAD to CustomControlPlacement(
                     centerX = 0.9f,
@@ -59,7 +59,7 @@ class TouchLayoutProfileTest {
     @Test
     fun hiddenExtraControlsRoundTripAndLegacyLayoutsShowAllExtras() {
         val profile = TouchLayoutProfile.newCustom("hidden", "Ocultos").copy(
-            hiddenControls = setOf(ControlId.BTN_PAUSE, ControlId.BTN_FAST_FORWARD),
+            hiddenControls = setOf(ControlId.BTN_SELECT, ControlId.BTN_START),
             portraitPlacements = mapOf(
                 ControlId.BTN_START to CustomControlPlacement(0.3f, 0.4f),
                 ControlId.BTN_SELECT to CustomControlPlacement(0.7f, 0.6f),
@@ -84,7 +84,7 @@ class TouchLayoutProfileTest {
         )
 
         assertEquals(1, profiles.size)
-        assertEquals(setOf(ControlId.DPAD, ControlId.BTN_PAUSE), profiles.single().components)
+        assertEquals(setOf(ControlId.DPAD, ControlId.BTN_MENU), profiles.single().components)
         assertTrue("backgroundColor" !in AppPreferences.serializeTouchLayoutProfiles(profiles))
     }
 
@@ -101,7 +101,7 @@ class TouchLayoutProfileTest {
         assertEquals(0.6f, default.opacity, 0f)
 
         val custom = profiles.first { it.id == "custom" }
-        assertEquals(setOf(ControlId.DPAD, ControlId.BTN_PAUSE), custom.components)
+        assertEquals(setOf(ControlId.DPAD, ControlId.BTN_MENU), custom.components)
         assertTrue(custom.portraitPlacements.isEmpty())
         assertTrue(custom.landscapePlacements.isEmpty())
         assertTrue(AppPreferences.serializeTouchLayoutProfiles(profiles).contains("\"version\":8"))

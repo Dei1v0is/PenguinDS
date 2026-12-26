@@ -1,10 +1,17 @@
 package com.penguinds.emu.ui.settings
 
+import android.content.Context
+import android.content.ContextWrapper
+import android.hardware.input.InputManager
+import android.os.Handler
+import android.os.Looper
 import android.view.KeyEvent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -41,15 +49,18 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.penguinds.emu.Buttons
+import com.penguinds.emu.MainActivity
 import com.penguinds.emu.R
 import com.penguinds.emu.data.PenguinDSConfig
 import com.penguinds.emu.data.TouchLayoutProfile
+import com.penguinds.emu.ui.emulator.input.GamepadInputMapper
 import com.penguinds.emu.ui.theme.PenguinDSCard
 import com.penguinds.emu.ui.theme.PenguinDSDestructiveConfirmDialog
 import com.penguinds.emu.ui.theme.PenguinDSMaxWidthContainer
@@ -160,7 +171,7 @@ fun ControlLayoutSettingsScreen(
                                                                         it.copy(
                                                                             opacity = if (it.opacity.isFinite()) it.opacity.coerceIn(0.15f, 1f) else 0.45f,
                                                                             buttonScale = if (it.buttonScale.isFinite()) it.buttonScale.coerceIn(0.5f, 2f) else 1f,
-                                                                            hiddenControls = it.hiddenControls - com.penguinds.emu.ui.emulator.layout.ControlId.BTN_PAUSE,
+                                                                            hiddenControls = it.hiddenControls,
                                                                             portraitPlacements = com.penguinds.emu.ui.emulator.layout.ControlsLayoutCalculator.sanitizePlacements(it.portraitPlacements),
                                                                             landscapePlacements = com.penguinds.emu.ui.emulator.layout.ControlsLayoutCalculator.sanitizePlacements(it.landscapePlacements),
                                                                         )
@@ -328,11 +339,37 @@ fun KeyMappingSettingsScreen(
     viewModel: SettingsViewModel,
     onNavigateBack: () -> Unit,
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     var mappingButton by rememberSaveable { mutableStateOf<Int?>(null) }
     var pendingKeyCode by rememberSaveable(mappingButton) { mutableIntStateOf(KeyEvent.KEYCODE_UNKNOWN) }
     var showResetConfirmation by rememberSaveable { mutableStateOf(false) }
+    var connectedControllers by remember(context) {
+        mutableStateOf(GamepadInputMapper.connectedGamepads(context))
+    }
+    val unassignedLabel = stringResource(id = R.string.settings_input_key_unassigned)
+
+    DisposableEffect(context) {
+        val inputManager = context.getSystemService(Context.INPUT_SERVICE) as? InputManager
+        val listener = object : InputManager.InputDeviceListener {
+            override fun onInputDeviceAdded(deviceId: Int) {
+                connectedControllers = GamepadInputMapper.connectedGamepads(context)
+            }
+
+            override fun onInputDeviceRemoved(deviceId: Int) {
+                connectedControllers = GamepadInputMapper.connectedGamepads(context)
+            }
+
+            override fun onInputDeviceChanged(deviceId: Int) {
+                connectedControllers = GamepadInputMapper.connectedGamepads(context)
+            }
+        }
+        inputManager?.registerInputDeviceListener(listener, Handler(Looper.getMainLooper()))
+        connectedControllers = GamepadInputMapper.connectedGamepads(context)
+        onDispose {
+            inputManager?.unregisterInputDeviceListener(listener)
+        }
+    }
 
     LaunchedEffect(viewModel) {
         viewModel.messages.collect { message ->
@@ -355,6 +392,38 @@ fun KeyMappingSettingsScreen(
             item {
                 PenguinDSMaxWidthContainer {
                     PenguinDSCard {
+                        SettingsSectionHeader(title = stringResource(id = R.string.settings_input_controllers_connected))
+                        if (connectedControllers.isEmpty()) {
+                            Text(
+                                text = stringResource(id = R.string.settings_input_controllers_none),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(
+                                    horizontal = PenguinDSSpacing.md,
+                                    vertical = PenguinDSSpacing.sm,
+                                ),
+                            )
+                        } else {
+                            connectedControllers.forEachIndexed { index, device ->
+                                val typeLabel = if (GamepadInputMapper.isUsbDevice(device)) {
+                                    stringResource(id = R.string.settings_input_controller_type_usb)
+                                } else {
+                                    stringResource(id = R.string.settings_input_controller_type_bt)
+                                }
+                                SettingsKeyMappingRow(
+                                    title = device.name.ifBlank { typeLabel },
+                                    keyLabel = typeLabel,
+                                    showDivider = index < connectedControllers.lastIndex,
+                                    onClick = {},
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            item {
+                PenguinDSMaxWidthContainer {
+                    PenguinDSCard {
                         SettingsSectionHeader(title = stringResource(id = R.string.settings_input_keys_section))
                         val dsButtons = listOf(
                             Buttons.A,
@@ -373,30 +442,15 @@ fun KeyMappingSettingsScreen(
                         dsButtons.forEachIndexed { index, buttonMask ->
                             SettingsKeyMappingRow(
                                 title = stringResource(id = buttonNameResource(buttonMask)),
-                                keyLabel = keyCodeLabel(
+                                keyLabel = GamepadInputMapper.formatKeyCode(
                                     config.keyMappings[buttonMask]
                                         ?: PenguinDSConfig.DefaultKeyMappings.getValue(buttonMask),
+                                    unassignedLabel,
                                 ),
                                 showDivider = index < dsButtons.lastIndex,
                                 onClick = { mappingButton = buttonMask },
                             )
                         }
-                    }
-                }
-            }
-            item {
-                PenguinDSMaxWidthContainer {
-                    PenguinDSCard {
-                        SettingsClickItem(
-                            title = stringResource(id = R.string.settings_ff_action_name),
-                            subtitle = config.keyMappings[PenguinDSConfig.FAST_FORWARD_ACTION]
-                                ?.takeIf { it != KeyEvent.KEYCODE_UNKNOWN }
-                                ?.let(::keyCodeLabel)
-                                ?: stringResource(id = R.string.settings_ff_key_unassigned),
-                            iconPainter = painterResource(id = R.drawable.ic_fast_forward),
-                            showDivider = false,
-                            onClick = { mappingButton = PenguinDSConfig.FAST_FORWARD_ACTION },
-                        )
                     }
                 }
             }
@@ -420,10 +474,54 @@ fun KeyMappingSettingsScreen(
     val activeButton = mappingButton
     if (activeButton != null) {
         val focusRequester = remember(activeButton) { FocusRequester() }
+        val conflictButton = remember(pendingKeyCode, activeButton, config.keyMappings) {
+            if (pendingKeyCode == KeyEvent.KEYCODE_UNKNOWN) {
+                null
+            } else {
+                config.keyMappings.entries.firstOrNull { (btn, code) ->
+                    btn != activeButton && code == pendingKeyCode
+                }?.key
+            }
+        }
         LaunchedEffect(activeButton) {
             focusRequester.requestFocus()
         }
+        DisposableEffect(activeButton, context) {
+            val mainActivity = context.findMainActivity()
+            if (mainActivity != null) {
+                mainActivity.activeHardwareKeyHandler = { ev ->
+                    if (ev.action == KeyEvent.ACTION_DOWN &&
+                        ev.repeatCount == 0 &&
+                        ev.keyCode != KeyEvent.KEYCODE_UNKNOWN &&
+                        !GamepadInputMapper.shouldIgnoreSystemKey(ev.keyCode)
+                    ) {
+                        pendingKeyCode = ev.keyCode
+                        true
+                    } else {
+                        ev.action == KeyEvent.ACTION_UP &&
+                            ev.keyCode != KeyEvent.KEYCODE_UNKNOWN &&
+                            !GamepadInputMapper.shouldIgnoreSystemKey(ev.keyCode)
+                    }
+                }
+                mainActivity.activeGenericMotionHandler = { ev ->
+                    val captured = GamepadInputMapper.detectCapturedAxisCode(ev)
+                    if (captured != null) {
+                        pendingKeyCode = captured
+                        true
+                    } else {
+                        false
+                    }
+                }
+            }
+            onDispose {
+                if (mainActivity != null) {
+                    mainActivity.activeHardwareKeyHandler = null
+                    mainActivity.activeGenericMotionHandler = null
+                }
+            }
+        }
         PenguinDSModalDialog(onDismissRequest = { mappingButton = null }) {
+            @OptIn(ExperimentalLayoutApi::class)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -432,8 +530,9 @@ fun KeyMappingSettingsScreen(
                         val keyCode = event.nativeKeyEvent.keyCode
                         if (
                             event.type == KeyEventType.KeyDown &&
+                            event.nativeKeyEvent.repeatCount == 0 &&
                             keyCode != KeyEvent.KEYCODE_UNKNOWN &&
-                            keyCode != KeyEvent.KEYCODE_BACK
+                            !GamepadInputMapper.shouldIgnoreSystemKey(keyCode)
                         ) {
                             pendingKeyCode = keyCode
                             true
@@ -441,8 +540,7 @@ fun KeyMappingSettingsScreen(
                             false
                         }
                     }
-                    .focusable()
-                    .padding(PenguinDSSpacing.lg),
+                    .focusable(),
                 verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.md),
             ) {
                 Text(
@@ -461,22 +559,34 @@ fun KeyMappingSettingsScreen(
                 )
                 if (pendingKeyCode != KeyEvent.KEYCODE_UNKNOWN) {
                     Text(
-                        text = keyCodeLabel(pendingKeyCode),
+                        text = GamepadInputMapper.formatKeyCode(pendingKeyCode, unassignedLabel),
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.primary,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    if (conflictButton != null) {
+                        Text(
+                            text = stringResource(
+                                id = R.string.settings_input_key_conflict,
+                                stringResource(id = buttonNameResource(conflictButton)),
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
+                    horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
                 ) {
                     PenguinDSSecondaryButton(
                         text = stringResource(R.string.action_cancel),
                         onClick = { mappingButton = null },
                         outlined = true,
-                        modifier = Modifier.weight(1f),
                     )
                     PenguinDSSecondaryButton(
                         text = stringResource(R.string.settings_input_key_clear),
@@ -485,7 +595,6 @@ fun KeyMappingSettingsScreen(
                             mappingButton = null
                         },
                         outlined = true,
-                        modifier = Modifier.weight(1f),
                     )
                     PenguinDSPrimaryButton(
                         text = stringResource(R.string.action_accept),
@@ -496,7 +605,6 @@ fun KeyMappingSettingsScreen(
                             }
                             mappingButton = null
                         },
-                        modifier = Modifier.weight(1f),
                     )
                 }
             }
@@ -557,7 +665,6 @@ private fun SettingsKeyMappingRow(
 }
 
 private fun buttonNameResource(buttonMask: Int): Int = when (buttonMask) {
-    PenguinDSConfig.FAST_FORWARD_ACTION -> R.string.settings_ff_action_name
     Buttons.UP -> R.string.ds_btn_up
     Buttons.DOWN -> R.string.ds_btn_down
     Buttons.LEFT -> R.string.ds_btn_left
@@ -573,13 +680,9 @@ private fun buttonNameResource(buttonMask: Int): Int = when (buttonMask) {
     else -> R.string.settings_input_keys_section
 }
 
-private fun keyCodeLabel(keyCode: Int): String = when (keyCode) {
-    KeyEvent.KEYCODE_DPAD_UP -> "↑"
-    KeyEvent.KEYCODE_DPAD_DOWN -> "↓"
-    KeyEvent.KEYCODE_DPAD_LEFT -> "←"
-    KeyEvent.KEYCODE_DPAD_RIGHT -> "→"
-    else -> KeyEvent.keyCodeToString(keyCode)
-        .removePrefix("KEYCODE_")
-        .replace('_', ' ')
+private tailrec fun Context.findMainActivity(): MainActivity? = when (this) {
+    is MainActivity -> this
+    is ContextWrapper -> baseContext.findMainActivity()
+    else -> null
 }
 

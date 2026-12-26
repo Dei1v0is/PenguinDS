@@ -14,3 +14,17 @@
     public int[] captureScreenshotSync();
     public void onScreenshotCaptured(int[]);
 }
+
+# AudioRecord microphone fallback invoked via JNI FindClass / GetStaticMethodID in release builds.
+-keep class com.penguinds.emu.MicCaptureFallback {
+    public static void start();
+    public static void stop();
+}
+-keepclassmembers class com.penguinds.emu.MicCaptureFallback {
+    *;
+}
+
+# Diagnostics & crash reporting models/handlers kept intact in release builds.
+-keep class com.penguinds.emu.diagnostics.** {
+    *;
+}

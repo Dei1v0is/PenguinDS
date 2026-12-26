@@ -140,6 +140,7 @@ public:
     bool GetMirrorLocation(int region, u32 num, u32 addr, u32& memoryOffset, u32& mirrorStart, u32& mirrorSize) const noexcept;
     u32 LocaliseAddress(int region, u32 num, u32 addr) const noexcept;
     bool IsFastmemCompatible(int region) const noexcept;
+    bool IsFastMemMapped() const noexcept { return FastMem9Start != nullptr && FastMem7Start != nullptr; }
     void* GetFuncForAddr(ARM* cpu, u32 addr, bool store, int size) const noexcept;
     bool MapAtAddress(u32 addr) noexcept;
 
@@ -172,9 +173,10 @@ private:
     void SetCodeProtectionRange(u32 addr, u32 size, u32 num, int protection) noexcept;
 
     melonDS::NDS& NDS;
-    void* FastMem9Start;
-    void* FastMem7Start;
+    void* FastMem9Start = nullptr;
+    void* FastMem7Start = nullptr;
     u8* MemoryBase = nullptr;
+    bool MemoryBaseIsMmap = false;
 
 #if defined(__SWITCH__)
     VirtmemReservation* FastMem9Reservation, *FastMem7Reservation;

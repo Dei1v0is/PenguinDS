@@ -36,24 +36,28 @@ class ControlsLayoutCalculatorTest(
             ControlId.BTN_Y,
             ControlId.BTN_L,
             ControlId.BTN_R,
+            ControlId.BTN_MENU,
             ControlId.BTN_START,
             ControlId.BTN_SELECT,
-            ControlId.BTN_PAUSE,
-            ControlId.BTN_FAST_FORWARD,
-            ControlId.BTN_SWAP_SCREENS,
         )
         for (id in required) {
             assertTrue("[$caseName] Missing required control $id", out.controls.containsKey(id))
         }
 
-        // (1) Pantallas y controles dentro de la zona segura
-        assertTrue(
-            "[$caseName] topScreen ${out.topScreenDp} outside safeArea ${out.safeAreaDp}",
-            out.topScreenDp.isInside(out.safeAreaDp),
+        // (1) Pantallas dentro de la ventana completa (edge-to-edge) y controles dentro de la zona segura
+        val fullBounds = LayoutRect(
+            0f,
+            0f,
+            input.windowWidthPx / input.density,
+            input.windowHeightPx / input.density,
         )
         assertTrue(
-            "[$caseName] bottomScreen ${out.bottomScreenDp} outside safeArea ${out.safeAreaDp}",
-            out.bottomScreenDp.isInside(out.safeAreaDp),
+            "[$caseName] topScreen ${out.topScreenDp} outside fullBounds $fullBounds",
+            out.topScreenDp.isInside(fullBounds),
+        )
+        assertTrue(
+            "[$caseName] bottomScreen ${out.bottomScreenDp} outside fullBounds $fullBounds",
+            out.bottomScreenDp.isInside(fullBounds),
         )
 
         // (4) Pantallas con relación exacta 4:3 (256:192) y sin solaparse entre sí
@@ -76,11 +80,9 @@ class ControlsLayoutCalculatorTest(
         } else {
             orderedScreens[1].top - orderedScreens[0].bottom
         }
-        assertEquals(
-            "[$caseName] SCREEN_GAP_DP was not applied",
-            ControlsLayoutCalculator.SCREEN_GAP_DP,
-            screenGap,
-            0.05f,
+        assertTrue(
+            "[$caseName] Invalid screen gap $screenGap",
+            screenGap >= 8f - 0.05f,
         )
         assertTrue(
             "[$caseName] safeArea leaves less than the required bottom margin",
@@ -101,11 +103,7 @@ class ControlsLayoutCalculatorTest(
             )
 
             // (3) Objetivo táctil >= 48dp
-            val minTouch = if (ctrl.shape == ControlShape.ICON) {
-                ControlsLayoutCalculator.MIN_ACTION_TOUCH_DP
-            } else {
-                ControlsLayoutCalculator.MIN_TOUCH_DP
-            }
+            val minTouch = ControlsLayoutCalculator.MIN_TOUCH_DP
             assertTrue(
                 "[$caseName] ${ctrl.id} touch width ${ctrl.touchRectDp.width} < ${minTouch}dp",
                 ctrl.touchRectDp.width >= minTouch - 0.05f,
@@ -141,10 +139,13 @@ class ControlsLayoutCalculatorTest(
             }
         }
 
-        // Verificar que en vertical nunca se solapan controles con pantallas
-        if (!input.isLandscape) {
+        // En vertical los teléfonos altos mantienen los controles debajo de las pantallas sin solapamiento;
+        // las pantallas cortas o tablets usan modo overlay para preservar el escalado a pantalla completa.
+        val winMinDpCheck = min(input.windowWidthPx, input.windowHeightPx) / input.density
+        val winMaxDpCheck = max(input.windowWidthPx, input.windowHeightPx) / input.density
+        if (!input.isLandscape && winMinDpCheck < 600f && winMaxDpCheck >= 780f) {
             assertFalse(
-                "[$caseName] Portrait full-screen layout unexpectedly entered overlay mode",
+                "[$caseName] Tall portrait phone unexpectedly entered overlay mode",
                 out.isOverlayMode,
             )
         }
@@ -202,7 +203,7 @@ class ControlsLayoutCalculatorTest(
     }
 
     @Test
-    fun portraitDefaultUsesWideScreensAndKeepsActionButtonsCenteredBetweenLR() {
+    fun portraitDefaultFramesScreensWithMarginsAndPlacesShouldersBelowBottomScreen() {
         val input = ControlsLayoutInput(
             windowWidthPx = 1080,
             windowHeightPx = 2400,
@@ -211,79 +212,86 @@ class ControlsLayoutCalculatorTest(
             gestureInsetsPx = EdgeInsetsPx(left = 24, right = 24, bottom = 24),
         )
         val out = ControlsLayoutCalculator.compute(input)
-        val icons = listOf(
-            out.controls.getValue(ControlId.BTN_PAUSE),
-            out.controls.getValue(ControlId.BTN_FAST_FORWARD),
-            out.controls.getValue(ControlId.BTN_SWAP_SCREENS),
-        )
+        val winW = input.windowWidthPx / input.density
+        val lCtrl = out.controls.getValue(ControlId.BTN_L)
+        val rCtrl = out.controls.getValue(ControlId.BTN_R)
 
-        assertTrue(out.topScreenDp.width / (input.windowWidthPx / input.density) >= 0.90f)
-        assertEquals(icons[0].touchRectDp.width, icons[1].touchRectDp.width, 0.01f)
-        assertEquals(icons[1].touchRectDp.width, icons[2].touchRectDp.width, 0.01f)
-        assertEquals(icons[0].touchRectDp.centerY, icons[1].touchRectDp.centerY, 0.01f)
-        assertEquals(icons[1].touchRectDp.centerY, icons[2].touchRectDp.centerY, 0.01f)
-        assertEquals(
-            ControlsLayoutCalculator.MIN_ACTION_GAP_DP,
-            icons[1].touchRectDp.left - icons[0].touchRectDp.right,
-            0.05f,
-        )
-        assertEquals(
-            ControlsLayoutCalculator.MIN_ACTION_GAP_DP,
-            icons[2].touchRectDp.left - icons[1].touchRectDp.right,
-            0.05f,
-        )
-        assertTrue(
-            icons.first().touchRectDp.left -
-                out.controls.getValue(ControlId.BTN_L).touchRectDp.right >=
-                ControlsLayoutCalculator.MIN_GROUP_GAP_DP - 0.05f,
-        )
-        assertTrue(
-            out.controls.getValue(ControlId.BTN_R).touchRectDp.left -
-                icons.last().touchRectDp.right >=
-                ControlsLayoutCalculator.MIN_GROUP_GAP_DP - 0.05f,
-        )
-        assertTrue(
-            out.controls.getValue(ControlId.BTN_L).touchRectDp.signedGapTo(out.bottomScreenDp) >=
-                ControlsLayoutCalculator.MIN_GROUP_GAP_DP - 0.05f,
-        )
-        assertTrue(
-            out.controls.getValue(ControlId.BTN_R).touchRectDp.signedGapTo(out.bottomScreenDp) >=
-                ControlsLayoutCalculator.MIN_GROUP_GAP_DP - 0.05f,
-        )
-        assertEquals(72f, out.topScreenPx.top, 0.05f)
+        assertFalse(out.isOverlayMode)
+        assertTrue(out.topScreenDp.width / winW >= 0.80f)
+        assertTrue(out.topScreenDp.left >= ControlsLayoutCalculator.PORTRAIT_SCREEN_SIDE_MARGIN_DP - 0.05f)
+        assertTrue(winW - out.topScreenDp.right >= ControlsLayoutCalculator.PORTRAIT_SCREEN_SIDE_MARGIN_DP - 0.05f)
+        assertTrue(out.topScreenDp.top >= ControlsLayoutCalculator.PORTRAIT_SCREEN_TOP_MARGIN_DP - 0.05f)
         assertEquals(
             ControlsLayoutCalculator.SCREEN_GAP_DP * input.density,
             out.bottomScreenPx.top - out.topScreenPx.bottom,
             0.05f,
         )
+        assertTrue(lCtrl.touchRectDp.top >= out.bottomScreenDp.bottom - 0.05f)
+        assertTrue(rCtrl.touchRectDp.top >= out.bottomScreenDp.bottom - 0.05f)
+        assertTrue(
+            lCtrl.touchRectDp.top - out.bottomScreenDp.bottom >=
+                ControlsLayoutCalculator.PORTRAIT_LR_GAP_BELOW_SCREEN_DP - 0.05f,
+        )
+        assertTrue(
+            rCtrl.touchRectDp.top - out.bottomScreenDp.bottom >=
+                ControlsLayoutCalculator.PORTRAIT_LR_GAP_BELOW_SCREEN_DP - 0.05f,
+        )
+        assertTrue(rCtrl.touchRectDp.left - lCtrl.touchRectDp.right >= ControlsLayoutCalculator.MIN_GROUP_GAP_DP - 0.05f)
         assertTrue(
             out.controls.values.maxOf { it.touchRectPx.bottom } <=
                 input.windowHeightPx - ControlsLayoutCalculator.MIN_BOTTOM_MARGIN_DP * input.density + 0.05f,
         )
+        val menuCtrl = out.controls.getValue(ControlId.BTN_MENU)
+        val startCtrl = out.controls.getValue(ControlId.BTN_START)
+        val selectCtrl = out.controls.getValue(ControlId.BTN_SELECT)
+        assertTrue(menuCtrl.touchRectDp.centerX < startCtrl.touchRectDp.centerX)
+        assertTrue(startCtrl.touchRectDp.centerX < selectCtrl.touchRectDp.centerX)
     }
 
     @Test
-    fun landscapeDefaultKeepsScreensAndControlsSeparate() {
+    fun landscapeDefaultUsesAsymmetricBigLeftSmallRightWithMenuRow() {
         val out = ControlsLayoutCalculator.compute(
             ControlsLayoutInput(
                 windowWidthPx = 2400,
                 windowHeightPx = 1080,
                 density = 3f,
-                safeSystemInsetsPx = EdgeInsetsPx(left = 72, bottom = 72),
-                gestureInsetsPx = EdgeInsetsPx(left = 24, right = 24, bottom = 24),
+                safeSystemInsetsPx = EdgeInsetsPx(left = 72, bottom = 0),
+                gestureInsetsPx = EdgeInsetsPx(left = 24, right = 24, bottom = 96),
                 isLandscape = true,
             ),
         )
 
-        assertFalse(out.isOverlayMode)
         assertTrue(out.validationPassed)
-        assertEquals(out.topScreenDp.width, out.bottomScreenDp.width, 0.01f)
-        assertEquals(out.topScreenDp.height, out.bottomScreenDp.height, 0.01f)
+        assertFalse(out.isOverlayMode)
+        assertTrue(out.topScreenDp.width > out.bottomScreenDp.width)
+        assertTrue(out.topScreenDp.height > out.bottomScreenDp.height)
         assertEquals(out.topScreenDp.width / out.topScreenDp.height, 256f / 192f, 0.01f)
-        for (control in out.controls.values) {
-            assertTrue(control.touchRectDp.signedGapTo(out.topScreenDp) >= -0.05f)
-            assertTrue(control.touchRectDp.signedGapTo(out.bottomScreenDp) >= -0.05f)
-        }
+        assertEquals(out.bottomScreenDp.width / out.bottomScreenDp.height, 256f / 192f, 0.01f)
+        assertTrue(out.controls.getValue(ControlId.DPAD).touchRectDp.right <= out.topScreenDp.left + 0.05f)
+        assertTrue(out.controls.getValue(ControlId.BTN_X).touchRectDp.top >= out.bottomScreenDp.bottom - 0.05f)
+        val lCtrl = out.controls.getValue(ControlId.BTN_L)
+        val rCtrl = out.controls.getValue(ControlId.BTN_R)
+        val dpadCtrl = out.controls.getValue(ControlId.DPAD)
+        assertTrue(lCtrl.touchRectDp.top <= out.safeAreaDp.top + 10f)
+        assertTrue(rCtrl.touchRectDp.top <= out.safeAreaDp.top + 10f)
+        assertTrue(dpadCtrl.touchRectDp.top >= lCtrl.touchRectDp.bottom - 0.05f)
+        assertEquals(lCtrl.touchRectDp.centerX, dpadCtrl.touchRectDp.centerX, 0.5f)
+        assertEquals(rCtrl.touchRectDp.centerX, out.bottomScreenDp.centerX, 0.5f)
+        assertTrue(out.bottomScreenDp.top >= rCtrl.touchRectDp.bottom - 0.05f)
+        assertTrue(out.bottomScreenDp.top - rCtrl.visualRectDp.bottom >= 10f)
+        assertTrue(out.safeAreaDp.right - out.bottomScreenDp.right >= 18f)
+        assertTrue(out.topScreenDp.top - out.safeAreaDp.top >= 8f)
+        assertTrue(out.topScreenDp.width >= 360f)
+        assertTrue(lCtrl.visualRectDp.width >= 90f)
+        assertTrue(lCtrl.visualRectDp.height >= 37f)
+        assertTrue(rCtrl.visualRectDp.width >= 90f)
+        assertTrue(rCtrl.visualRectDp.height >= 37f)
+        assertTrue(out.bottomScreenDp.width >= 165f)
+        val sel = out.controls.getValue(ControlId.BTN_SELECT)
+        val menu = out.controls.getValue(ControlId.BTN_MENU)
+        val start = out.controls.getValue(ControlId.BTN_START)
+        assertTrue(sel.touchRectDp.centerX < menu.touchRectDp.centerX)
+        assertTrue(menu.touchRectDp.centerX < start.touchRectDp.centerX)
     }
 
     private fun gapBetween(a: PlacedControl, b: PlacedControl): Float {

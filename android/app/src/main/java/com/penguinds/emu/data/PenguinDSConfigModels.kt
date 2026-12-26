@@ -50,18 +50,6 @@ enum class FrameSkipMode(val nativeCode: Int) {
     }
 }
 
-object FastForwardSpeed {
-    val options = listOf(50, 150, 200, 300, 400, 0)
-
-    fun normalize(value: Int): Int = when (value) {
-        0, 50, 150, 200, 300, 400 -> value
-        2 -> 200
-        3 -> 300
-        4 -> 400
-        else -> 200
-    }
-}
-
 enum class FpsCounterPosition {
     TOP_LEFT,
     TOP_RIGHT,
@@ -118,6 +106,11 @@ enum class TouchControlsLayout {
     SPACED,
 }
 
+enum class ControllerSkin {
+    DARK,
+    WHITE,
+}
+
 enum class ScreenArrangement {
     NATURAL,
     VERTICAL,
@@ -169,11 +162,9 @@ data class TouchLayoutProfile(
         ControlId.BTN_A,
         ControlId.BTN_L,
         ControlId.BTN_R,
+        ControlId.BTN_MENU,
         ControlId.BTN_START,
         ControlId.BTN_SELECT,
-        ControlId.BTN_PAUSE,
-        ControlId.BTN_FAST_FORWARD,
-        ControlId.BTN_SWAP_SCREENS,
     ),
     val hiddenControls: Set<ControlId> = emptySet(),
     val portraitPlacements: Map<ControlId, CustomControlPlacement> = emptyMap(),
@@ -190,11 +181,9 @@ data class TouchLayoutProfile(
             ControlId.BTN_A,
             ControlId.BTN_L,
             ControlId.BTN_R,
+            ControlId.BTN_MENU,
             ControlId.BTN_START,
             ControlId.BTN_SELECT,
-            ControlId.BTN_PAUSE,
-            ControlId.BTN_FAST_FORWARD,
-            ControlId.BTN_SWAP_SCREENS,
         )
         val CUSTOM_STARTER_COMPONENTS = DEFAULT_COMPONENTS
 
@@ -258,9 +247,6 @@ data class PenguinDSConfig(
     // General
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val receiveUpdates: Boolean = true,
-    val fastForwardMultiplier: Int = 200, // porcentaje; 0 = sin límite
-    val fastForwardFrameSkip: Boolean = true, // salto medido en avance rápido
-    val showFastForwardIndicator: Boolean = false,
     val sustainedPerformanceMode: Boolean = false,
 
     // ROMs
@@ -297,7 +283,7 @@ data class PenguinDSConfig(
     val videoFilter: VideoFilterMode = VideoFilterMode.LINEAR,
     val showFpsCounter: Boolean = false,
     val fpsPosition: FpsCounterPosition = FpsCounterPosition.TOP_LEFT,
-    val screenArrangement: ScreenArrangement = ScreenArrangement.NATURAL,
+    val screenArrangement: ScreenArrangement = ScreenArrangement.VERTICAL,
     val keepMainScreenTop: Boolean = false,
     val screenRotation: ScreenRotation = ScreenRotation.DEG_0,
     val screenSizing: ScreenSizing = ScreenSizing.EVEN,
@@ -317,6 +303,7 @@ data class PenguinDSConfig(
 
     // Entrada
     val touchLayout: TouchControlsLayout = TouchControlsLayout.STANDARD,
+    val controllerSkin: ControllerSkin = ControllerSkin.DARK,
     val touchOpacity: Float = 0.45f,
     val touchButtonScale: Float = 1f,
     val touchComponentScalesPortrait: Map<ControlId, Float> = emptyMap(),
@@ -326,7 +313,6 @@ data class PenguinDSConfig(
     val leftHandedMode: Boolean = false,
     val hideControlsWithGamepad: Boolean = true,
     val disableBackButton: Boolean = false,
-    val disableMenuButton: Boolean = false,
     val customPlacementsPortrait: Map<ControlId, CustomControlPlacement> = emptyMap(),
     val customPlacementsLandscape: Map<ControlId, CustomControlPlacement> = emptyMap(),
     val touchLayoutProfiles: List<TouchLayoutProfile> = listOf(TouchLayoutProfile.default()),
@@ -337,7 +323,7 @@ data class PenguinDSConfig(
     // Multijugador 100% offline (LAN / Wi-Fi 5 GHz / Hotspot local)
     val mpRole: MultiplayerRole = MultiplayerRole.SINGLE,
     val mpGuestCount: Int = 1,                  // selector libre exacto 1..7 (Host + N invitados = 2..8)
-    val mpNetProfile: MultiplayerNetProfile = MultiplayerNetProfile.LIGHT,
+    val mpNetProfile: MultiplayerNetProfile = MultiplayerNetProfile.HIGH_QUALITY,
     val mpDelegateAudioSpu: Boolean = false,
     val mpAdaptiveGuestSkip: Boolean = true,
     val mpAllowSaveTransfer: Boolean = true,
@@ -345,6 +331,15 @@ data class PenguinDSConfig(
     val mpLastHostIp: String = "",
     val mpLastRomUri: String? = null,
     val mpLastRomName: String? = null,
+    val mpCalibrationRecordJson: String? = null,
+    val mpDiagnosticsJson: String? = null,
+    val mpSessionEventsJsonl: String = "",
+
+    // Diagnostico y soporte (desactivado por defecto)
+    val diagnosticsEnabled: Boolean = false,
+    val diagnosticsFolderUri: String? = null,
+    val diagnosticsMaxDurationMinutes: Int = 15,
+    val diagnosticsMaxSizeMb: Int = 100,
 ) {
     fun withGameProfile(profile: GameProfile?): PenguinDSConfig {
         if (profile == null || profile.isEmpty()) return this
@@ -359,8 +354,6 @@ data class PenguinDSConfig(
         )
     }
     companion object {
-        const val FAST_FORWARD_ACTION = -1
-
         val DefaultKeyMappings: Map<Int, Int> = linkedMapOf(
             Buttons.UP to KeyEvent.KEYCODE_DPAD_UP,
             Buttons.DOWN to KeyEvent.KEYCODE_DPAD_DOWN,

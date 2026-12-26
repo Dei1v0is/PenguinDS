@@ -83,7 +83,7 @@ class CustomPlacementsAndSnapTest {
         val out = ControlsLayoutCalculator.compute(
             phoneInput.copy(
                 customPlacements = mapOf(
-                    ControlId.BTN_SWAP_SCREENS to CustomControlPlacement(
+                    ControlId.BTN_SELECT to CustomControlPlacement(
                         normalizedCenterX = 0.5f,
                         normalizedCenterY = 0.5f,
                         scale = 1.0f,
@@ -93,7 +93,7 @@ class CustomPlacementsAndSnapTest {
             ),
         )
         assertTrue(out.validationPassed)
-        assertFalse(out.controls.containsKey(ControlId.BTN_SWAP_SCREENS))
+        assertFalse(out.controls.containsKey(ControlId.BTN_SELECT))
         assertTrue(out.controls.containsKey(ControlId.DPAD))
     }
 
