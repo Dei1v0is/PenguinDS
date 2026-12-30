@@ -310,38 +310,106 @@ fun EmulatorScreen(
     var micPermissionPermanentlyDenied by remember(romUriString) { mutableStateOf(false) }
 
     val presentationState = remember { mutableStateOf<ExternalDisplayPresentation?>(null) }
-    DisposableEffect(context, started) {
-        val activity = context as? Activity
+    DisposableEffect(context, lifecycleOwner, started) {
+        val activity = context.findActivity()
         if (activity == null || !started) {
             onDispose { }
         } else {
             val displayManager = activity.getSystemService(DisplayManager::class.java)
-            fun updatePresentation() {
-                val display = displayManager?.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
-                    ?.firstOrNull()
-                if (presentationState.value?.display?.displayId == display?.displayId) return
-                presentationState.value?.dismiss()
+            var failedDisplayId: Int? = null
+            var isDisposed = false
+
+            fun clearPresentation() {
+                val existing = presentationState.value
                 presentationState.value = null
-                if (display != null) {
-                    try {
-                        presentationState.value = ExternalDisplayPresentation(activity, display).also { it.show() }
-                    } catch (error: WindowManager.InvalidDisplayException) {
-                        Log.w("PenguinDS", "Unable to show emulator on external display", error)
+                existing?.safeDismiss()
+            }
+
+            fun updatePresentation() {
+                if (isDisposed || activity.isFinishing || activity.isDestroyed) {
+                    clearPresentation()
+                    return
+                }
+                if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                    clearPresentation()
+                    return
+                }
+                val display = runCatching {
+                    displayManager?.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
+                        ?.firstOrNull { candidate ->
+                            ExternalDisplayPresentation.isUsableExternalDisplay(
+                                isValid = candidate.isValid,
+                                state = candidate.state,
+                                flags = candidate.flags,
+                                displayId = candidate.displayId,
+                            )
+                        }
+                }.getOrNull()
+
+                if (display == null) {
+                    failedDisplayId = null
+                    clearPresentation()
+                    return
+                }
+
+                val current = presentationState.value
+                if (current != null && current.display?.displayId == display.displayId && current.isShowing) {
+                    return
+                }
+                if (failedDisplayId == display.displayId) return
+
+                clearPresentation()
+                var created: ExternalDisplayPresentation? = null
+                try {
+                    created = ExternalDisplayPresentation(activity, display)
+                    created.setOnDismissListener {
+                        if (presentationState.value === created) {
+                            presentationState.value = null
+                        }
                     }
+                    created.show()
+                    presentationState.value = created
+                    failedDisplayId = null
+                } catch (error: RuntimeException) {
+                    failedDisplayId = display.displayId
+                    created?.safeDismiss()
+                    presentationState.value = null
+                    Log.w("PenguinDS", "Unable to show emulator on external display", error)
                 }
             }
 
             val listener = object : DisplayManager.DisplayListener {
-                override fun onDisplayAdded(displayId: Int) = updatePresentation()
-                override fun onDisplayRemoved(displayId: Int) = updatePresentation()
+                override fun onDisplayAdded(displayId: Int) {
+                    if (failedDisplayId == displayId) failedDisplayId = null
+                    updatePresentation()
+                }
+                override fun onDisplayRemoved(displayId: Int) {
+                    if (failedDisplayId == displayId) failedDisplayId = null
+                    updatePresentation()
+                }
                 override fun onDisplayChanged(displayId: Int) = updatePresentation()
             }
-            displayManager?.registerDisplayListener(listener, Handler(Looper.getMainLooper()))
+            val lifecycleObserver = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_START,
+                    Lifecycle.Event.ON_RESUME,
+                    -> updatePresentation()
+                    Lifecycle.Event.ON_STOP,
+                    Lifecycle.Event.ON_DESTROY,
+                    -> clearPresentation()
+                    else -> Unit
+                }
+            }
+            runCatching {
+                displayManager?.registerDisplayListener(listener, Handler(Looper.getMainLooper()))
+            }
+            lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
             updatePresentation()
             onDispose {
-                displayManager?.unregisterDisplayListener(listener)
-                presentationState.value?.dismiss()
-                presentationState.value = null
+                isDisposed = true
+                lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
+                runCatching { displayManager?.unregisterDisplayListener(listener) }
+                clearPresentation()
             }
         }
     }
@@ -351,9 +419,13 @@ fun EmulatorScreen(
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
                 val activePresentation = presentationState.value
-                if (activePresentation != null) {
-                    val pixels = withContext(Dispatchers.IO) { currentBridge.captureScreenshot() }
-                    pixels?.let { activePresentation.updateFrame(it) }
+                if (activePresentation != null && activePresentation.isShowing) {
+                    val pixels = withContext(Dispatchers.IO) {
+                        runCatching { currentBridge.captureScreenshot() }.getOrNull()
+                    }
+                    if (pixels != null && presentationState.value === activePresentation && activePresentation.isShowing) {
+                        activePresentation.updateFrame(pixels)
+                    }
                 }
                 delay(250)
             }
