@@ -75,6 +75,8 @@ private:
     static void WorkerLoop(std::shared_ptr<State> state);
     static bool OpenStreamLocked(const std::shared_ptr<State>& state, bool forceOpenSles);
     static int16_t ProcessSample(State& state, int16_t raw) noexcept;
+    static void UpdateDspRate(State& state, int sampleRate) noexcept;
+    static void ResetDspState(State& state) noexcept;
 
     std::shared_ptr<State> state_;
 };

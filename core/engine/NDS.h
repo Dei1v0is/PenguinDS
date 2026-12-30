@@ -239,6 +239,7 @@ enum
 
 class SPU;
 class SPIHost;
+class WMConsole;
 class RTC;
 class Wifi;
 
@@ -295,6 +296,7 @@ protected:
     bool ARM9BIOSNative;
     bool ARM7BIOSNative;
 public: // TODO: Encapsulate the rest of these members
+    friend class WMConsole;
     u16 ARM7BIOSProt;
 
     u8* MainRAM;

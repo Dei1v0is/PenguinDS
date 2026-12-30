@@ -272,10 +272,12 @@ data class PenguinDSConfig(
     val syncRtc: Boolean = true,
 
     // Video
+    val hardware3D: Boolean = true,
     val threadedRender: Boolean = true,
     val edgeMarkingEnabled: Boolean = true,
     val depth16Bit: Boolean = false,
     val lowBandwidthRgb565: Boolean = false,
+    val useVulkan: Boolean = false,
     val adaptivePerformance: Boolean = false,
     val frameSkipMode: FrameSkipMode = FrameSkipMode.NONE,
     val maxConsecutiveFrameSkips: Int = 0,
@@ -320,26 +322,16 @@ data class PenguinDSConfig(
     val keyMappings: Map<Int, Int> = DefaultKeyMappings,
     val gameProfiles: Map<String, GameProfile> = emptyMap(),
 
-    // Multijugador 100% offline (LAN / Wi-Fi 5 GHz / Hotspot local)
-    val mpRole: MultiplayerRole = MultiplayerRole.SINGLE,
-    val mpGuestCount: Int = 1,                  // selector libre exacto 1..7 (Host + N invitados = 2..8)
-    val mpNetProfile: MultiplayerNetProfile = MultiplayerNetProfile.HIGH_QUALITY,
-    val mpDelegateAudioSpu: Boolean = false,
-    val mpAdaptiveGuestSkip: Boolean = true,
-    val mpAllowSaveTransfer: Boolean = true,
-    val mpWantSaveOnLeave: Boolean = true,
-    val mpLastHostIp: String = "",
+    // Multijugador Local (P2P)
     val mpLastRomUri: String? = null,
     val mpLastRomName: String? = null,
-    val mpCalibrationRecordJson: String? = null,
-    val mpDiagnosticsJson: String? = null,
-    val mpSessionEventsJsonl: String = "",
 
     // Diagnostico y soporte (desactivado por defecto)
     val diagnosticsEnabled: Boolean = false,
     val diagnosticsFolderUri: String? = null,
     val diagnosticsMaxDurationMinutes: Int = 15,
     val diagnosticsMaxSizeMb: Int = 100,
+    val diagnosticsIncludeGameName: Boolean = true,
 ) {
     fun withGameProfile(profile: GameProfile?): PenguinDSConfig {
         if (profile == null || profile.isEmpty()) return this

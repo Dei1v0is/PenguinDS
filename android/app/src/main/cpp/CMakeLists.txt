@@ -33,6 +33,7 @@ add_library(penguinds_android SHARED
     jni_bridge.cpp
     audio_oboe.cpp
     gl_renderer.cpp
+    vk_renderer.cpp
     ScreenLayout.cpp
     diagnostics_native.cpp
 )
@@ -47,5 +48,4 @@ target_link_libraries(penguinds_android PRIVATE
     android
     dl
     log
-    mediandk
 )

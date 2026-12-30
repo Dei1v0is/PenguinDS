@@ -47,8 +47,14 @@ detect_architecture("__arm__" ARM)
 detect_architecture("__aarch64__" ARM64)
 
 # --- Opciones del motor ------------------------------------------------------
-# Solo queremos la libreria 'core' (sin Qt/SDL). El renderer 3D es SoftRenderer.
+# Solo queremos la libreria 'core' (sin Qt/SDL). En Android habilitamos GPU3D por OpenGL ES 3.0
+# con respaldo automatico a SoftRenderer3D si EGL/GLES3 no esta disponible.
 set(ENABLE_JIT_PROFILING OFF CACHE BOOL "" FORCE)
+if(ANDROID)
+    set(ENABLE_GLES3_3D ON CACHE BOOL "" FORCE)
+else()
+    set(ENABLE_GLES3_3D OFF CACHE BOOL "" FORCE)
+endif()
 
 cmake_policy(SET CMP0069 NEW)
 set(CMAKE_POLICY_DEFAULT_CMP0069 NEW)
@@ -107,22 +113,23 @@ if(GIT_FOUND)
     endif()
 endif()
 
+add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/third_party/enet" "${CMAKE_CURRENT_BINARY_DIR}/enet" EXCLUDE_FROM_ALL)
+
 # --- Nuestra libreria -------------------------------------------------------
 add_library(penguinds_core STATIC
     src/Emulator.cpp
     src/Platform.cpp
-    src/OfflineProtocol.cpp
-    src/MediaCodec.cpp
     src/HardwareProfile.cpp
-    src/HardwareVideo.cpp
-    src/Capacity.cpp
-    src/Benchmark.cpp
-    src/NiFiHub.cpp
-    src/OfflineMultiplayer.cpp
+    src/P2PMultiplayer.cpp
+    third_party/p2p_wifi/LAN.cpp
+    third_party/p2p_wifi/WMService.cpp
+    third_party/p2p_wifi/infra_stack.cpp
 )
 target_compile_definitions(penguinds_core PUBLIC
     PENGUINDS_CORE_VERSION="${PENGUINDS_CORE_VERSION}"
     PENGUINDS_CORE_COMMIT="${PENGUINDS_CORE_COMMIT}"
+    SEEDLESS_APP_BUILD=1
+    SEEDLESS_INFRA_USE_PLATFORM_LOG=1
 )
 if(ANDROID)
     if(ANDROID_ABI STREQUAL "arm64-v8a")
@@ -131,9 +138,9 @@ if(ANDROID)
         target_compile_definitions(penguinds_core PUBLIC PENGUINDS_ARCH_ARM32=1)
     endif()
 endif()
-target_include_directories(penguinds_core PUBLIC include)
+target_include_directories(penguinds_core PUBLIC include PRIVATE third_party/p2p_wifi engine)
 target_compile_features(penguinds_core PUBLIC cxx_std_17)
-target_link_libraries(penguinds_core PUBLIC core)   # 'core' = motor en core/engine
+target_link_libraries(penguinds_core PUBLIC core seedless_enet)   # 'core' = motor en core/engine
 set_target_properties(penguinds_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 if(ANDROID)
@@ -147,7 +154,4 @@ endif()
 if(NOT ANDROID AND PENGUINDS_BUILD_TESTS)
     add_executable(penguinds_headless tests/headless_main.cpp)
     target_link_libraries(penguinds_headless PRIVATE penguinds_core)
-
-    add_executable(penguinds_capacity_tests tests/capacity_tests.cpp)
-    target_link_libraries(penguinds_capacity_tests PRIVATE penguinds_core)
 endif()

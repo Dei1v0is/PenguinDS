@@ -4,6 +4,7 @@ data class DiagnosticsLimits(
     val maxDurationMinutes: Int = DEFAULT_MAX_DURATION_MIN, // 0 = sin limite (con tope duro de tamano)
     val maxSizeMb: Int = DEFAULT_MAX_SIZE_MB,
     val sampleIntervalMs: Long = DEFAULT_SAMPLE_INTERVAL_MS,
+    val includeGameName: Boolean = true,
 ) {
     val maxDurationMs: Long
         get() = if (maxDurationMinutes <= 0) Long.MAX_VALUE else maxDurationMinutes.coerceAtMost(HARD_MAX_DURATION_MIN) * 60_000L
@@ -22,7 +23,7 @@ data class DiagnosticsLimits(
         const val MAX_SESSION_FILE_ROTATE_BYTES = 8L * 1024L * 1024L
         const val MAX_EXPORT_ZIP_BYTES = 256L * 1024L * 1024L
         val DURATION_PRESETS_MIN = listOf(5, 15, 30, 60, 0)
-        val SIZE_PRESETS_MB = listOf(50, 100, 250)
+        val SIZE_PRESETS_MB = listOf(50, 100, 250, 500)
     }
 }
 
@@ -40,6 +41,7 @@ data class DiagnosticsSessionMeta(
     val startUtcIso: String,
     val startMonoMs: Long,
     val romIdHash: String = "",
+    val gameName: String = "",
     val biosPresent: Boolean = false,
     val backend: String = "software+gles3",
     val jitEnabled: Boolean = false,
@@ -64,4 +66,6 @@ data class DiagnosticsStatus(
     val pendingCrashImportedCount: Int = 0,
     val availableFreeBytes: Long = -1L,
     val hasActivePackage: Boolean = false,
+    val activeGameName: String = "",
+    val lastGameName: String = "",
 )

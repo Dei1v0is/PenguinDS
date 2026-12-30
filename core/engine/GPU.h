@@ -294,6 +294,7 @@ public:
         {
             *(T*)&VRAM[bank][addr] = val;
             VRAMDirty[bank][addr / VRAMDirtyGranularity] = true;
+            VRAMDirtyBankMask |= (1u << bank);
         }
     }
 
@@ -326,36 +327,43 @@ public:
         if (mask & (1<<0))
         {
             VRAMDirty[0][(addr & 0x1FFFF) / VRAMDirtyGranularity] = true;
+            VRAMDirtyBankMask |= (1u << 0);
             *(T*)&VRAM_A[addr & 0x1FFFF] = val;
         }
         if (mask & (1<<1))
         {
             VRAMDirty[1][(addr & 0x1FFFF) / VRAMDirtyGranularity] = true;
+            VRAMDirtyBankMask |= (1u << 1);
             *(T*)&VRAM_B[addr & 0x1FFFF] = val;
         }
         if (mask & (1<<2))
         {
             VRAMDirty[2][(addr & 0x1FFFF) / VRAMDirtyGranularity] = true;
+            VRAMDirtyBankMask |= (1u << 2);
             *(T*)&VRAM_C[addr & 0x1FFFF] = val;
         }
         if (mask & (1<<3))
         {
             VRAMDirty[3][(addr & 0x1FFFF) / VRAMDirtyGranularity] = true;
+            VRAMDirtyBankMask |= (1u << 3);
             *(T*)&VRAM_D[addr & 0x1FFFF] = val;
         }
         if (mask & (1<<4))
         {
             VRAMDirty[4][(addr & 0xFFFF) / VRAMDirtyGranularity] = true;
+            VRAMDirtyBankMask |= (1u << 4);
             *(T*)&VRAM_E[addr & 0xFFFF] = val;
         }
         if (mask & (1<<5))
         {
             VRAMDirty[5][(addr & 0x3FFF) / VRAMDirtyGranularity] = true;
+            VRAMDirtyBankMask |= (1u << 5);
             *(T*)&VRAM_F[addr & 0x3FFF] = val;
         }
         if (mask & (1<<6))
         {
             VRAMDirty[6][(addr & 0x3FFF) / VRAMDirtyGranularity] = true;
+            VRAMDirtyBankMask |= (1u << 6);
             *(T*)&VRAM_G[addr & 0x3FFF] = val;
         }
     }
@@ -387,26 +395,31 @@ public:
         if (mask & (1<<0))
         {
             VRAMDirty[0][(addr & 0x1FFFF) / VRAMDirtyGranularity] = true;
+            VRAMDirtyBankMask |= (1u << 0);
             *(T*)&VRAM_A[addr & 0x1FFFF] = val;
         }
         if (mask & (1<<1))
         {
             VRAMDirty[1][(addr & 0x1FFFF) / VRAMDirtyGranularity] = true;
+            VRAMDirtyBankMask |= (1u << 1);
             *(T*)&VRAM_B[addr & 0x1FFFF] = val;
         }
         if (mask & (1<<4))
         {
             VRAMDirty[4][(addr & 0xFFFF) / VRAMDirtyGranularity] = true;
+            VRAMDirtyBankMask |= (1u << 4);
             *(T*)&VRAM_E[addr & 0xFFFF] = val;
         }
         if (mask & (1<<5))
         {
             VRAMDirty[5][(addr & 0x3FFF) / VRAMDirtyGranularity] = true;
+            VRAMDirtyBankMask |= (1u << 5);
             *(T*)&VRAM_F[addr & 0x3FFF] = val;
         }
         if (mask & (1<<6))
         {
             VRAMDirty[6][(addr & 0x3FFF) / VRAMDirtyGranularity] = true;
+            VRAMDirtyBankMask |= (1u << 6);
             *(T*)&VRAM_G[addr & 0x3FFF] = val;
         }
     }
@@ -436,16 +449,19 @@ public:
         if (mask & (1<<2))
         {
             VRAMDirty[2][(addr & 0x1FFFF) / VRAMDirtyGranularity] = true;
+            VRAMDirtyBankMask |= (1u << 2);
             *(T*)&VRAM_C[addr & 0x1FFFF] = val;
         }
         if (mask & (1<<7))
         {
             VRAMDirty[7][(addr & 0x7FFF) / VRAMDirtyGranularity] = true;
+            VRAMDirtyBankMask |= (1u << 7);
             *(T*)&VRAM_H[addr & 0x7FFF] = val;
         }
         if (mask & (1<<8))
         {
             VRAMDirty[8][(addr & 0x3FFF) / VRAMDirtyGranularity] = true;
+            VRAMDirtyBankMask |= (1u << 8);
             *(T*)&VRAM_I[addr & 0x3FFF] = val;
         }
     }
@@ -474,11 +490,13 @@ public:
         if (mask & (1<<3))
         {
             VRAMDirty[3][(addr & 0x1FFFF) / VRAMDirtyGranularity] = true;
+            VRAMDirtyBankMask |= (1u << 3);
             *(T*)&VRAM_D[addr & 0x1FFFF] = val;
         }
         if (mask & (1<<8))
         {
             VRAMDirty[8][(addr & 0x3FFF) / VRAMDirtyGranularity] = true;
+            VRAMDirtyBankMask |= (1u << 8);
             *(T*)&VRAM_I[addr & 0x3FFF] = val;
         }
     }
@@ -557,12 +575,43 @@ public:
         return *(T*)&Palette[addr & 0x7FF];
     }
 
+    static inline u32 Color15ToRGB6(u16 color) noexcept
+    {
+        const u32 r = (color & 0x001Fu) << 1;
+        const u32 g = ((color & 0x03E0u) >> 4) | ((color & 0x8000u) >> 15);
+        const u32 b = (color & 0x7C00u) >> 9;
+        return r | (g << 8) | (b << 16);
+    }
+
     template<typename T>
     void WritePalette(u32 addr, T val)
     {
         addr &= 0x7FF;
 
-        *(T*)&Palette[addr] = val;
+        if constexpr (sizeof(T) == 4)
+        {
+            const u32 alignedAddr = addr & ~3u;
+            const u32 v32 = static_cast<u32>(val);
+            memcpy(&Palette[alignedAddr], &v32, sizeof(v32));
+            const u32 idx = alignedAddr >> 1;
+            PaletteRGB6[idx] = Color15ToRGB6(static_cast<u16>(v32 & 0xFFFFu));
+            PaletteRGB6[idx + 1] = Color15ToRGB6(static_cast<u16>(v32 >> 16));
+        }
+        else if constexpr (sizeof(T) == 2)
+        {
+            const u32 alignedAddr = addr & ~1u;
+            const u16 v16 = static_cast<u16>(val);
+            memcpy(&Palette[alignedAddr], &v16, sizeof(v16));
+            PaletteRGB6[alignedAddr >> 1] = Color15ToRGB6(v16);
+        }
+        else
+        {
+            memcpy(&Palette[addr], &val, sizeof(val));
+            const u32 alignedAddr = addr & ~1u;
+            u16 v16 = 0;
+            memcpy(&v16, &Palette[alignedAddr], sizeof(v16));
+            PaletteRGB6[alignedAddr >> 1] = Color15ToRGB6(v16);
+        }
         if (addr & 0x3FE)
             PaletteDirty |= 1 << (addr / VRAMDirtyGranularity);
         else
@@ -648,6 +697,7 @@ public:
     bool CaptureEnable;
 
     alignas(u64) u8 Palette[2*1024] {};
+    alignas(16) u32 PaletteRGB6[1024] {};
     alignas(u64) u8 OAM[2*1024] {};
 
     alignas(u64) u8 VRAM_A[128*1024] {};
@@ -689,6 +739,7 @@ public:
     melonDS::GPU3D GPU3D;
 
     NonStupidBitField<128*1024/VRAMDirtyGranularity> VRAMDirty[9] {};
+    u16 VRAMDirtyBankMask = 0;
     VRAMTrackingSet<512*1024, 16*1024> VRAMDirty_ABG {};
     VRAMTrackingSet<256*1024, 16*1024> VRAMDirty_AOBJ {};
     VRAMTrackingSet<128*1024, 16*1024> VRAMDirty_BBG {};
@@ -858,11 +909,15 @@ struct RendererSettings
     size_t TextureCacheMaxEntries = 4096;
     size_t TextureCacheRecycleMaxEntries = 32;
 
-    // Allow splitting heavy 3D frames across an extra band worker thread (safe on >=4 fast cores).
+    // Allow splitting heavy 3D frames across extra band worker threads (2..4 total bands).
     bool AllowParallelBands = false;
+    int MaxParallelBands = 2;
 
     // Disable optional blending/master-brightness post-processing for headless guest instances.
     bool DisablePostProcess = false;
+
+    // Use OpenGL ES 3.0 hardware 3D renderer (with automatic SoftRenderer3D fallback).
+    bool Hardware3D = false;
 };
 
 class Renderer

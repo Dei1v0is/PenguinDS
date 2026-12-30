@@ -60,6 +60,7 @@ public:
     template <u32 num, int region>
     void CheckAndInvalidate(u32 addr) noexcept
     {
+        if (!LookupTablesAllocated || !CodeMemRegions[region]) return;
         u32 localAddr = Memory.LocaliseAddress(region, num, addr);
         if (CodeMemRegions[region][(localAddr & 0x7FFFFFF) / 512].Code & (1 << ((localAddr & 0x1FF) / 16)))
             InvalidateByAddr(localAddr);
@@ -164,7 +165,18 @@ public:
 }
 
 // Defined in assembly
+#if defined(__aarch64__)
+extern "C" void ARM_DispatchLoop(
+    melonDS::ARM* cpu,
+    melonDS::JitBlockEntry entry,
+    melonDS::u64* tsPtr,
+    melonDS::u64* targetPtr,
+    const melonDS::u8* codeBase,
+    void* fastMemBase
+);
+#else
 extern "C" void ARM_Dispatch(melonDS::ARM* cpu, melonDS::JitBlockEntry entry);
+#endif
 #else
 namespace melonDS
 {

@@ -113,6 +113,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.penguinds.emu.R
 import com.penguinds.emu.data.AppPreferences
 import com.penguinds.emu.data.ControlLayoutOrientation
+import com.penguinds.emu.data.ScreenArrangement
 import com.penguinds.emu.data.TouchLayoutProfile
 import com.penguinds.emu.data.TouchControlsLayout
 import com.penguinds.emu.ControlsView
@@ -129,6 +130,7 @@ import com.penguinds.emu.ui.emulator.layout.LayoutRect
 import com.penguinds.emu.ui.settings.SettingsViewModel
 import com.penguinds.emu.ui.theme.PenguinDSActionDialog
 import com.penguinds.emu.ui.theme.PenguinDSDestructiveConfirmDialog
+import com.penguinds.emu.ui.theme.PenguinDSDialogButtonRow
 import com.penguinds.emu.ui.theme.PenguinDSDimens
 import com.penguinds.emu.ui.theme.PenguinDSModalDialog
 import com.penguinds.emu.ui.theme.PenguinDSPrimaryButton
@@ -250,7 +252,7 @@ fun LayoutEditorScreen(
     }
     DisposableEffect(activity) {
         onDispose {
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
 
@@ -345,6 +347,11 @@ fun LayoutEditorScreen(
                         it.id == targetId || (draftId != TouchLayoutProfile.DEFAULT_ID && it.id == draftId)
                     } + editedProfile
                     nextProfiles to targetId
+                }
+                when (editedProfile.orientation) {
+                    ControlLayoutOrientation.PORTRAIT -> viewModel.setScreenArrangement(ScreenArrangement.VERTICAL)
+                    ControlLayoutOrientation.LANDSCAPE -> viewModel.setScreenArrangement(ScreenArrangement.HORIZONTAL)
+                    ControlLayoutOrientation.FOLLOW_SYSTEM -> Unit
                 }
                 showSaveDialog = false
                 showReplaceDialog = false
@@ -637,9 +644,15 @@ private fun LayoutCanvas(
     val currentOnDeselectControl by rememberUpdatedState(onDeselectControl)
     val currentOnPlacementChange by rememberUpdatedState(onPlacementChange)
     val currentOnLayoutComputed by rememberUpdatedState(onLayoutComputed)
-    // Permitimos usar también la barra de estado y de navegación en vertical y horizontal
-    // (sin franja vacía en los bordes); solo conservamos gestos laterales para exclusión táctil.
-    val systemInsets = EdgeInsetsPx()
+    // Respetar el mismo recorte de pantalla (cutout) que GameLayout para que las
+    // posiciones guardadas en el editor coincidan exactamente al iniciar una ROM.
+    val cutoutInsets = WindowInsets.displayCutout
+    val systemInsets = EdgeInsetsPx(
+        left = cutoutInsets.getLeft(density, layoutDirection),
+        top = cutoutInsets.getTop(density),
+        right = cutoutInsets.getRight(density, layoutDirection),
+        bottom = cutoutInsets.getBottom(density),
+    )
     val sysGesturesInsets = WindowInsets.systemGestures
     val gestureEdgeInsets = EdgeInsetsPx(
         left = sysGesturesInsets.getLeft(density, layoutDirection),
@@ -1113,24 +1126,14 @@ private fun LayoutSaveNameDialog(
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
-            ) {
-                PenguinDSSecondaryButton(
-                    text = stringResource(R.string.action_cancel),
-                    onClick = onDismiss,
-                    enabled = !saving,
-                    outlined = true,
-                    modifier = Modifier.weight(1f),
-                )
-                PenguinDSPrimaryButton(
-                    text = stringResource(R.string.action_save),
-                    onClick = onSave,
-                    enabled = isValid && !saving,
-                    modifier = Modifier.weight(1f),
-                )
-            }
+            PenguinDSDialogButtonRow(
+                cancelLabel = stringResource(R.string.action_cancel),
+                confirmLabel = stringResource(R.string.action_save),
+                cancelEnabled = !saving,
+                confirmEnabled = isValid && !saving,
+                onCancel = onDismiss,
+                onConfirm = onSave,
+            )
         }
     }
 }
@@ -1154,24 +1157,14 @@ private fun LayoutReplaceConfirmationDialog(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
-            ) {
-                PenguinDSSecondaryButton(
-                    text = stringResource(R.string.action_cancel),
-                    onClick = onDismiss,
-                    enabled = !saving,
-                    outlined = true,
-                    modifier = Modifier.weight(1f),
-                )
-                PenguinDSPrimaryButton(
-                    text = stringResource(R.string.layout_editor_replace_action),
-                    onClick = onConfirm,
-                    enabled = !saving,
-                    modifier = Modifier.weight(1f),
-                )
-            }
+            PenguinDSDialogButtonRow(
+                cancelLabel = stringResource(R.string.action_cancel),
+                confirmLabel = stringResource(R.string.layout_editor_replace_action),
+                cancelEnabled = !saving,
+                confirmEnabled = !saving,
+                onCancel = onDismiss,
+                onConfirm = onConfirm,
+            )
         }
     }
 }
@@ -1464,30 +1457,20 @@ private fun LayoutPropertiesFlowDialog(
             }
 
             if (page == LayoutPropertiesPage.MAIN) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
-                ) {
-                    PenguinDSSecondaryButton(
-                        text = stringResource(R.string.action_cancel),
-                        onClick = {
-                            restoreDragVisuals()
-                            onDismiss()
-                        },
-                        enabled = true,
-                        outlined = true,
-                        modifier = Modifier.weight(1f).testTag("layout-editor-properties-cancel"),
-                    )
-                    PenguinDSPrimaryButton(
-                        text = stringResource(R.string.action_accept),
-                        onClick = {
-                            restoreDragVisuals()
-                            onSave(profile)
-                        },
-                        enabled = true,
-                        modifier = Modifier.weight(1f).testTag("layout-editor-properties-accept"),
-                    )
-                }
+                PenguinDSDialogButtonRow(
+                    cancelLabel = stringResource(R.string.action_cancel),
+                    confirmLabel = stringResource(R.string.action_accept),
+                    onCancel = {
+                        restoreDragVisuals()
+                        onDismiss()
+                    },
+                    onConfirm = {
+                        restoreDragVisuals()
+                        onSave(profile)
+                    },
+                    cancelModifier = Modifier.testTag("layout-editor-properties-cancel"),
+                    confirmModifier = Modifier.testTag("layout-editor-properties-accept"),
+                )
             } else {
                 PenguinDSSecondaryButton(
                     text = stringResource(R.string.layout_editor_return),

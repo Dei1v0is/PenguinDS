@@ -1,61 +1,90 @@
 package com.penguinds.emu.ui.settings
 
-import android.content.Intent
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.documentfile.provider.DocumentFile
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.penguinds.emu.R
-import com.penguinds.emu.data.ClientStatusSnapshot
-import com.penguinds.emu.data.DiscoveredRoomInfo
+import com.penguinds.emu.data.DsMultiplayerCatalog
+import com.penguinds.emu.data.DsMultiplayerSupport
 import com.penguinds.emu.data.HardwareSummary
-import com.penguinds.emu.data.HostStatusSnapshot
-import com.penguinds.emu.data.MultiplayerJsonParser
 import com.penguinds.emu.data.MultiplayerPlatformHelper
-import com.penguinds.emu.data.MultiplayerRole
+import com.penguinds.emu.data.P2PJsonParser
+import com.penguinds.emu.data.P2PPlayerSnapshot
+import com.penguinds.emu.data.P2PSnapshot
 import com.penguinds.emu.data.PenguinDSConfig
+import com.penguinds.emu.data.RomEntry
+import com.penguinds.emu.ui.romlist.RomIcon
+import com.penguinds.emu.ui.romlist.RomListUiState
+import com.penguinds.emu.ui.romlist.RomListViewModel
 import com.penguinds.emu.ui.theme.PenguinDSActionDialog
 import com.penguinds.emu.ui.theme.PenguinDSBadge
 import com.penguinds.emu.ui.theme.PenguinDSBadgeTone
 import com.penguinds.emu.ui.theme.PenguinDSCard
+import com.penguinds.emu.ui.theme.PenguinDSCardShape
 import com.penguinds.emu.ui.theme.PenguinDSDestructiveButton
+import com.penguinds.emu.ui.theme.PenguinDSDialogButtonRow
 import com.penguinds.emu.ui.theme.PenguinDSDimens
 import com.penguinds.emu.ui.theme.PenguinDSListRow
 import com.penguinds.emu.ui.theme.PenguinDSMaxWidthContainer
+import com.penguinds.emu.ui.theme.PenguinDSModalDialog
 import com.penguinds.emu.ui.theme.PenguinDSPrimaryButton
 import com.penguinds.emu.ui.theme.PenguinDSSecondaryButton
 import com.penguinds.emu.ui.theme.PenguinDSSpacing
+import com.penguinds.emu.ui.theme.PenguinDSTheme
+import java.io.File
 import kotlinx.coroutines.Dispatchers
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -64,8 +93,9 @@ import kotlinx.coroutines.withContext
 fun MultiplayerSettingsScreen(
     config: PenguinDSConfig,
     viewModel: SettingsViewModel,
-    onLaunchHostRoom: (romUri: String, romName: String) -> Unit,
-    onLaunchClientSession: (hostIp: String, roomId: Long) -> Unit,
+    onLaunchP2PGame: (romUri: String, romName: String) -> Unit = { _, _ -> },
+    onLaunchFirmware: () -> Unit = {},
+    romListViewModel: RomListViewModel? = null,
     onNavigateBack: () -> Unit,
 ) {
     SettingsScaffold(
@@ -76,72 +106,69 @@ fun MultiplayerSettingsScreen(
             contentPadding = settingsContentPadding(innerPadding),
             config = config,
             viewModel = viewModel,
-            onLaunchHostRoom = onLaunchHostRoom,
-            onLaunchClientSession = onLaunchClientSession,
+            romListViewModel = romListViewModel,
+            onLaunchP2PGame = onLaunchP2PGame,
+            onLaunchFirmware = onLaunchFirmware,
             modifier = Modifier.consumeWindowInsets(innerPadding),
         )
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MultiplayerSettingsPane(
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier,
     config: PenguinDSConfig = PenguinDSConfig(),
     viewModel: SettingsViewModel? = null,
-    onLaunchHostRoom: (romUri: String, romName: String) -> Unit = { _, _ -> },
-    onLaunchClientSession: (hostIp: String, roomId: Long) -> Unit = { _, _ -> },
+    romListViewModel: RomListViewModel? = null,
+    onLaunchP2PGame: (romUri: String, romName: String) -> Unit = { _, _ -> },
+    onLaunchFirmware: () -> Unit = {},
 ) {
-    val context = LocalContext.current
+    val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val bridge = viewModel?.getBridge()
+    val p2pBackendReady = (bridge != null && bridge.isAvailable)
+    val engineShortName = stringResource(id = R.string.mp_engine_short_melonds)
 
     var hwSummary by remember { mutableStateOf(HardwareSummary()) }
-    var hostStatus by remember { mutableStateOf(HostStatusSnapshot()) }
-    var clientStatus by remember { mutableStateOf(ClientStatusSnapshot()) }
-    var discoveredRooms by remember { mutableStateOf<List<DiscoveredRoomInfo>>(emptyList()) }
-    var isScanning by remember { mutableStateOf(false) }
-    var hasScanned by remember { mutableStateOf(false) }
+    var p2pSnap by remember { mutableStateOf(P2PSnapshot()) }
+    var p2pMaxPlayers by rememberSaveable { mutableIntStateOf(8) }
+    var p2pIsScanning by remember { mutableStateOf(false) }
+    var p2pHasScanned by remember { mutableStateOf(false) }
+    var p2pBusy by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf("") }
+    var showP2PRomPicker by remember { mutableStateOf(false) }
+    var showManualIpDialog by remember { mutableStateOf(false) }
+    var manualHostIp by rememberSaveable { mutableStateOf("") }
+    var showBiosRequiredDialog by remember { mutableStateOf(false) }
 
-    // El selector de multijugador solo expone Host y Cliente (sin afectar el modo individual).
-    val activeRole = if (config.mpRole == MultiplayerRole.CLIENT) {
-        MultiplayerRole.CLIENT
+    val biosStatus = if (viewModel != null) {
+        viewModel.biosStatus.collectAsStateWithLifecycle().value
     } else {
-        MultiplayerRole.HOST
+        null
     }
+    val firmwareLength = remember(config.useCustomBios, biosStatus) {
+        if (!config.useCustomBios || biosStatus?.isCompleteSet != true) 0L
+        else viewModel?.biosManager?.getFirmwarePathOrNull(true)?.let { File(it).length() } ?: 0L
+    }
+    val hasBootableFirmware = firmwareLength >= 0x40000L
 
-    val multicastLock = remember(context) { MultiplayerPlatformHelper.acquireMulticastLock(context) }
-    DisposableEffect(multicastLock) {
+    fun p2pReadSnapshotOrNull(): P2PSnapshot? = P2PJsonParser.parseSnapshotOrNull(
+        bridge?.p2pGetSnapshotJson().orEmpty(),
+    )
+
+    DisposableEffect(context) {
+        val multicastLock = MultiplayerPlatformHelper.acquireMulticastLock(context)
+        val wifiBound = MultiplayerPlatformHelper.acquireWifiNetworkBinding(context)
         onDispose {
-            runCatching {
-                if (multicastLock?.isHeld == true) multicastLock.release()
-            }
-        }
-    }
-
-    val romPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                )
-            }
-            val displayName = DocumentFile.fromSingleUri(context, uri)?.name
-                ?: uri.lastPathSegment?.substringAfterLast('/')
-                ?: "game.nds"
-            viewModel?.setMpLastRom(uri.toString(), displayName)
-            statusMessage = context.getString(R.string.mp_rom_selected, displayName)
+            if (wifiBound) MultiplayerPlatformHelper.releaseWifiNetworkBinding(context)
+            if (multicastLock != null) MultiplayerPlatformHelper.releaseMulticastLock()
         }
     }
 
     LaunchedEffect(viewModel) {
-        if (viewModel != null) {
-            hwSummary = viewModel.loadHardwareSummary()
-        }
+        if (viewModel != null) hwSummary = viewModel.loadHardwareSummary()
     }
 
     val mpLifecycleOwner = LocalLifecycleOwner.current
@@ -149,233 +176,306 @@ fun MultiplayerSettingsPane(
         if (bridge == null || !bridge.isAvailable) return@LaunchedEffect
         mpLifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
-                val h = withContext(Dispatchers.IO) {
-                    MultiplayerJsonParser.parseHostStatus(bridge.mpGetHostStatusJson())
+                val snap = withContext(Dispatchers.IO) { p2pReadSnapshotOrNull() }
+                if (snap != null) {
+                    p2pSnap = snap
                 }
-                val c = withContext(Dispatchers.IO) {
-                    MultiplayerJsonParser.parseClientStatus(bridge.mpGetClientStatusJson())
-                }
-                hostStatus = h
-                clientStatus = c
-                delay(600)
+                delay(500)
             }
         }
     }
 
-    LaunchedEffect(isScanning, bridge) {
-        if (!isScanning) return@LaunchedEffect
-        hasScanned = true
-        if (bridge == null || !bridge.isAvailable) {
-            isScanning = false
-            discoveredRooms = emptyList()
+    LaunchedEffect(p2pIsScanning, bridge) {
+        if (!p2pIsScanning) return@LaunchedEffect
+        p2pHasScanned = true
+        if (!p2pBackendReady) {
+            p2pIsScanning = false
             return@LaunchedEffect
         }
-        withContext(Dispatchers.IO) { bridge.mpStartDiscovery() }
-        var found: List<DiscoveredRoomInfo> = emptyList()
-        for (attempt in 0 until 6) {
-            delay(500)
-            found = withContext(Dispatchers.IO) {
-                MultiplayerJsonParser.parseDiscoveredRooms(bridge.mpGetDiscoveredRoomsJson())
-            }
-            discoveredRooms = found
-            if (found.isNotEmpty()) break
+        val rc = withContext(Dispatchers.IO) {
+            bridge?.p2pStartDiscovery() ?: -3
         }
-        isScanning = false
+        if (rc != 0) {
+            statusMessage = context.getString(R.string.mp_p2p_error_open)
+            p2pIsScanning = false
+            return@LaunchedEffect
+        }
+        for (attempt in 0 until 12) {
+            delay(500)
+            val snap = withContext(Dispatchers.IO) { p2pReadSnapshotOrNull() }
+            if (snap != null) {
+                p2pSnap = snap
+                if (snap.isRoomActive) break
+            }
+        }
+        p2pIsScanning = false
     }
 
-    val roleOptions = listOf(
-        MultiplayerRole.HOST to stringResource(id = R.string.mp_role_host),
-        MultiplayerRole.CLIENT to stringResource(id = R.string.mp_role_client),
-    )
+    val p2pCapacityOptions = (2..16).map { count ->
+        count to stringResource(id = R.string.mp_players_option, count)
+    }
+    val localUserName = config.firmwareUsername.ifBlank { "PenguinDS" }
+    val activeP2PPlayers = p2pSnap.players.filter { it.status in 1..3 }
 
-    val guestOptions = (1..7).map { count ->
-        count to stringResource(id = R.string.mp_players_option, count + 1)
+    fun joinRoomByAddress(hostIp: String) {
+        val targetIp = hostIp.trim()
+        if (targetIp.isBlank() || !p2pBackendReady) return
+        p2pBusy = true
+        p2pIsScanning = false
+        statusMessage = ""
+        scope.launch {
+            val rc = withContext(Dispatchers.IO) {
+                bridge?.p2pStartClient(localUserName, targetIp, 0L, 0L, 0) ?: -3
+            }
+            val snap = withContext(Dispatchers.IO) { p2pReadSnapshotOrNull() }
+            if (snap != null) p2pSnap = snap
+            if (rc == -5) {
+                statusMessage = context.getString(R.string.mp_p2p_version_mismatch)
+            } else if (rc != 0) {
+                statusMessage = snap?.error?.ifBlank { context.getString(R.string.mp_p2p_error_open) }
+                    ?: context.getString(R.string.mp_p2p_error_open)
+            }
+            p2pBusy = false
+        }
+    }
+
+    fun startHostRoom() {
+        if (!p2pBackendReady) return
+        p2pBusy = true
+        p2pIsScanning = false
+        statusMessage = ""
+        scope.launch {
+            val rc = withContext(Dispatchers.IO) {
+                val maxP = p2pMaxPlayers.coerceIn(2, 16)
+                bridge?.p2pStartHost(localUserName, maxP, 0L, 0L, 0) ?: -3
+            }
+            p2pReadSnapshotOrNull()?.let { p2pSnap = it }
+            if (rc != 0) statusMessage = context.getString(R.string.mp_p2p_error_open)
+            p2pBusy = false
+        }
+    }
+
+    fun stopActiveRoom() {
+        p2pBusy = true
+        statusMessage = ""
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                bridge?.p2pCancelConnect(true)
+                bridge?.p2pStop()
+            }
+            p2pReadSnapshotOrNull()?.let { p2pSnap = it }
+            p2pBusy = false
+        }
+    }
+
+    fun openDownloadPlayMenu() {
+        if (!hasBootableFirmware) showBiosRequiredDialog = true
+        else onLaunchFirmware()
     }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = contentPadding,
-        verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.lg),
+        verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.md),
     ) {
-        // 1. Informacion LAN offline compacta
-        item {
+        // 1. Local status hero card
+        item(key = "mp_local_status") {
             PenguinDSMaxWidthContainer {
-                PenguinDSCard {
+                val active = p2pSnap.isRoomActive
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = PenguinDSCardShape,
+                    color = if (active) {
+                        PenguinDSTheme.colors.accent.copy(alpha = 0.12f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerLow
+                    },
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (active) {
+                            PenguinDSTheme.colors.accent.copy(alpha = 0.45f)
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                        },
+                    ),
+                ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(
-                                horizontal = PenguinDSDimens.RowHorizontalPadding,
-                                vertical = PenguinDSSpacing.md,
-                            ),
-                        verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.xs),
+                            .padding(PenguinDSDimens.RowHorizontalPadding),
+                        verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
                     ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.xs),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (active) PenguinDSTheme.colors.accent
+                                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                        ),
+                                )
+                                Text(
+                                    text = when {
+                                        p2pSnap.isHost -> stringResource(
+                                            id = R.string.mp_p2p_room_active_host,
+                                            activeP2PPlayers.size,
+                                            p2pMaxPlayers.coerceIn(2, 16),
+                                        )
+                                        p2pSnap.isClient -> stringResource(
+                                            id = R.string.mp_p2p_room_active_client,
+                                            activeP2PPlayers.size,
+                                        )
+                                        else -> stringResource(id = R.string.mp_mode_local_title)
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(PenguinDSSpacing.xs))
+                            PenguinDSBadge(
+                                text = engineShortName,
+                                tone = PenguinDSBadgeTone.BRAND,
+                            )
+                        }
                         Text(
-                            text = stringResource(id = R.string.mp_offline_description_compact),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = stringResource(id = R.string.mp_local_ip_label, hwSummary.localIp.ifBlank { "-" }),
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            text = stringResource(id = R.string.mp_local_desc_compact),
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.xs),
+                            verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.xs),
+                        ) {
+                            InfoPill(label = "IP ${hwSummary.localIp.ifBlank { "-" }}")
+                            InfoPill(label = "UDP 7063/7064")
+                            if (p2pSnap.mac.isNotBlank() && p2pSnap.mac != "00:00:00:00:00:00") {
+                                InfoPill(label = "MAC ${p2pSnap.mac}")
+                            }
+                            if (p2pSnap.sentPackets > 0L || p2pSnap.receivedPackets > 0L) {
+                                InfoPill(
+                                    label = stringResource(
+                                        id = R.string.mp_p2p_packets_label,
+                                        p2pSnap.sentPackets,
+                                        p2pSnap.receivedPackets,
+                                    ),
+                                )
+                            }
+                        }
+                        when {
+                            p2pSnap.versionMismatch -> Text(
+                                text = stringResource(id = R.string.mp_p2p_version_mismatch),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                            p2pSnap.error.isNotBlank() -> Text(
+                                text = p2pSnap.error,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // 2. Rol de sesion (Host / Cliente)
-        item {
+        // 2. Room controls (Crear sala / Buscar en LAN)
+        item(key = "mp_local_actions") {
             PenguinDSMaxWidthContainer {
                 PenguinDSCard {
-                    PlainDropdownRow(
-                        title = stringResource(id = R.string.mp_section_role),
-                        options = roleOptions,
-                        selected = activeRole,
-                        showDivider = false,
-                        onSelect = { viewModel?.setMpRole(it) },
-                    )
-                }
-            }
-        }
-
-        // 3. Configuracion de Host y zona de clientes
-        if (activeRole == MultiplayerRole.HOST) {
-            item {
-                PenguinDSMaxWidthContainer {
-                    PenguinDSCard {
-                        SettingsSectionHeader(title = stringResource(id = R.string.mp_section_host_config))
-
-                        val guestCount = config.mpGuestCount.coerceIn(1, 7)
+                    if (!p2pSnap.isRoomActive) {
                         PlainDropdownRow(
-                            title = stringResource(id = R.string.mp_players_count_title),
-                            options = guestOptions,
-                            selected = guestCount,
-                            supportingText = stringResource(id = R.string.mp_players_count_hint),
+                            title = stringResource(id = R.string.mp_p2p_max_players),
+                            options = p2pCapacityOptions,
+                            selected = p2pMaxPlayers.coerceIn(2, 16),
                             showDivider = true,
-                            onSelect = { viewModel?.setMpGuestCount(it) },
+                            onSelect = { p2pMaxPlayers = it.coerceIn(2, 16) },
                         )
-
-                        SettingsClickItem(
-                            title = stringResource(id = R.string.mp_action_pick_rom),
-                            subtitle = if (!config.mpLastRomName.isNullOrBlank()) {
-                                config.mpLastRomName
-                            } else {
-                                stringResource(id = R.string.mp_rom_none)
-                            },
-                            showDivider = true,
-                            trailing = {
-                                PenguinDSBadge(
-                                    text = stringResource(id = R.string.mp_action_change),
-                                    tone = PenguinDSBadgeTone.NEUTRAL,
-                                )
-                            },
-                            onClick = { romPicker.launch(arrayOf("*/*")) },
-                        )
-
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(PenguinDSDimens.RowHorizontalPadding),
                             verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
                         ) {
-                            PenguinDSPrimaryButton(
-                                text = stringResource(id = R.string.mp_action_start_host),
-                                onClick = {
-                                    val uri = config.mpLastRomUri
-                                    val name = config.mpLastRomName
-                                    if (!uri.isNullOrBlank() && !name.isNullOrBlank()) {
-                                        onLaunchHostRoom(uri, name)
-                                    } else {
-                                        statusMessage = context.getString(R.string.mp_error_pick_rom_first)
-                                    }
-                                },
+                            Row(
                                 modifier = Modifier.fillMaxWidth(),
-                            )
-                            if (hostStatus.running) {
-                                PenguinDSDestructiveButton(
-                                    text = stringResource(id = R.string.mp_action_stop_host),
-                                    tonal = true,
-                                    onClick = {
-                                        scope.launch(Dispatchers.IO) { bridge?.mpStopHost() }
+                                horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                PenguinDSPrimaryButton(
+                                    text = stringResource(id = R.string.mp_p2p_create_room),
+                                    enabled = !p2pBusy && p2pBackendReady,
+                                    onClick = ::startHostRoom,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = PenguinDSDimens.MinTouchTarget),
+                                )
+                                PenguinDSSecondaryButton(
+                                    text = if (p2pIsScanning) {
+                                        stringResource(id = R.string.mp_scanning)
+                                    } else {
+                                        stringResource(id = R.string.mp_p2p_scan_rooms)
                                     },
-                                    modifier = Modifier.fillMaxWidth(),
+                                    outlined = true,
+                                    enabled = !p2pIsScanning && !p2pBusy && p2pBackendReady,
+                                    onClick = {
+                                        statusMessage = ""
+                                        p2pIsScanning = true
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = PenguinDSDimens.MinTouchTarget),
                                 )
                             }
-                        }
-                    }
-                }
-            }
-
-            // Zona visible de jugadores conectados en el Host
-            item {
-                PenguinDSMaxWidthContainer {
-                    PenguinDSCard {
-                        SettingsSectionHeader(title = stringResource(id = R.string.mp_section_host_players))
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(
-                                    start = PenguinDSDimens.RowHorizontalPadding,
-                                    end = PenguinDSDimens.RowHorizontalPadding,
-                                    bottom = PenguinDSSpacing.sm,
-                                ),
-                        ) {
-                            Text(
-                                text = if (hostStatus.running) {
-                                    stringResource(
-                                        id = R.string.mp_room_running,
-                                        hostStatus.localIp,
-                                        hostStatus.connectedGuests,
-                                        hostStatus.guestCount,
-                                    )
-                                } else {
-                                    stringResource(id = R.string.mp_room_idle)
+                            PenguinDSSecondaryButton(
+                                text = stringResource(id = R.string.mp_p2p_join_by_ip),
+                                outlined = true,
+                                enabled = !p2pBusy && p2pBackendReady,
+                                onClick = {
+                                    statusMessage = ""
+                                    showManualIpDialog = true
                                 },
-                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = PenguinDSDimens.MinTouchTarget),
                             )
                         }
-                        val slotCount = if (hostStatus.running && hostStatus.slots.isNotEmpty()) {
-                            hostStatus.slots.size
-                        } else {
-                            config.mpGuestCount.coerceIn(1, 7)
-                        }
-                        repeat(slotCount) { idx ->
-                            val slot = hostStatus.slots.getOrNull(idx)
-                            val isReady = slot?.ready == true
-                            val isConnecting = slot?.connected == true && !isReady
-                            val stateText = when {
-                                isReady -> stringResource(id = R.string.mp_slot_ready)
-                                isConnecting -> stringResource(id = R.string.mp_slot_connecting)
-                                else -> stringResource(id = R.string.mp_slot_waiting)
-                            }
-                            val badgeTone = when {
-                                isReady -> PenguinDSBadgeTone.SUCCESS
-                                isConnecting -> PenguinDSBadgeTone.WARNING
-                                else -> PenguinDSBadgeTone.NEUTRAL
-                            }
-                            val displayName = slot?.clientName
-                                ?.takeIf { it.isNotBlank() && slot.connected }
-                                ?: "P${(slot?.slot ?: (idx + 1)) + 1}"
-                            val detail = if (slot != null && slot.connected) {
-                                val codecText = if (slot.videoCodec == "h264") {
-                                    stringResource(id = R.string.mp_codec_h264)
-                                } else {
-                                    stringResource(id = R.string.mp_codec_raw)
-                                }
-                                "${slot.clientIp.ifBlank { "-" }} · $codecText · ${"%.1f".format(slot.rttMs)} ms · ${"%.1f".format(slot.fps)} fps"
-                            } else {
-                                stringResource(id = R.string.mp_client_slot_empty)
-                            }
-                            PenguinDSListRow(
-                                title = displayName,
-                                subtitle = detail,
-                                showDivider = idx < slotCount - 1,
-                                trailing = {
-                                    PenguinDSBadge(text = stateText, tone = badgeTone)
-                                },
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(PenguinDSDimens.RowHorizontalPadding),
+                            horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            PenguinDSPrimaryButton(
+                                text = stringResource(id = R.string.mp_p2p_launch_game),
+                                enabled = !p2pBusy,
+                                onClick = { showP2PRomPicker = true },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = PenguinDSDimens.MinTouchTarget),
+                            )
+                            PenguinDSDestructiveButton(
+                                text = stringResource(
+                                    id = if (p2pSnap.isHost) R.string.mp_p2p_close_room else R.string.mp_p2p_leave_room,
+                                ),
+                                enabled = !p2pBusy,
+                                onClick = ::stopActiveRoom,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = PenguinDSDimens.MinTouchTarget),
                             )
                         }
                     }
@@ -383,140 +483,137 @@ fun MultiplayerSettingsPane(
             }
         }
 
-        // 4. Configuracion de Cliente y tarjeta de cliente (solo visible en modo Cliente)
-        if (activeRole == MultiplayerRole.CLIENT) {
-            val localUserName = config.firmwareUsername.ifBlank { "PenguinDS" }
-            item {
+        // 3. Discovered LAN rooms (with auto Join button + ping)
+        if (!p2pSnap.isRoomActive && (p2pSnap.rooms.isNotEmpty() || p2pHasScanned)) {
+            item(key = "mp_local_rooms") {
                 PenguinDSMaxWidthContainer {
-                    PenguinDSCard {
-                        SettingsSectionHeader(title = stringResource(id = R.string.mp_section_client_card))
+                    Column {
+                        SettingsSectionHeader(title = stringResource(id = R.string.mp_discovered_rooms))
+                        PenguinDSCard {
+                            if (p2pSnap.rooms.isEmpty()) {
+                                Text(
+                                    text = stringResource(id = R.string.mp_p2p_no_rooms),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(PenguinDSDimens.RowHorizontalPadding),
+                                )
+                            } else {
+                                p2pSnap.rooms.forEachIndexed { idx, room ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(
+                                                horizontal = PenguinDSDimens.RowHorizontalPadding,
+                                                vertical = PenguinDSSpacing.sm,
+                                            ),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Text(
+                                                text = room.name.ifBlank { room.address },
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = stringResource(
+                                                    id = R.string.mp_p2p_room_detail,
+                                                    room.address,
+                                                    room.players,
+                                                    room.maxPlayers,
+                                                ),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(PenguinDSSpacing.sm))
+                                        PenguinDSSecondaryButton(
+                                            text = stringResource(id = R.string.mp_action_join),
+                                            outlined = true,
+                                            enabled = !p2pBusy,
+                                            onClick = { joinRoomByAddress(room.address) },
+                                        )
+                                    }
+                                    if (idx < p2pSnap.rooms.lastIndex) {
+                                        HorizontalDivider(
+                                            modifier = Modifier.padding(horizontal = PenguinDSDimens.RowHorizontalPadding),
+                                            thickness = 0.5.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
+        // 4. Connected players
+        if (p2pSnap.isRoomActive) {
+            item(key = "mp_local_players") {
+                PenguinDSMaxWidthContainer {
+                    ConnectedPlayersSection(
+                        players = activeP2PPlayers,
+                        isHost = p2pSnap.isHost,
+                        onKick = { id ->
+                            scope.launch(Dispatchers.IO) {
+                                bridge?.p2pKick(id)
+                            }
+                        },
+                    )
+                }
+            }
+        }
+
+        // 5. DS Download Play card
+        item(key = "mp_local_dlp") {
+            PenguinDSMaxWidthContainer {
+                Column {
+                    SettingsSectionHeader(title = stringResource(id = R.string.mp_host_picker_mode_dlp))
+                    PenguinDSCard {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(
-                                    start = PenguinDSDimens.RowHorizontalPadding,
-                                    end = PenguinDSDimens.RowHorizontalPadding,
-                                    bottom = PenguinDSSpacing.md,
-                                ),
-                            verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.xs),
+                                .padding(PenguinDSDimens.RowHorizontalPadding),
+                            verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
                         ) {
-                            Text(
-                                text = stringResource(id = R.string.mp_client_username_label, localUserName),
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = stringResource(id = R.string.mp_client_username_hint),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(modifier = Modifier.height(PenguinDSSpacing.xs))
-                            PenguinDSPrimaryButton(
-                                text = if (isScanning) {
-                                    stringResource(id = R.string.mp_scanning)
-                                } else {
-                                    stringResource(id = R.string.mp_action_scan)
-                                },
-                                enabled = !isScanning,
-                                onClick = {
-                                    statusMessage = ""
-                                    discoveredRooms = emptyList()
-                                    isScanning = true
-                                },
+                            Row(
                                 modifier = Modifier.fillMaxWidth(),
-                            )
-                            if (clientStatus.state == 3) {
-                                PenguinDSDestructiveButton(
-                                    text = stringResource(id = R.string.mp_action_disconnect),
-                                    tonal = true,
-                                    onClick = {
-                                        scope.launch(Dispatchers.IO) {
-                                            bridge?.mpDisconnectClient(config.mpWantSaveOnLeave)
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
-                        }
-
-                        if (clientStatus.state > 0 || clientStatus.lastError.isNotBlank()) {
-                            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(
-                                        horizontal = PenguinDSDimens.RowHorizontalPadding,
-                                        vertical = PenguinDSSpacing.sm,
-                                    ),
-                                verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.xs),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                val cliVideo = if (clientStatus.videoCodec == "h264") {
-                                    stringResource(id = R.string.mp_codec_h264)
-                                } else {
-                                    stringResource(id = R.string.mp_codec_raw)
-                                }
-                                val cliFb = if (clientStatus.videoFallback) {
-                                    " (${stringResource(id = R.string.mp_codec_fallback)})"
-                                } else {
-                                    ""
-                                }
-                                val playerTitle = clientStatus.playerName
-                                    .ifBlank { localUserName }
-                                val hostTitle = clientStatus.hostName
-                                    .ifBlank { clientStatus.hostIp.ifBlank { "-" } }
                                 Text(
-                                    text = "$playerTitle ↔ $hostTitle · $cliVideo$cliFb · ${"%.1f".format(clientStatus.rttMs)} ms · ${"%.1f".format(clientStatus.videoFps)} fps",
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                    color = MaterialTheme.colorScheme.onSurface,
+                                    text = stringResource(id = R.string.mp_local_dlp_compact),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
                                 )
-                                if (clientStatus.lastError.isNotBlank()) {
-                                    Text(
-                                        text = clientStatus.lastError,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.error,
-                                    )
-                                }
-                            }
-                        }
-
-                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
-
-                        if (discoveredRooms.isNotEmpty()) {
-                            discoveredRooms.forEachIndexed { idx, room ->
-                                val roomTitle = room.hostName.ifBlank { room.hostIp }
-                                PenguinDSListRow(
-                                    title = roomTitle,
-                                    subtitle = stringResource(
-                                        id = R.string.mp_discovered_room_detail,
-                                        room.hostIp,
-                                        room.freeSlots,
+                                Spacer(modifier = Modifier.width(PenguinDSSpacing.sm))
+                                PenguinDSBadge(
+                                    text = stringResource(
+                                        id = if (hasBootableFirmware) {
+                                            R.string.badge_active
+                                        } else {
+                                            R.string.mp_dlp_bios_missing_badge
+                                        },
                                     ),
-                                    showDivider = idx < discoveredRooms.lastIndex,
-                                    trailing = {
-                                        PenguinDSSecondaryButton(
-                                            text = stringResource(id = R.string.mp_action_join),
-                                            onClick = {
-                                                viewModel?.setMpLastHostIp(room.hostIp)
-                                                onLaunchClientSession(room.hostIp, room.roomId)
-                                            },
-                                        )
+                                    tone = if (hasBootableFirmware) {
+                                        PenguinDSBadgeTone.SUCCESS
+                                    } else {
+                                        PenguinDSBadgeTone.WARNING
                                     },
                                 )
                             }
-                        } else {
-                            Text(
-                                text = when {
-                                    isScanning -> stringResource(id = R.string.mp_scanning)
-                                    hasScanned -> stringResource(id = R.string.mp_no_rooms_found_clean)
-                                    else -> stringResource(id = R.string.mp_client_card_idle)
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(
-                                    horizontal = PenguinDSDimens.RowHorizontalPadding,
-                                    vertical = PenguinDSSpacing.md,
-                                ),
+                            PenguinDSSecondaryButton(
+                                text = stringResource(id = R.string.mp_action_open_firmware),
+                                outlined = true,
+                                onClick = ::openDownloadPlayMenu,
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
                     }
@@ -525,13 +622,13 @@ fun MultiplayerSettingsPane(
         }
 
         if (statusMessage.isNotBlank()) {
-            item {
+            item(key = "mp_error") {
                 PenguinDSMaxWidthContainer {
                     PenguinDSCard {
                         Text(
                             text = statusMessage,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = MaterialTheme.colorScheme.error,
                             modifier = Modifier.padding(PenguinDSDimens.RowHorizontalPadding),
                         )
                     }
@@ -539,11 +636,333 @@ fun MultiplayerSettingsPane(
             }
         }
 
-        item {
-            Spacer(modifier = Modifier.height(PenguinDSSpacing.xs))
+        item(key = "mp_bottom_spacer") { Spacer(modifier = Modifier.height(PenguinDSSpacing.xs)) }
+    }
+
+    if (showP2PRomPicker) {
+        MpP2PRomPickerDialog(
+            romListViewModel = romListViewModel,
+            onDismiss = { showP2PRomPicker = false },
+            onSelectRom = { entry ->
+                showP2PRomPicker = false
+                viewModel?.setMpLastRom(entry.uriString, entry.fileName)
+                onLaunchP2PGame(entry.uriString, entry.fileName)
+            },
+        )
+    }
+
+    if (showManualIpDialog) {
+        val trimmedIp = manualHostIp.trim()
+        val ipLooksValid = trimmedIp.isNotEmpty() && !trimmedIp.any { it.isWhitespace() } && trimmedIp.length <= 253
+        PenguinDSModalDialog(onDismissRequest = { showManualIpDialog = false }) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.md),
+            ) {
+                Text(
+                    text = stringResource(id = R.string.mp_p2p_join_by_ip),
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                OutlinedTextField(
+                    value = manualHostIp,
+                    onValueChange = { manualHostIp = it },
+                    singleLine = true,
+                    label = { Text(text = stringResource(id = R.string.mp_p2p_host_ip_label)) },
+                    placeholder = { Text(text = stringResource(id = R.string.mp_p2p_host_ip_hint)) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                PenguinDSDialogButtonRow(
+                    cancelLabel = stringResource(id = R.string.action_cancel),
+                    confirmLabel = stringResource(id = R.string.mp_action_join),
+                    confirmEnabled = ipLooksValid && !p2pBusy && p2pBackendReady,
+                    onCancel = { showManualIpDialog = false },
+                    onConfirm = {
+                        showManualIpDialog = false
+                        joinRoomByAddress(trimmedIp)
+                    },
+                )
+            }
+        }
+    }
+
+    if (showBiosRequiredDialog) {
+        AlertDialog(
+            onDismissRequest = { showBiosRequiredDialog = false },
+            title = { Text(text = stringResource(id = R.string.mp_dlp_bios_required_title)) },
+            text = { Text(text = stringResource(id = R.string.mp_dlp_bios_required_msg)) },
+            confirmButton = {
+                TextButton(
+                    onClick = { showBiosRequiredDialog = false },
+                    colors = ButtonDefaults.textButtonColors(contentColor = PenguinDSTheme.colors.accent),
+                ) {
+                    Text(text = stringResource(id = R.string.mp_action_understood))
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ConnectedPlayersSection(
+    players: List<P2PPlayerSnapshot>,
+    isHost: Boolean,
+    onKick: (Int) -> Unit,
+) {
+    Column {
+        SettingsSectionHeader(title = stringResource(id = R.string.mp_section_host_players))
+        PenguinDSCard {
+            if (players.isEmpty()) {
+                Text(
+                    text = stringResource(id = R.string.mp_slot_waiting),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(PenguinDSDimens.RowHorizontalPadding),
+                )
+            } else {
+                players.forEachIndexed { idx, player ->
+                    val statusLabel = when {
+                        player.status == 2 -> stringResource(id = R.string.mp_p2p_status_host)
+                        player.status == 3 -> stringResource(id = R.string.mp_p2p_status_connecting)
+                        player.pingMs > 0 -> stringResource(id = R.string.mp_p2p_ping, player.pingMs)
+                        else -> stringResource(id = R.string.mp_p2p_status_connected)
+                    }
+                    val tone = when (player.status) {
+                        2 -> PenguinDSBadgeTone.BRAND
+                        3 -> PenguinDSBadgeTone.WARNING
+                        else -> PenguinDSBadgeTone.SUCCESS
+                    }
+                    val displayName = player.name.ifBlank { "Player ${player.id}" }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = PenguinDSDimens.RowHorizontalPadding, vertical = PenguinDSSpacing.sm),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(PenguinDSTheme.colors.tonalContainer),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = displayName.first().uppercase(),
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = PenguinDSTheme.colors.accent,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(PenguinDSSpacing.sm))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = displayName,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(PenguinDSSpacing.xs))
+                        Box(modifier = Modifier.widthIn(max = 120.dp)) {
+                            PenguinDSBadge(text = statusLabel, tone = tone)
+                        }
+                        if (isHost && !player.isLocal && player.status != 2) {
+                            TextButton(onClick = { onKick(player.id) }) {
+                                Text(
+                                    text = stringResource(id = R.string.mp_p2p_kick),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                        }
+                    }
+                    if (idx < players.lastIndex) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = PenguinDSDimens.RowHorizontalPadding),
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                        )
+                    }
+                }
+            }
         }
     }
 }
+
+@Composable
+private fun InfoPill(label: String) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun MpP2PRomPickerDialog(
+    romListViewModel: RomListViewModel?,
+    onDismiss: () -> Unit,
+    onSelectRom: (entry: RomEntry) -> Unit,
+) {
+    val uiState = if (romListViewModel != null) {
+        romListViewModel.uiState.collectAsStateWithLifecycle().value
+    } else {
+        RomListUiState.NoDirectory
+    }
+    val retryEpoch = if (romListViewModel != null) {
+        romListViewModel.coverRetryEpoch.collectAsStateWithLifecycle().value
+    } else {
+        0
+    }
+    val roms = remember(uiState) {
+        when (uiState) {
+            is RomListUiState.Content -> uiState.roms.map { it.entry }
+            is RomListUiState.Error -> uiState.cachedContent?.roms?.map { it.entry }.orEmpty()
+            else -> emptyList()
+        }
+    }
+
+    PenguinDSModalDialog(onDismissRequest = onDismiss) {
+        Text(
+            text = stringResource(id = R.string.mp_p2p_launch_game),
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Spacer(modifier = Modifier.height(PenguinDSSpacing.xs))
+        Text(
+            text = stringResource(id = R.string.mp_local_desc_compact),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(modifier = Modifier.height(PenguinDSSpacing.md))
+        when {
+            uiState is RomListUiState.NoDirectory -> {
+                Text(
+                    text = stringResource(id = R.string.mp_host_picker_no_dir),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = PenguinDSSpacing.md),
+                )
+            }
+            uiState is RomListUiState.Loading || uiState is RomListUiState.ScanningNoResults -> {
+                Text(
+                    text = stringResource(id = R.string.mp_host_picker_loading),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = PenguinDSSpacing.md),
+                )
+            }
+            roms.isEmpty() -> {
+                Text(
+                    text = stringResource(id = R.string.mp_host_picker_empty),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = PenguinDSSpacing.md),
+                )
+            }
+            else -> {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 380.dp),
+                    verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.xs),
+                ) {
+                    itemsIndexed(
+                        items = roms,
+                        key = { _, entry -> entry.uriString },
+                    ) { idx, entry ->
+                        val support = remember(entry.gameCode) {
+                            DsMultiplayerCatalog.lookup(entry.gameCode)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelectRom(entry) }
+                                .padding(vertical = PenguinDSSpacing.sm),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RomIcon(
+                                iconCacheKey = entry.iconCacheKey,
+                                contentDescription = entry.title,
+                                getMemoryIcon = { key -> romListViewModel?.getCachedIcon(key) },
+                                loadIcon = { key -> romListViewModel?.loadRomIcon(key) },
+                                rom = entry,
+                                getMemoryCover = { r -> romListViewModel?.getCachedCover(r) },
+                                loadCover = { r -> romListViewModel?.loadRomCover(r) },
+                                retryEpoch = retryEpoch,
+                                size = 52.dp,
+                            )
+                            Spacer(modifier = Modifier.width(PenguinDSSpacing.md))
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = entry.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = multiCardCapacityLabel(support),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = downloadPlayCapacityLabel(support),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (support.isKnown && support.downloadPlayMaxPlayers == 0) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                                    } else {
+                                        PenguinDSTheme.colors.accent
+                                    },
+                                )
+                            }
+                        }
+                        if (idx < roms.lastIndex) {
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(PenguinDSSpacing.sm))
+        PenguinDSSecondaryButton(
+            text = stringResource(id = R.string.action_cancel),
+            outlined = true,
+            onClick = onDismiss,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun multiCardCapacityLabel(support: DsMultiplayerSupport): String =
+    when {
+        !support.isKnown -> stringResource(id = R.string.mp_cap_multicard_unknown)
+        support.multiCardMaxPlayers <= 1 -> stringResource(id = R.string.mp_cap_multicard_solo)
+        else -> stringResource(id = R.string.mp_cap_multicard_players, support.multiCardMaxPlayers)
+    }
+
+@Composable
+private fun downloadPlayCapacityLabel(support: DsMultiplayerSupport): String =
+    when {
+        !support.isKnown -> stringResource(id = R.string.mp_cap_dlp_unknown)
+        support.downloadPlayMaxPlayers <= 0 -> stringResource(id = R.string.mp_cap_dlp_none)
+        else -> stringResource(id = R.string.mp_cap_dlp_players, support.downloadPlayMaxPlayers)
+    }
 
 @Composable
 private fun <T> PlainDropdownRow(

@@ -339,7 +339,8 @@ void NDSCartSlot::DecryptSecureArea(u8* out) noexcept
     u32 gamecode = header.GameCodeAsU32();
     u32 arm9base = header.ARM9ROMOffset;
 
-    memcpy(out, &cartrom[arm9base], 0x800);
+    if (!Cart->CopyLocalSecureArea(arm9base, out))
+        memcpy(out, &cartrom[arm9base], 0x800);
 
     Key1_InitKeycode(false, gamecode, 2, 2);
     Key1_Decrypt((u32*)&out[0]);
@@ -526,6 +527,7 @@ void NDSCartSlot::SetCart(std::unique_ptr<CartCommon>&& cart) noexcept
 
     CartActive = true;
     Cart->Reset();
+    Cart->ClearLocalSecureArea();
 
     UpdateCartState();
 
@@ -535,19 +537,25 @@ void NDSCartSlot::SetCart(std::unique_ptr<CartCommon>&& cart) noexcept
     if (header.ARM9ROMOffset >= 0x4000 && header.ARM9ROMOffset < 0x8000 &&
         header.ARM9ROMOffset + 0x800 <= Cart->GetROMLength())
     {
-        // reencrypt secure area if needed
+        // Re-encriptar la secure area en un buffer local del cartucho: nunca mutar cartrom
+        // en memoria compartida entre instancias Host/invitados (COW / solo lectura), y servir
+        // siempre la version encriptada desde CartCommon::ROMRead32() para que la BIOS real funcione.
         if (*(u32*)&cartrom[header.ARM9ROMOffset] == 0xE7FFDEFF && *(u32*)&cartrom[header.ARM9ROMOffset + 0x10] != 0xE7FFDEFF)
         {
-            Log(LogLevel::Debug, "Re-encrypting cart secure area\n");
+            Log(LogLevel::Debug, "Re-encrypting cart secure area into local cart buffer\n");
 
-            strncpy((char*)&cartrom[header.ARM9ROMOffset], "encryObj", 8);
+            std::array<u8, 0x800> localSecureArea {};
+            memcpy(localSecureArea.data(), &cartrom[header.ARM9ROMOffset], 0x800);
+            memcpy(localSecureArea.data(), "encryObj", 8);
 
             Key1_InitKeycode(false, romparams.GameCode, 3, 2);
             for (u32 i = 0; i < 0x800; i += 8)
-                Key1_Encrypt((u32*)&cartrom[header.ARM9ROMOffset + i]);
+                Key1_Encrypt((u32*)&localSecureArea[i]);
 
             Key1_InitKeycode(false, romparams.GameCode, 2, 2);
-            Key1_Encrypt((u32*)&cartrom[header.ARM9ROMOffset]);
+            Key1_Encrypt((u32*)&localSecureArea[0]);
+
+            Cart->SetLocalSecureArea(header.ARM9ROMOffset, localSecureArea.data());
 
             Log(LogLevel::Debug, "Re-encrypted cart secure area\n");
         }

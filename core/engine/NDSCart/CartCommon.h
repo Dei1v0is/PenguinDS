@@ -89,7 +89,17 @@ public:
     [[nodiscard]] const u8* GetROM() const { return ROM.get(); }
     [[nodiscard]] u32 GetROMLength() const { return ROMLength; }
 
+    void SetLocalSecureArea(u32 offset, const u8* data) noexcept;
+    void ClearLocalSecureArea() noexcept;
+    [[nodiscard]] bool CopyLocalSecureArea(u32 offset, u8* out) const noexcept;
+
 protected:
+    inline u8 ReadRomByte(u32 pos) const noexcept
+    {
+        if (HasLocalSecureArea && pos >= LocalSecureAreaOffset && pos < LocalSecureAreaOffset + 0x800)
+            return LocalSecureArea[pos - LocalSecureAreaOffset];
+        return ROM[pos];
+    }
     u32 ROMRead32();
 
     void* UserData;
@@ -114,6 +124,13 @@ protected:
     u32 ROMAddr = 0;
 
     bool SPISelected = false;
+
+    // Copia local por instancia de la secure area re-encriptada (KEY1 / "encryObj").
+    // Evita mutar el buffer ROM compartido entre Host/invitados y permite que la BIOS real
+    // de Nintendo DS valide y arranque cualquier ROM desencriptada.
+    bool HasLocalSecureArea = false;
+    u32 LocalSecureAreaOffset = 0;
+    u8 LocalSecureArea[0x800] {};
 
     // Kept separate from the ROM data so we can decrypt the modcrypt area
     // without touching the overall ROM data

@@ -56,7 +56,7 @@ object GamepadInputMapper {
             return true
         }
         val isJoystick = (sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
-        if (isJoystick) {
+        if (isJoystick && (device.controllerNumber > 0 || device.isExternal)) {
             val hasStickOrHat = device.motionRanges.any { range ->
                 range.axis == MotionEvent.AXIS_X ||
                     range.axis == MotionEvent.AXIS_Y ||

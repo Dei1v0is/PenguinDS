@@ -7,28 +7,28 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -45,11 +45,14 @@ import com.penguinds.emu.ui.settings.SettingsSectionHeader
 import com.penguinds.emu.ui.settings.SettingsSwitchItem
 import com.penguinds.emu.ui.settings.SettingsViewModel
 import com.penguinds.emu.ui.settings.settingsContentPadding
+import com.penguinds.emu.ui.theme.PenguinDSActionDialog
+import com.penguinds.emu.ui.theme.PenguinDSBadge
+import com.penguinds.emu.ui.theme.PenguinDSBadgeTone
 import com.penguinds.emu.ui.theme.PenguinDSCard
+import com.penguinds.emu.ui.theme.PenguinDSListRow
 import com.penguinds.emu.ui.theme.PenguinDSMaxWidthContainer
 import com.penguinds.emu.ui.theme.PenguinDSPrimaryButton
 import com.penguinds.emu.ui.theme.PenguinDSSecondaryButton
-import com.penguinds.emu.ui.theme.PenguinDSSelectionChip
 import com.penguinds.emu.ui.theme.PenguinDSSpacing
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -78,7 +81,6 @@ fun DiagnosticsSettingsScreen(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DiagnosticsSettingsPane(
     config: PenguinDSConfig,
@@ -113,6 +115,17 @@ fun DiagnosticsSettingsPane(
         DiagnosticsFolderStatus.IO_ERROR -> stringResource(R.string.diag_folder_io_error)
     }
 
+    val durationOptions = DiagnosticsLimits.DURATION_PRESETS_MIN.map { preset ->
+        preset to if (preset == 0) {
+            stringResource(R.string.diag_limit_unlimited)
+        } else {
+            stringResource(R.string.diag_limit_minutes, preset)
+        }
+    }
+    val sizeOptions = DiagnosticsLimits.SIZE_PRESETS_MB.map { preset ->
+        preset to stringResource(R.string.diag_limit_mb, preset)
+    }
+
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = contentPadding,
@@ -134,6 +147,7 @@ fun DiagnosticsSettingsPane(
                                     val limits = DiagnosticsLimits(
                                         maxDurationMinutes = config.diagnosticsMaxDurationMinutes,
                                         maxSizeMb = config.diagnosticsMaxSizeMb,
+                                        includeGameName = config.diagnosticsIncludeGameName,
                                     )
                                     val ok = DiagnosticsManager.startRecording(
                                         context = context,
@@ -158,6 +172,17 @@ fun DiagnosticsSettingsPane(
                                         snackbarHostState.showSnackbar(context.getString(R.string.diag_msg_stopped))
                                     }
                                 }
+                            },
+                        )
+                        SettingsSwitchItem(
+                            title = stringResource(R.string.diag_include_game_title),
+                            subtitle = stringResource(R.string.diag_include_game_subtitle),
+                            iconPainter = painterResource(R.drawable.ic_info),
+                            checked = config.diagnosticsIncludeGameName,
+                            wrapText = true,
+                            onCheckedChange = { enabled ->
+                                viewModel.setDiagnosticsIncludeGameName(enabled)
+                                DiagnosticsManager.setIncludeGameName(enabled)
                             },
                         )
                         SettingsClickItem(
@@ -211,6 +236,14 @@ fun DiagnosticsSettingsPane(
                             ),
                             style = MaterialTheme.typography.bodyMedium,
                         )
+                        val gameLabel = status.activeGameName.ifBlank { status.lastGameName }
+                        if (gameLabel.isNotBlank()) {
+                            Text(
+                                text = stringResource(R.string.diag_game_line, gameLabel),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         if (status.lastError.isNotBlank()) {
                             Text(
                                 text = stringResource(R.string.diag_last_error, status.lastError),
@@ -233,51 +266,20 @@ fun DiagnosticsSettingsPane(
                 Column {
                     SettingsSectionHeader(title = stringResource(R.string.diag_limits_title))
                     PenguinDSCard {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(PenguinDSSpacing.lg),
-                            verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.diag_limit_duration),
-                                style = MaterialTheme.typography.labelLarge,
-                            )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
-                                verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.xs),
-                            ) {
-                                DiagnosticsLimits.DURATION_PRESETS_MIN.forEach { preset ->
-                                    val label = if (preset == 0) {
-                                        stringResource(R.string.diag_limit_unlimited)
-                                    } else {
-                                        stringResource(R.string.diag_limit_minutes, preset)
-                                    }
-                                    PenguinDSSelectionChip(
-                                        label = label,
-                                        selected = config.diagnosticsMaxDurationMinutes == preset,
-                                        onClick = { viewModel.setDiagnosticsMaxDurationMinutes(preset) },
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.height(PenguinDSSpacing.xs))
-                            Text(
-                                text = stringResource(R.string.diag_limit_size),
-                                style = MaterialTheme.typography.labelLarge,
-                            )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
-                                verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.xs),
-                            ) {
-                                DiagnosticsLimits.SIZE_PRESETS_MB.forEach { preset ->
-                                    PenguinDSSelectionChip(
-                                        label = stringResource(R.string.diag_limit_mb, preset),
-                                        selected = config.diagnosticsMaxSizeMb == preset,
-                                        onClick = { viewModel.setDiagnosticsMaxSizeMb(preset) },
-                                    )
-                                }
-                            }
-                        }
+                        DiagnosticsLimitSelectorRow(
+                            title = stringResource(R.string.diag_limit_duration),
+                            options = durationOptions,
+                            selected = config.diagnosticsMaxDurationMinutes,
+                            showDivider = true,
+                            onSelect = { viewModel.setDiagnosticsMaxDurationMinutes(it) },
+                        )
+                        DiagnosticsLimitSelectorRow(
+                            title = stringResource(R.string.diag_limit_size),
+                            options = sizeOptions,
+                            selected = config.diagnosticsMaxSizeMb,
+                            showDivider = false,
+                            onSelect = { viewModel.setDiagnosticsMaxSizeMb(it) },
+                        )
                     }
                 }
             }
@@ -356,5 +358,68 @@ fun DiagnosticsSettingsPane(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun DiagnosticsLimitSelectorRow(
+    title: String,
+    options: List<Pair<Int, String>>,
+    selected: Int,
+    showDivider: Boolean,
+    onSelect: (Int) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val selectedLabel = options.firstOrNull { it.first == selected }?.second
+        ?: options.firstOrNull()?.second.orEmpty()
+
+    PenguinDSListRow(
+        title = title,
+        subtitle = selectedLabel,
+        showDivider = showDivider,
+        trailing = {
+            PenguinDSBadge(
+                text = stringResource(R.string.mp_action_change),
+                tone = PenguinDSBadgeTone.BRAND,
+            )
+        },
+        onClick = { expanded = true },
+    )
+
+    if (expanded) {
+        PenguinDSActionDialog(
+            title = title,
+            onDismissRequest = { expanded = false },
+            actions = {
+                options.forEachIndexed { idx, (value, label) ->
+                    val isSelected = value == selected
+                    PenguinDSListRow(
+                        title = label,
+                        selected = isSelected,
+                        showDivider = idx < options.lastIndex,
+                        rowMinHeight = 56.dp,
+                        rowVerticalPadding = 8.dp,
+                        trailing = {
+                            RadioButton(
+                                selected = isSelected,
+                                onClick = null,
+                            )
+                        },
+                        onClick = {
+                            expanded = false
+                            onSelect(value)
+                        },
+                    )
+                }
+            },
+            footer = {
+                PenguinDSSecondaryButton(
+                    text = stringResource(R.string.action_cancel),
+                    onClick = { expanded = false },
+                    outlined = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+        )
     }
 }

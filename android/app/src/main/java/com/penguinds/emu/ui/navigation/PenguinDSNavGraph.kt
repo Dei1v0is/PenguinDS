@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
@@ -54,8 +55,7 @@ object PenguinDSRoutes {
     const val LAYOUT_EDITOR = "settings/input/layout_editor/{layoutId}"
     const val ABOUT = "about"
     const val EMULATOR = "emulator/{romUri}/{romName}?resumeLatestState={resumeLatestState}"
-    const val EMULATOR_MP_HOST = "emulator_mp_host/{romUri}/{romName}"
-    const val EMULATOR_MP_CLIENT = "emulator_mp_client/{hostIp}/{roomId}"
+    const val EMULATOR_FIRMWARE = "emulator_firmware"
 
     private const val ROUTE_B64_FLAGS = Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
 
@@ -63,17 +63,6 @@ object PenguinDSRoutes {
         val encodedUri = Base64.encodeToString(romUri.toByteArray(Charsets.UTF_8), ROUTE_B64_FLAGS)
         val encodedName = Base64.encodeToString(romName.toByteArray(Charsets.UTF_8), ROUTE_B64_FLAGS)
         return "emulator/$encodedUri/$encodedName?resumeLatestState=$resumeLatestState"
-    }
-
-    fun emulatorMpHost(romUri: String, romName: String): String {
-        val encodedUri = Base64.encodeToString(romUri.toByteArray(Charsets.UTF_8), ROUTE_B64_FLAGS)
-        val encodedName = Base64.encodeToString(romName.toByteArray(Charsets.UTF_8), ROUTE_B64_FLAGS)
-        return "emulator_mp_host/$encodedUri/$encodedName"
-    }
-
-    fun emulatorMpClient(hostIp: String, roomId: Long): String {
-        val encodedIp = Base64.encodeToString(hostIp.toByteArray(Charsets.UTF_8), ROUTE_B64_FLAGS)
-        return "emulator_mp_client/$encodedIp/$roomId"
     }
 
     fun decodeArg(encoded: String): String = runCatching {
@@ -141,6 +130,7 @@ fun PenguinDSNavGraph(
             SettingsScreen(
                 config = config,
                 viewModel = settingsViewModel,
+                romListViewModel = activeRomListViewModel,
                 onSelectCategory = { category ->
                     navController.navigate(PenguinDSRoutes.settingsCategory(category)) {
                         launchSingleTop = true
@@ -161,13 +151,13 @@ fun PenguinDSNavGraph(
                         launchSingleTop = true
                     }
                 },
-                onLaunchMpHost = { romUri, romName ->
-                    navController.navigate(PenguinDSRoutes.emulatorMpHost(romUri, romName)) {
+                onLaunchFirmware = {
+                    navController.navigate(PenguinDSRoutes.EMULATOR_FIRMWARE) {
                         launchSingleTop = true
                     }
                 },
-                onLaunchClientSession = { hostIp, roomId ->
-                    navController.navigate(PenguinDSRoutes.emulatorMpClient(hostIp, roomId)) {
+                onLaunchP2PGame = { romUri, romName ->
+                    navController.navigate(PenguinDSRoutes.emulator(romUri, romName)) {
                         launchSingleTop = true
                     }
                 },
@@ -235,13 +225,14 @@ fun PenguinDSNavGraph(
             MultiplayerSettingsScreen(
                 config = config,
                 viewModel = settingsViewModel,
-                onLaunchHostRoom = { romUri, romName ->
-                    navController.navigate(PenguinDSRoutes.emulatorMpHost(romUri, romName)) {
+                romListViewModel = activeRomListViewModel,
+                onLaunchFirmware = {
+                    navController.navigate(PenguinDSRoutes.EMULATOR_FIRMWARE) {
                         launchSingleTop = true
                     }
                 },
-                onLaunchClientSession = { hostIp, roomId ->
-                    navController.navigate(PenguinDSRoutes.emulatorMpClient(hostIp, roomId)) {
+                onLaunchP2PGame = { romUri, romName ->
+                    navController.navigate(PenguinDSRoutes.emulator(romUri, romName)) {
                         launchSingleTop = true
                     }
                 },
@@ -335,51 +326,15 @@ fun PenguinDSNavGraph(
                 onDepth16BitChange = settingsViewModel::setDepth16Bit,
                 onGameProfileChange = settingsViewModel::setGameProfile,
                 onActiveGameKeyChange = settingsViewModel::setActiveGameKey,
+                bridge = com.penguinds.emu.NativeEmulatorBridge,
                 onExit = { navController.popBackStack() },
             )
         }
 
-        composable(
-            route = PenguinDSRoutes.EMULATOR_MP_HOST,
-            arguments = listOf(
-                navArgument("romUri") { type = NavType.StringType },
-                navArgument("romName") { type = NavType.StringType },
-            ),
-        ) { backStackEntry ->
-            val encodedUri = backStackEntry.arguments?.getString("romUri").orEmpty()
-            val encodedName = backStackEntry.arguments?.getString("romName").orEmpty()
-            EmulatorScreen(
-                romUriString = PenguinDSRoutes.decodeArg(encodedUri),
-                romFileName = PenguinDSRoutes.decodeArg(encodedName),
-                resumeLatestState = false,
-                config = config,
-                biosManager = settingsViewModel.biosManager,
-                onThreadedRenderChange = settingsViewModel::setThreadedRender,
-                onVideoFilterChange = settingsViewModel::setVideoFilter,
-                onShowFpsChange = settingsViewModel::setShowFpsCounter,
-                onFpsPositionChange = settingsViewModel::setFpsPosition,
-                onScreenArrangementChange = settingsViewModel::setScreenArrangement,
-                onRecenterControls = settingsViewModel::recenterActiveTouchLayout,
-                onDepth16BitChange = settingsViewModel::setDepth16Bit,
-                onGameProfileChange = settingsViewModel::setGameProfile,
-                onActiveGameKeyChange = settingsViewModel::setActiveGameKey,
-                mpHostMode = true,
-                onExit = { navController.popBackStack() },
-            )
-        }
-
-        composable(
-            route = PenguinDSRoutes.EMULATOR_MP_CLIENT,
-            arguments = listOf(
-                navArgument("hostIp") { type = NavType.StringType },
-                navArgument("roomId") { type = NavType.LongType },
-            ),
-        ) { backStackEntry ->
-            val encodedIp = backStackEntry.arguments?.getString("hostIp").orEmpty()
-            val roomId = backStackEntry.arguments?.getLong("roomId") ?: 0L
+        composable(PenguinDSRoutes.EMULATOR_FIRMWARE) {
             EmulatorScreen(
                 romUriString = "",
-                romFileName = "remote_client.nds",
+                romFileName = "DS Firmware",
                 resumeLatestState = false,
                 config = config,
                 biosManager = settingsViewModel.biosManager,
@@ -392,8 +347,8 @@ fun PenguinDSNavGraph(
                 onDepth16BitChange = settingsViewModel::setDepth16Bit,
                 onGameProfileChange = settingsViewModel::setGameProfile,
                 onActiveGameKeyChange = settingsViewModel::setActiveGameKey,
-                mpClientHostIp = PenguinDSRoutes.decodeArg(encodedIp),
-                mpClientRoomId = roomId,
+                bridge = com.penguinds.emu.NativeEmulatorBridge,
+                firmwareMode = true,
                 onExit = { navController.popBackStack() },
             )
         }

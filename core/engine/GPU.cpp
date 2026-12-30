@@ -111,6 +111,7 @@ void GPU::ResetVRAMCache() noexcept
     VRAMDirty_BOBJExtPal.Reset();
     VRAMDirty_Texture.Reset();
     VRAMDirty_TexPal.Reset();
+    VRAMDirtyBankMask = 0;
 
     memset(VRAMFlat_ABG, 0, sizeof(VRAMFlat_ABG));
     memset(VRAMFlat_BBG, 0, sizeof(VRAMFlat_BBG));
@@ -140,6 +141,7 @@ void GPU::Reset() noexcept
     VMatch[1] = 0;
 
     memset(Palette, 0, 2*1024);
+    memset(PaletteRGB6, 0, sizeof(PaletteRGB6));
     memset(OAM, 0, 2*1024);
 
     memset(VRAM_A, 0, 128*1024);
@@ -240,6 +242,12 @@ void GPU::DoSavestate(Savestate* file) noexcept
     file->VarBool(&CaptureEnable);
 
     file->VarArray(Palette, 2*1024);
+    if (!file->Saving)
+    {
+        const u16* pal16 = reinterpret_cast<const u16*>(Palette);
+        for (int i = 0; i < 1024; i++)
+            PaletteRGB6[i] = Color15ToRGB6(pal16[i]);
+    }
     file->VarArray(OAM, 2*1024);
 
     file->VarArray(VRAM_A, 128*1024);
@@ -720,6 +728,7 @@ void GPU::MapVRAM_CD(u32 bank, u8 cnt) noexcept
             ofs &= 0x1;
             VRAMMap_ARM7[ofs] |= bankmask;
             memset(VRAMDirty[bank].Data, 0xFF, sizeof(VRAMDirty[bank].Data));
+            VRAMDirtyBankMask |= (1u << bank);
             VRAMSTAT |= (1 << (bank-2));
             NDS.JIT.CheckAndInvalidateWVRAM(ofs);
             break;
@@ -1199,6 +1208,7 @@ void GPU::FinishFrame(u32 lines) noexcept
     Rend->SwapBuffers();
 
     TotalScanlines = lines;
+    Platform::WM_FinishFrame(NDS.UserData);
 
     if (GPU3D.AbortFrame)
     {
@@ -1261,6 +1271,10 @@ void GPU::StartScanline(u32 line) noexcept
         VCount++;
         VCount &= 0x1FF;
     }
+
+    Platform::WM_Poll(NDS.UserData);
+    if (VCount == 192)
+        Platform::WM_VBlank(NDS.UserData);
 
     GPU2D_A.UpdateWindows(VCount);
     GPU2D_B.UpdateWindows(VCount);
@@ -1413,21 +1427,7 @@ NonStupidBitField<Size/VRAMDirtyGranularity> VRAMTrackingSet<Size, MappingGranul
     {
         // Camino rapido para scanlines sin escrituras en los bancos mapeados:
         // DeriveState solo limpiaria bits ya a cero y devolveria un resultado vacio.
-        u16 banks = MappedBanks;
-        bool dirty = false;
-        while (banks != 0)
-        {
-            u32 num = __builtin_ctz(banks);
-            banks &= banks - 1;
-
-            const u64* data = gpu.VRAMDirty[num].Data;
-            if ((data[0] | data[1] | data[2] | data[3]) != 0)
-            {
-                dirty = true;
-                break;
-            }
-        }
-        if (!dirty)
+        if ((MappedBanks & gpu.VRAMDirtyBankMask) == 0)
             return result;
     }
 
@@ -1505,6 +1505,7 @@ NonStupidBitField<Size/VRAMDirtyGranularity> VRAMTrackingSet<Size, MappingGranul
         u32 num = __builtin_ctz(banksToBeZeroed);
         banksToBeZeroed &= ~(1 << num);
         gpu.VRAMDirty[num].Clear();
+        gpu.VRAMDirtyBankMask &= ~(1u << num);
     }
 
     MappedBanks = mappedBanks;

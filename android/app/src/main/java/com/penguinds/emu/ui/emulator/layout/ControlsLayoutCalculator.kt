@@ -1637,18 +1637,14 @@ object ControlsLayoutCalculator {
                 emptyMap()
             }
             val baseBounds = controlGroupBounds(baseControls.values)
-            val centerScale = if (hasLegacyIndividualSizes) 1f else custom?.scale?.takeIf(Float::isFinite) ?: 1f
+            val useAnchor = custom != null && !hasLegacyIndividualSizes
             val centerX = custom?.let {
                 val safeNx = if (it.normalizedCenterX.isFinite()) it.normalizedCenterX.coerceIn(0f, 1f) else 0.5f
-                val targetX = safe.left + safeNx * safe.width
-                val anchor = baseControls.getValue(checkNotNull(anchorId))
-                targetX - (anchor.touchRectDp.centerX - baseBounds.centerX) * centerScale
+                safe.left + safeNx * safe.width
             } ?: baseBounds.centerX
             val centerY = custom?.let {
                 val safeNy = if (it.normalizedCenterY.isFinite()) it.normalizedCenterY.coerceIn(0f, 1f) else 0.5f
-                val targetY = safe.top + safeNy * safe.height
-                val anchor = baseControls.getValue(checkNotNull(anchorId))
-                targetY - (anchor.touchRectDp.centerY - baseBounds.centerY) * centerScale
+                safe.top + safeNy * safe.height
             } ?: baseBounds.centerY
             val safeAlpha = custom?.alpha?.takeIf(Float::isFinite)?.coerceIn(0.15f, 1f) ?: 1f
             val candidate = scaleControlGroup(
@@ -1658,6 +1654,7 @@ object ControlsLayoutCalculator {
                 scale,
                 density,
                 scaledComponentScales,
+                anchorId = if (useAnchor) anchorId else null,
             ).mapValues { (_, control) ->
                 control.copy(alpha = safeAlpha)
             }

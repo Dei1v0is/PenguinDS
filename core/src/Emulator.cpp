@@ -1,6 +1,8 @@
 // PenguinDS - capa propia sobre el nucleo de melonDS (GPLv3).
 // Modificado por PenguinDS (2026-12-15): SoftRenderer, pantalla principal arriba y SRAM opcional en estados.
 #include "penguinds/Emulator.h"
+#include "penguinds/GameCompat.h"
+#include "penguinds/P2PMultiplayer.h"
 #include "FastCoreAffinity.h"
 
 #include <algorithm>
@@ -51,6 +53,9 @@ constexpr int64_t kFrameNs = 16715000;  // 1 / 59.8261 Hz (frecuencia real de la
 // Si el hilo se atrasa mas de esto, se resincroniza en lugar de recuperar a toda velocidad
 // (recuperar hasta 100 ms producia acelerones audibles y visibles).
 constexpr int64_t kMaxCatchUpNs = 33000000;
+constexpr int64_t kMaxPhaseWakeLeadNs = 6000000LL;   // hasta 6 ms en single-player (en MP/P2P el ritmo es estricto a 16.715 ms)
+constexpr int64_t kSaveDebounceNs = 250000000LL;      // 250 ms tras la ultima escritura de partida
+constexpr int64_t kSaveMaxDeferNs = 2000000000LL;     // tope de 2 s para escrituras continuas
 // Salto automatico: se activa si el siguiente fotograma empezara mas tarde que esto respecto
 // a su reloj y se desactiva al volver por debajo del segundo umbral (histeresis).
 constexpr int64_t kAutoSkipStartLagNs = 6000000;
@@ -144,11 +149,14 @@ void ComputeTextureCacheBudget(size_t& budgetBytes, size_t& maxEntries, size_t& 
 #endif
 }
 
-constexpr int64_t kAdaptiveSlowThresholdNs = 18500000;
-constexpr int64_t kAdaptiveFastThresholdNs = 11500000;
-constexpr int kAdaptiveLevel1SlowFrames = 15;
-constexpr int kAdaptiveLevel2SlowFrames = 30;
+constexpr int kAdaptiveLevel1SlowFrames = 10;
+constexpr int kAdaptiveLevel2SlowFrames = 24;
 constexpr int kAdaptiveRecoverFastFrames = 120;
+constexpr int kAdaptiveRecoverMaxFrames = 960;
+constexpr int kAdaptiveCooldownFrames = 30;
+constexpr int kAdaptiveProbeFrames = 180;
+constexpr int64_t kAdaptiveSlowThresholdNs = 18500000LL;
+constexpr int64_t kAdaptiveFastThresholdNs = 11500000LL;
 
 int64_t NowNs() {
     return duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
@@ -318,14 +326,15 @@ void ConfigureEmulationThread(bool isGuest, int guestIndex) {
     ::pthread_setname_np(::pthread_self(), nameBuf);
 
     if (isGuest) {
-        // Guest 1 usa nice=-6 (debajo de Host emu=-10 y Host 3D=-8, pero encima de GL=-4 y UI=0)
-        // para que GLSurfaceView no compita al mismo nivel que el invitado del que depende el sync Ni-Fi.
-        const int targetNice = (guestIndex <= 1) ? -6 : -2;
+        // En modo dual big-core (Host en A75#0), el invitado P2 toma A75#1 exclusivo con nice=-8.
+        // En otros casos, nice=-6 para no quedar por debajo de GLSurfaceView (-4) ni competir con Host (-10).
+        const bool dualPin = (guestIndex == 1 && IsHostDualBigCorePinningActive());
+        const int targetNice = dualPin ? -8 : ((guestIndex <= 1) ? -6 : -2);
         const int actualPrio = SetCurrentThreadPrioritySafe(targetNice, -4, -2);
         const bool affinityOk = ApplyBalancedAffinityForGuest(guestIndex);
         __android_log_print(ANDROID_LOG_INFO, "PenguinDS",
-            "Guest thread %s: nice=%d | balanced_affinity=%s",
-            nameBuf, actualPrio, affinityOk ? "OK" : "FALLBACK");
+            "Guest thread %s: nice=%d | dualPin=%d | balanced_affinity=%s",
+            nameBuf, actualPrio, dualPin ? 1 : 0, affinityOk ? "OK" : "FALLBACK");
         return;
     }
 
@@ -367,6 +376,7 @@ int NormalizeFastForwardPercent(int value) noexcept {
             return 200;
     }
 }
+
 } // namespace
 
 Emulator::Emulator(const Config& cfg)
@@ -412,6 +422,7 @@ void Emulator::ApplyConfig(const Config& cfg) {
         cfg_.firmwarePath = cfg.firmwarePath;
         cfg_.useJit = cfg.useJit;
         cfg_.syncRtc = cfg.syncRtc;
+        cfg_.hardware3D = cfg.hardware3D;
         cfg_.threadedRender = cfg.threadedRender;
         cfg_.disableEdgeMarking = cfg.disableEdgeMarking;
         cfg_.depth16Bit = cfg.depth16Bit;
@@ -466,10 +477,18 @@ int Emulator::ReadMicInput(int16_t* out, int maxSamples) {
     if (!out || maxSamples <= 0) return 0;
     const int src = micSource_.load(std::memory_order_relaxed);
     if (src == static_cast<int>(MicSource::kWhiteNoise)) {
+        // Ruido de soplido turbulento de alta energia (picos cercanos a +-32700 + componente grave)
+        // para activar juegos estrictos como Mario Kart DS (globos), Zelda PH/ST, Bowser's Inside Story,
+        // WarioWare Touched!, Cooking Mama, Mario Party DS, Nintendogs y Resident Evil DS.
         for (int i = 0; i < maxSamples; ++i) {
             noiseState_ = noiseState_ * 1664525u + 1013904223u;
-            const int16_t sample = static_cast<int16_t>((noiseState_ >> 16) - 32768);
-            out[i] = static_cast<int16_t>(sample / 2);
+            const int32_t white = static_cast<int32_t>(noiseState_ >> 16) - 32768;
+            blowLp_ += (white - blowLp_) >> 2;
+            const uint32_t p = (blowPhase_++) & 0x3FFu;
+            // Modulacion suave de rafaga para evitar un nivel plano y garantizar cruces por cero y picos.
+            const int32_t env = (p < 768u) ? 5 : 3;
+            const int32_t mixed = ((white * 2 + blowLp_ * 3) * env) >> 3;
+            out[i] = static_cast<int16_t>(std::clamp(mixed, -32767, 32767));
         }
         return maxSamples;
     }
@@ -566,17 +585,24 @@ bool Emulator::InitConsole(std::string& error) {
         }
     }
 
-    // Evita colisiones de direccion MAC en Wi-Fi/Ni-Fi entre Host (slot 0) e invitados (slots 1..7).
-    // Solo se modifica en memoria para invitados (guestIndex > 0); single-player y archivos en disco no cambian.
+    // Evita colisiones de direccion MAC en Wi-Fi/Ni-Fi entre Host (slot 0) e invitados (slots 1..7),
+    // o entre telefonos en salas P2P (ENet/WMService) usando el mismo firmware.bin.
+    // Solo se modifica en memoria; archivos en disco no cambian.
     if (localCfg.guestIndex > 0) {
         auto& fwHeader = args.Firmware.GetHeader();
         fwHeader.MacAddr[5] = static_cast<melonDS::u8>(
             fwHeader.MacAddr[5] + static_cast<melonDS::u8>(localCfg.guestIndex & 0xFF));
         fwHeader.UpdateChecksum();
+    } else if (P2PMultiplayer::IsActive()) {
+        auto& fwHeader = args.Firmware.GetHeader();
+        uint8_t p2pMac[6]{};
+        P2PMultiplayer::CopyAssignedMac(p2pMac);
+        std::memcpy(fwHeader.MacAddr.data(), p2pMac, 6);
+        fwHeader.UpdateChecksum();
     }
 
     melonDS::JITArgs jitArgs;
-    jitArgs.MaxBlockSize = (localCfg.headlessGuest && localCfg.lowMemGuest) ? 24 : 32;
+    jitArgs.MaxBlockSize = (localCfg.headlessGuest && localCfg.lowMemGuest) ? 24 : 64;
     jitArgs.LiteralOptimizations = true;
     jitArgs.BranchOptimizations = true;
     // Invitados secundarios en Host evitan reservar 8 GiB de VA fastmem si hay muchos slots.
@@ -606,20 +632,30 @@ bool Emulator::InitConsole(std::string& error) {
     nds->SetRenderer(std::make_unique<melonDS::SoftRenderer>(*nds));
     melonDS::RendererSettings rs{};
     rs.ScaleFactor = 1;
+    const bool dualPin = IsHostDualBigCorePinningActive();
     const bool guestThreaded = localCfg.headlessGuest && !localCfg.lowMemGuest &&
-                               localCfg.threadedRender && localCfg.guestIndex <= 2;
+                               localCfg.threadedRender && localCfg.guestIndex <= 2 &&
+                               !dualPin;
+    // No forzar Threaded=false ni Depth16Bit=true desde el modo MP: llamar a SetupRenderThread()
+    // en caliente provoca tirones y anula los ajustes de video que el usuario activo.
     rs.Threaded = localCfg.headlessGuest ? guestThreaded : localCfg.threadedRender;
-    const bool mpBoost = !localCfg.headlessGuest && hostMpBoost_.load(std::memory_order_acquire);
-    rs.DisableEdgeMarking = localCfg.disableEdgeMarking || localCfg.headlessGuest || mpBoost;
-    rs.Depth16Bit = localCfg.depth16Bit || localCfg.headlessGuest || mpBoost;
+    rs.DisableEdgeMarking = localCfg.disableEdgeMarking || localCfg.headlessGuest;
+    rs.Depth16Bit = localCfg.depth16Bit || localCfg.headlessGuest;
     rs.KeepMainScreenTop = localCfg.keepMainScreenTop;
     rs.HiresCoordinates = false;
     rs.BetterPolygons = false;
     rs.TextureCacheBudgetBytes = texCacheBudgetBytes_;
     rs.TextureCacheMaxEntries = texCacheMaxEntries_;
     rs.TextureCacheRecycleMaxEntries = texCacheRecycleMaxEntries_;
-    rs.AllowParallelBands = localCfg.headlessGuest ? false : (GetFastCoreCount() >= 4);
+    const int fastCoresInit = GetFastCoreCount();
+    const unsigned int hwThreadsInit = std::thread::hardware_concurrency();
+    const int idealBandsInit = (fastCoresInit >= 2)
+        ? std::clamp(fastCoresInit, 2, 4)
+        : (hwThreadsInit >= 6 ? 3 : 2);
+    rs.AllowParallelBands = localCfg.headlessGuest ? false : (hwThreadsInit >= 4 || fastCoresInit >= 2);
+    rs.MaxParallelBands = idealBandsInit;
     rs.DisablePostProcess = localCfg.disablePostProcess;
+    rs.Hardware3D = !localCfg.headlessGuest && localCfg.hardware3D;
     {
         ScopedGuestThreadHint guestHint(localCfg.headlessGuest);
         nds->GetRenderer().SetRenderSettings(rs);
@@ -629,9 +665,9 @@ bool Emulator::InitConsole(std::string& error) {
     adaptiveFastFrames_ = 0;
 
 #ifdef __ANDROID__
-    __android_log_print(ANDROID_LOG_INFO, "PenguinDS", "InitConsole: software renderer ready");
+    __android_log_print(ANDROID_LOG_INFO, "PenguinDS", "InitConsole: renderer ready (hw3d=%d)", rs.Hardware3D ? 1 : 0);
     __android_log_print(ANDROID_LOG_INFO, "PenguinDS",
-        "Console config: mode=NDS (DSi=0) | bios9=%s | bios7=%s | firmware=%s (user=%s, len=%zu, lang=%d, color=%d, bday=%02d/%02d) | renderer=SoftRenderer | scale=%dx | 3dThreaded=%d | audioRate=%d | audioInterp=%d",
+        "Console config: mode=NDS (DSi=0) | bios9=%s | bios7=%s | firmware=%s (user=%s, len=%zu, lang=%d, color=%d, bday=%02d/%02d) | renderer=%s | scale=%dx | 3dThreaded=%d | bands=%d(%d) | audioRate=%d | audioInterp=%d",
         customArm9Loaded ? "custom" : "free",
         customArm7Loaded ? "custom" : "free",
         isGeneratedFw ? "generated" : "custom",
@@ -641,8 +677,11 @@ bool Emulator::InitConsole(std::string& error) {
         localCfg.firmwareFavoriteColor,
         localCfg.firmwareBirthdayDay,
         localCfg.firmwareBirthdayMonth,
+        rs.Hardware3D ? "Soft2D+GLES3_3D" : "SoftRenderer",
         rs.ScaleFactor,
         rs.Threaded ? 1 : 0,
+        rs.AllowParallelBands ? 1 : 0,
+        rs.MaxParallelBands,
         localCfg.audioSampleRate,
         localCfg.audioInterpolation);
 #endif
@@ -699,6 +738,11 @@ bool Emulator::LoadRom(RomBuffer data, uint32_t size,
         std::lock_guard<std::mutex> lk(saveMutex_);
         savePath_ = savePath;
         saveFileLen_ = sramLen;
+        saveDirty_ = false;
+        saveDirtyMin_ = 0;
+        saveDirtyMax_ = 0;
+        saveFirstDirtyNs_ = 0;
+        saveLastWriteNs_ = 0;
     }
 
     if (!InitConsole(error)) return false;   // consola limpia en cada ROM
@@ -709,6 +753,24 @@ bool Emulator::LoadRom(RomBuffer data, uint32_t size,
 
     auto cart = melonDS::NDSCart::ParseROM(std::move(data), size, this, std::move(cartArgs));
     if (!cart) { error = "ROM invalida o no soportada"; return false; }
+
+    {
+        const auto& hdr = cart->GetHeader();
+        std::memcpy(gameCode_, hdr.GameCode, 4);
+        gameCode_[4] = '\0';
+        gameCompat_ = LookupGameCompat(hdr.GameCode);
+#ifdef __ANDROID__
+        if (gameCompat_.title) {
+            __android_log_print(ANDROID_LOG_INFO, "PenguinDS",
+                "GameCompat [%s]: %s | keepEdge=%d | keepDepth24=%d | safeSkip=%d | tightWifi=%d",
+                gameCode_, gameCompat_.title,
+                gameCompat_.preserveEdgeMarking ? 1 : 0,
+                gameCompat_.preserveDepth24Bit ? 1 : 0,
+                gameCompat_.enforceSafeFrameSkip ? 1 : 0,
+                gameCompat_.tightWifiTiming ? 1 : 0);
+        }
+#endif
+    }
 
     bool syncRtc = false;
     {
@@ -727,6 +789,66 @@ bool Emulator::LoadRom(RomBuffer data, uint32_t size,
         }
         if (nds_->NeedsDirectBoot())
             nds_->SetupDirectBoot(romName);
+        if (!isHeadlessGuest_ && P2PMultiplayer::IsActive()) {
+            P2PMultiplayer::AttachConsole(nds_.get(), this, /*isFirmwareBoot=*/false);
+        }
+    }
+    return true;
+}
+
+bool Emulator::BootFirmware(std::string& error) {
+    Stop();
+    manualFrameSkipsRemaining_ = 0;
+    consecutiveFrameSkips_ = 0;
+    automaticFrameSkipActive_ = false;
+    automaticSkipRamp_ = kAutoSkipInitialConsecutive;
+    currentFrameSkipped_ = false;
+    runFastForward_ = false;
+    lastFastForwardPresentNs_ = 0;
+    autoSkipWorkEstimateNs_[0] = 0.0;
+    autoSkipWorkEstimateNs_[1] = 0.0;
+    adaptiveLevel_ = 0;
+    adaptiveSlowFrames_ = 0;
+    adaptiveFastFrames_ = 0;
+
+    {
+        std::lock_guard<std::mutex> lk(saveMutex_);
+        savePath_.clear();
+        saveFileLen_ = 0;
+        saveDirty_ = false;
+        saveDirtyMin_ = 0;
+        saveDirtyMax_ = 0;
+        saveFirstDirtyNs_ = 0;
+        saveLastWriteNs_ = 0;
+    }
+
+    if (!InitConsole(error)) return false;
+
+    bool syncRtc = false;
+    {
+        std::lock_guard<std::mutex> lk(configMutex_);
+        syncRtc = cfg_.syncRtc;
+    }
+
+    {
+        std::lock_guard<std::mutex> stepLk(emuStepMutex_);
+        std::lock_guard<std::mutex> lk(ndsMutex_);
+        if (nds_->NeedsDirectBoot()) {
+            error = "Descarga DS requiere BIOS ARM9/ARM7 nativas y firmware.bin arrancable de Nintendo DS (no FreeBIOS ni firmware generado).";
+            nds_.reset();
+            return false;
+        }
+        romName_ = "DS Firmware";
+        std::memset(gameCode_, 0, sizeof(gameCode_));
+        gameCompat_ = {};
+        nds_->SetNDSCart(nullptr);
+        nds_->Reset();
+        if (syncRtc) {
+            SyncRtcToSystemTime();
+        }
+        if (!isHeadlessGuest_ && P2PMultiplayer::IsActive()) {
+            P2PMultiplayer::AttachConsole(nds_.get(), this, /*isFirmwareBoot=*/true);
+        }
     }
     return true;
 }
@@ -764,6 +886,9 @@ void Emulator::Reset() {
     // Direct boot necesita un cartucho: sin ROM no hay nada que arrancar
     if (nds_->CartInserted() && nds_->NeedsDirectBoot())
         nds_->SetupDirectBoot(romName_.empty() ? std::string("game.nds") : romName_);
+    if (!isHeadlessGuest_ && P2PMultiplayer::IsActive()) {
+        P2PMultiplayer::AttachConsole(nds_.get(), this, !nds_->CartInserted());
+    }
 }
 
 bool Emulator::WriteFullSaveLocked() {
@@ -782,7 +907,72 @@ bool Emulator::WriteFullSaveLocked() {
 #endif
     std::fclose(f);
     saveFileLen_ = len;
+    saveDirty_ = false;
+    saveDirtyMin_ = 0;
+    saveDirtyMax_ = 0;
+    saveFirstDirtyNs_ = 0;
+    saveLastWriteNs_ = 0;
     return written == len;
+}
+
+bool Emulator::FlushDirtySaveLocked() {
+    if (!nds_) return false;
+    const uint8_t* data = nds_->GetNDSSave();
+    const uint32_t len = nds_->GetNDSSaveLength();
+    std::lock_guard<std::mutex> lk(saveMutex_);
+    if (!saveDirty_ || savePath_.empty() || !data || len == 0) return false;
+    if (saveFileLen_ != len) {
+        FILE* f = std::fopen(savePath_.c_str(), "wb");
+        if (!f) return false;
+        const size_t written = std::fwrite(data, 1, len, f);
+        std::fflush(f);
+        std::fclose(f);
+        if (written != len) return false;
+        saveFileLen_ = len;
+    } else {
+        const uint32_t off = std::min(saveDirtyMin_, len);
+        const uint32_t end = std::min(saveDirtyMax_, len);
+        if (end > off) {
+            FILE* f = std::fopen(savePath_.c_str(), "r+b");
+            if (!f) {
+                f = std::fopen(savePath_.c_str(), "wb");
+                if (!f) return false;
+                std::fwrite(data, 1, len, f);
+            } else {
+                std::fseek(f, static_cast<long>(off), SEEK_SET);
+                std::fwrite(data + off, 1, end - off, f);
+            }
+            std::fflush(f);
+            std::fclose(f);
+        }
+    }
+    saveDirty_ = false;
+    saveDirtyMin_ = 0;
+    saveDirtyMax_ = 0;
+    saveFirstDirtyNs_ = 0;
+    saveLastWriteNs_ = 0;
+    return true;
+}
+
+void Emulator::FlushDirtySaveIfDue(bool force) {
+    bool shouldFlush = false;
+    {
+        std::lock_guard<std::mutex> lk(saveMutex_);
+        if (saveDirty_) {
+            if (force) {
+                shouldFlush = true;
+            } else {
+                const int64_t now = NowNs();
+                if ((now - saveLastWriteNs_) >= kSaveDebounceNs ||
+                    (saveFirstDirtyNs_ > 0 && (now - saveFirstDirtyNs_) >= kSaveMaxDeferNs)) {
+                    shouldFlush = true;
+                }
+            }
+        }
+    }
+    if (shouldFlush) {
+        FlushDirtySaveLocked();
+    }
 }
 
 bool Emulator::FlushSave() {
@@ -919,6 +1109,7 @@ void Emulator::Start() {
 void Emulator::Pause() {
     std::unique_lock<std::mutex> lk(pauseMutex_);
     paused_.store(true, std::memory_order_release);
+    paceCv_.notify_all();
     if (std::this_thread::get_id() == emuThreadId_) return;
     if (!running_.load(std::memory_order_acquire)) return;
     // Espera acotada hasta que termine el frame activo para evitar carreras con FlushSave/audio/mic
@@ -926,6 +1117,8 @@ void Emulator::Pause() {
     pauseAckCv_.wait_for(lk, std::chrono::milliseconds(500), [this] {
         return !inFrame_ || !running_.load(std::memory_order_acquire);
     });
+    lk.unlock();
+    FlushDirtySaveIfDue(true);
 }
 
 void Emulator::Resume() {
@@ -946,7 +1139,18 @@ void Emulator::Stop() {
     }
     pauseCv_.notify_all();
     pauseAckCv_.notify_all();
+    paceCv_.notify_all();
     if (thread_.joinable()) thread_.join();
+    if (!isHeadlessGuest_ && nds_) {
+        P2PMultiplayer::DetachConsole(nds_.get());
+    }
+    FlushDirtySaveIfDue(true);
+}
+
+void Emulator::WakeFromPace() noexcept {
+    paceWakePending_.store(true, std::memory_order_release);
+    paceWakeSeq_.fetch_add(1, std::memory_order_release);
+    paceCv_.notify_one();
 }
 
 void Emulator::SetAudioActive(bool active, int bufferFrames) {
@@ -964,22 +1168,35 @@ void Emulator::ApplyRendererAndAudioSettings(const Config& localCfg, int adaptiv
     if (!nds_) return;
     melonDS::RendererSettings rs{};
     rs.ScaleFactor = 1;
+    const bool dualPin = IsHostDualBigCorePinningActive();
     const bool guestThreaded = localCfg.headlessGuest && !localCfg.lowMemGuest &&
-                               localCfg.threadedRender && localCfg.guestIndex <= 2;
+                               localCfg.threadedRender && localCfg.guestIndex <= 2 &&
+                               !dualPin;
+    // No forzar Threaded=false ni Depth16Bit=true desde el modo MP: llamar a SetupRenderThread()
+    // en caliente provoca tirones y anula los ajustes de video que el usuario activo.
     rs.Threaded = localCfg.headlessGuest ? guestThreaded : localCfg.threadedRender;
-    const bool mpBoost = !localCfg.headlessGuest && hostMpBoost_.load(std::memory_order_acquire);
-    rs.DisableEdgeMarking = localCfg.disableEdgeMarking || localCfg.headlessGuest || mpBoost || adaptiveLevel >= 1;
-    // No alternar Depth16Bit desde el gobernador adaptativo: reasignar el buffer
-    // de profundidad llama a SetupRenderThread() y genera tirones visibles.
-    rs.Depth16Bit = localCfg.depth16Bit || localCfg.headlessGuest || mpBoost;
+    // El gobernador adaptativo no desactiva edge marking en juegos que dependen de contornos.
+    const bool allowAdaptiveNoEdge = !gameCompat_.preserveEdgeMarking;
+    rs.DisableEdgeMarking = localCfg.disableEdgeMarking || localCfg.headlessGuest ||
+                            (adaptiveLevel >= 1 && allowAdaptiveNoEdge);
+    rs.Depth16Bit = localCfg.headlessGuest
+        ? (localCfg.depth16Bit && !gameCompat_.preserveDepth24Bit)
+        : localCfg.depth16Bit;
     rs.KeepMainScreenTop = localCfg.keepMainScreenTop;
     rs.HiresCoordinates = false;
     rs.BetterPolygons = false;
     rs.TextureCacheBudgetBytes = texCacheBudgetBytes_;
     rs.TextureCacheMaxEntries = texCacheMaxEntries_;
     rs.TextureCacheRecycleMaxEntries = texCacheRecycleMaxEntries_;
-    rs.AllowParallelBands = localCfg.headlessGuest ? false : (GetFastCoreCount() >= 4);
+    const int fastCoresRun = GetFastCoreCount();
+    const unsigned int hwThreadsRun = std::thread::hardware_concurrency();
+    const int idealBandsRun = (fastCoresRun >= 2)
+        ? std::clamp(fastCoresRun, 2, 4)
+        : (hwThreadsRun >= 6 ? 3 : 2);
+    rs.AllowParallelBands = localCfg.headlessGuest ? false : (hwThreadsRun >= 4 || fastCoresRun >= 2);
+    rs.MaxParallelBands = idealBandsRun;
     rs.DisablePostProcess = localCfg.disablePostProcess;
+    rs.Hardware3D = !localCfg.headlessGuest && localCfg.hardware3D;
     {
         ScopedGuestThreadHint guestHint(localCfg.headlessGuest);
         nds_->GetRenderer().SetRenderSettings(rs);
@@ -987,10 +1204,14 @@ void Emulator::ApplyRendererAndAudioSettings(const Config& localCfg, int adaptiv
 
     const bool hostMix = !delegateAudioSpu_.load(std::memory_order_acquire);
     nds_->SPU.SetHostMixingEnabled(hostMix);
-    const int effInterp = (localCfg.headlessGuest || adaptiveLevel >= 2) ? 0 : localCfg.audioInterpolation;
+    // Invitados respetan interpolacion lineal (1) y salida de 16 bits para evitar
+    // aspereza/ruido de cuantizacion al comprimir por ADPCM 4:1 en juegos exigentes.
+    const int effInterp = localCfg.headlessGuest
+        ? std::min(localCfg.audioInterpolation, 1)
+        : ((adaptiveLevel >= 2) ? 0 : localCfg.audioInterpolation);
     nds_->SPU.SetInterpolation(ToAudioInterpolation(effInterp));
     nds_->SPU.SetDegrade10Bit(localCfg.headlessGuest
-        ? melonDS::AudioBitDepth::_10Bit
+        ? melonDS::AudioBitDepth::_16Bit
         : static_cast<melonDS::AudioBitDepth>(localCfg.audioBitDepth));
 }
 
@@ -1063,21 +1284,48 @@ void Emulator::UpdateAdaptiveGovernor(int64_t frameWorkNs, bool isFastForward) {
     }
     if (isFastForward) return;
 
+    // Histeresis DRS con backoff exponencial (inspirada en NucleoDual64 dynamic_scale.c)
+    // para evitar oscilaciones en escenas al limite (p. ej. replays de Mario Kart DS).
+    if (adaptiveCooldown_ > 0) --adaptiveCooldown_;
+
     int newLevel = adaptiveLevel_;
-    if (frameWorkNs > kAdaptiveSlowThresholdNs) {
+    if (adaptiveProbeLeft_ > 0) {
+        --adaptiveProbeLeft_;
+        if (frameWorkNs > kAdaptiveSlowThresholdNs) {
+            ++adaptiveSlowFrames_;
+            adaptiveFastFrames_ = 0;
+            if (adaptiveSlowFrames_ >= kAdaptiveLevel1SlowFrames && newLevel < 2) {
+                ++newLevel;
+                adaptiveProbeLeft_ = 0;
+                adaptiveCooldown_ = kAdaptiveCooldownFrames;
+                adaptiveDwellNeeded_ = std::min(adaptiveDwellNeeded_ * 2, kAdaptiveRecoverMaxFrames);
+                adaptiveSlowFrames_ = 0;
+            }
+        } else {
+            adaptiveSlowFrames_ = 0;
+            if (adaptiveProbeLeft_ == 0) {
+                adaptiveDwellNeeded_ = kAdaptiveRecoverFastFrames;
+            }
+        }
+    } else if (frameWorkNs > kAdaptiveSlowThresholdNs) {
         ++adaptiveSlowFrames_;
         adaptiveFastFrames_ = 0;
-        if (adaptiveSlowFrames_ >= kAdaptiveLevel2SlowFrames) {
-            newLevel = 2;
-        } else if (adaptiveSlowFrames_ >= kAdaptiveLevel1SlowFrames && newLevel < 1) {
-            newLevel = 1;
+        if (adaptiveCooldown_ == 0) {
+            if (adaptiveSlowFrames_ >= kAdaptiveLevel2SlowFrames && newLevel < 2) {
+                newLevel = 2;
+                adaptiveCooldown_ = kAdaptiveCooldownFrames;
+            } else if (adaptiveSlowFrames_ >= kAdaptiveLevel1SlowFrames && newLevel < 1) {
+                newLevel = 1;
+                adaptiveCooldown_ = kAdaptiveCooldownFrames;
+            }
         }
     } else if (frameWorkNs < kAdaptiveFastThresholdNs) {
         ++adaptiveFastFrames_;
         adaptiveSlowFrames_ = 0;
-        if (adaptiveFastFrames_ >= kAdaptiveRecoverFastFrames && newLevel > 0) {
+        if (adaptiveFastFrames_ >= adaptiveDwellNeeded_ && newLevel > 0) {
             --newLevel;
             adaptiveFastFrames_ = 0;
+            adaptiveProbeLeft_ = kAdaptiveProbeFrames;
         }
     } else {
         adaptiveSlowFrames_ = 0;
@@ -1113,6 +1361,11 @@ void Emulator::ApplyPendingRuntimeSettings() {
         adaptiveFastFrames_ = 0;
     }
     ApplyRendererAndAudioSettings(localCfg, adaptiveLevel_);
+#ifdef __ANDROID__
+    if (!isHeadlessGuest_) {
+        UpdateHostThermalAffinity();
+    }
+#endif
 
     if (localCfg.syncRtc) {
         SyncRtcToSystemTime();
@@ -1124,8 +1377,17 @@ void Emulator::ApplyInput() {
     nds_->SetKeyMask(~pressed & 0xFFF);
 
     if (touching_.load(std::memory_order_acquire)) {
+        pendingTap_.store(false, std::memory_order_release);
         const int x = touchX_.load(std::memory_order_relaxed);
         const int y = touchY_.load(std::memory_order_relaxed);
+        nds_->TouchScreen(
+            static_cast<uint16_t>(x < 0 ? 0 : (x > kScreenW - 1 ? kScreenW - 1 : x)),
+            static_cast<uint16_t>(y < 0 ? 0 : (y > kScreenH - 1 ? kScreenH - 1 : y)));
+        wasTouching_ = true;
+    } else if (pendingTap_.exchange(false, std::memory_order_acq_rel)) {
+        // Garantiza que toques breves (<1 frame) se registren al menos durante 1 frame DS completo.
+        const int x = pendingTapX_.load(std::memory_order_relaxed);
+        const int y = pendingTapY_.load(std::memory_order_relaxed);
         nds_->TouchScreen(
             static_cast<uint16_t>(x < 0 ? 0 : (x > kScreenW - 1 ? kScreenW - 1 : x)),
             static_cast<uint16_t>(y < 0 ? 0 : (y > kScreenH - 1 ? kScreenH - 1 : y)));
@@ -1151,13 +1413,14 @@ bool Emulator::ShouldSkipFrame() {
             return true;
         }
     }
-    const auto mode = static_cast<FrameSkipMode>(
+    auto mode = static_cast<FrameSkipMode>(
         std::clamp(frameSkipMode_.load(std::memory_order_relaxed), 0, 2));
     int maxSkips = std::clamp(frameSkipMax_.load(std::memory_order_relaxed), 0, 9);
+    // Respetar FrameSkip=NONE del usuario; solo el gobernador adaptativo opt-in escala saltos.
     if (mode == FrameSkipMode::kAutomatic && adaptiveLevel_ >= 2 && maxSkips < 3) {
         maxSkips = 3;
     }
-    const bool safeSkip = frameSkipSafe_.load(std::memory_order_relaxed);
+    const bool safeSkip = frameSkipSafe_.load(std::memory_order_relaxed) || gameCompat_.enforceSafeFrameSkip;
     const bool fastForward = fastForward_.load(std::memory_order_acquire);
     const int mult = fastForwardMultiplier_.load(std::memory_order_relaxed);
     const bool isTrueFastForward = fastForward && (mult == 0 || mult > 100);
@@ -1210,28 +1473,25 @@ bool Emulator::ShouldSkipFrame() {
     if (mode == FrameSkipMode::kManual) {
         wantsSkip = manualFrameSkipsRemaining_ > 0;
     } else {
-        // Se decide el salto del SIGUIENTE frame antes de que este termine, para que el
-        // render 3D que se lanza al final de este frame (VCount 215) corresponda al mismo
-        // frame que el 2D. Se proyecta el atraso del siguiente inicio con el tiempo que
-        // suele tardar un frame del mismo tipo (dibujado o saltado).
-        int64_t projectedLagNs = 0;
+        // Se decide el salto del SIGUIENTE frame proyectando el atraso si se dibuja (evita
+        // oscilacion tipo diente de sierra 60/30 fps al alternar estimaciones de frame dibujado vs saltado).
+        int64_t projectedDrawLagNs = 0;
         if (pacingActive_) {
-            const double estimate = autoSkipWorkEstimateNs_[currentFrameSkipped_ ? 1 : 0];
-            const double estimatedWorkNs = estimate > 0.0
-                ? estimate
+            const double drawnEstimate = autoSkipWorkEstimateNs_[0] > 0.0
+                ? autoSkipWorkEstimateNs_[0]
                 : static_cast<double>(targetFrameNs);
-            projectedLagNs = std::max<int64_t>(
-                0, pacingLagNs_ + static_cast<int64_t>(estimatedWorkNs) - targetFrameNs);
+            projectedDrawLagNs = std::max<int64_t>(
+                0, pacingLagNs_ + static_cast<int64_t>(drawnEstimate) - targetFrameNs);
         }
 
         const int64_t startLagNs = isHeadlessGuest_ ? kGuestAutoSkipStartLagNs : kAutoSkipStartLagNs;
         const int64_t stopLagNs = isHeadlessGuest_ ? kGuestAutoSkipStopLagNs : kAutoSkipStopLagNs;
         if (!automaticFrameSkipActive_) {
-            if (projectedLagNs > startLagNs) {
+            if (projectedDrawLagNs > startLagNs) {
                 automaticFrameSkipActive_ = true;
                 automaticSkipRamp_ = kAutoSkipInitialConsecutive;
             }
-        } else if (projectedLagNs < stopLagNs) {
+        } else if (pacingLagNs_ < stopLagNs && projectedDrawLagNs < startLagNs) {
             automaticFrameSkipActive_ = false;
             automaticSkipRamp_ = kAutoSkipInitialConsecutive;
         }
@@ -1239,9 +1499,7 @@ bool Emulator::ShouldSkipFrame() {
         if (automaticFrameSkipActive_) {
             const int allowedSkips = std::min(maxSkips, automaticSkipRamp_);
             wantsSkip = consecutiveFrameSkips_ < allowedSkips;
-            // Si el tope inicial de saltos seguidos se queda corto y el atraso persiste,
-            // se permite un salto consecutivo mas (hasta el maximo configurado).
-            if (!wantsSkip && projectedLagNs > startLagNs &&
+            if (!wantsSkip && projectedDrawLagNs > startLagNs &&
                 automaticSkipRamp_ < maxSkips) {
                 ++automaticSkipRamp_;
             }
@@ -1373,6 +1631,7 @@ void Emulator::RunOneFrame() {
             : estimate + (workNs - estimate) * kAutoSkipWorkSmoothing;
         currentFrameSkipped_ = nextFrameSkip;
         UpdateAdaptiveGovernor(workNsInt, fastForwardNow);
+        FlushDirtySaveIfDue(false);
     };
 
     if (skipFrame) {
@@ -1436,13 +1695,60 @@ void Emulator::PaceFrame() {
         return;
     }
 
-    // Ritmo propio del hilo de emulacion a 59.8261 Hz: nunca espera ni se bloquea por el audio.
+    // Ritmo propio del hilo de emulacion a 59.8261 Hz nativos DS.
+    // En MP/P2P el deadline de 16.715 ms es estricto mientras PollHost() atiende red cada <=250 us.
+    const bool p2pAttached = !isHeadlessGuest_ && P2PMultiplayer::IsGameAttached();
     nextFrameNs_ += kFrameNs;
     const int64_t now = NowNs();
+    if (nextFrameNs_ > now + kFrameNs * 2) {
+        nextFrameNs_ = now + kFrameNs;
+    }
     if (nextFrameNs_ > now) {
         const steady_clock::time_point deadline =
             steady_clock::time_point(nanoseconds(nextFrameNs_));
-        std::this_thread::sleep_until(deadline);
+        const int64_t maxLead = p2pAttached ? 0LL : kMaxPhaseWakeLeadNs;
+        const int64_t wakeWindowStart = nextFrameNs_ - maxLead;
+        std::unique_lock<std::mutex> lk(paceMutex_);
+        if (p2pAttached && P2PMultiplayer::CanPollHost()) {
+            // Service host/peer WM packets in <=250 us slices without ever exiting before
+            // nextFrameNs_ (exiting early on NeedsGuestCycles discarded frame sleep -> ~2x speed).
+            lk.unlock();
+            while (running_.load(std::memory_order_acquire) &&
+                   !paused_.load(std::memory_order_acquire)) {
+                const int64_t curNs = NowNs();
+                if (curNs >= nextFrameNs_) break;
+                const int64_t sliceNs = std::min<int64_t>(nextFrameNs_ - curNs, 250000LL);
+                std::this_thread::sleep_for(nanoseconds(sliceNs));
+                P2PMultiplayer::PollHost();
+            }
+            paceWakePending_.store(false, std::memory_order_release);
+        } else if (p2pAttached) {
+            paceCv_.wait_until(lk, deadline, [this] {
+                return !running_.load(std::memory_order_acquire) ||
+                       paused_.load(std::memory_order_acquire);
+            });
+            paceWakePending_.store(false, std::memory_order_release);
+        } else {
+            if (now < wakeWindowStart) {
+                const steady_clock::time_point earlyDeadline =
+                    steady_clock::time_point(nanoseconds(wakeWindowStart));
+                paceCv_.wait_until(lk, earlyDeadline, [this] {
+                    return !running_.load(std::memory_order_acquire) ||
+                           paused_.load(std::memory_order_acquire);
+                });
+            }
+            if (running_.load(std::memory_order_acquire) &&
+                !paused_.load(std::memory_order_acquire) &&
+                !paceWakePending_.exchange(false, std::memory_order_acq_rel) &&
+                NowNs() < nextFrameNs_) {
+                paceCv_.wait_until(lk, deadline, [this] {
+                    return !running_.load(std::memory_order_acquire) ||
+                           paused_.load(std::memory_order_acquire) ||
+                           paceWakePending_.load(std::memory_order_acquire);
+                });
+                paceWakePending_.store(false, std::memory_order_release);
+            }
+        }
         perfSleepNs_ += NowNs() - now;
     } else if (now - nextFrameNs_ > kMaxCatchUpNs) {
         nextFrameNs_ = now;  // nos atrasamos mas de ~2 fotogramas: resincroniza sin acelerar
@@ -1549,6 +1855,15 @@ void Emulator::ThreadMain() {
         // Retraso del inicio real respecto al previsto (lo usa el salto automatico).
         pacingLagNs_ = std::max<int64_t>(0, t0 - nextFrameNs_);
         RunOneFrame();
+        if (!isHeadlessGuest_ && P2PMultiplayer::IsGameAttached()) {
+            const int64_t frameEndNs = NowNs();
+            const int64_t remNs = (nextFrameNs_ + kFrameNs) - frameEndNs;
+            const uint32_t budgetUs = remNs > 0
+                ? static_cast<uint32_t>(std::min<int64_t>(remNs / 1000LL, 4000))
+                : 0u;
+            P2PMultiplayer::SetFastForward(fastForward_.load(std::memory_order_relaxed));
+            P2PMultiplayer::OnFrame(budgetUs);
+        }
         const int64_t t1 = NowNs();
         {
             std::lock_guard<std::mutex> lk(pauseMutex_);
@@ -1590,9 +1905,10 @@ void Emulator::ThreadMain() {
             const double skipPercent = emuFrames > 0
                 ? 100.0 * static_cast<double>(skippedFrames) / emuFrames
                 : 0.0;
+            const int64_t limitNs = kFrameNs;
             int64_t overLimitCount = 0;
             for (size_t i = 0; i < sortedCount; ++i) {
-                if (sortedFrameTimes[i] > 16715000LL) ++overLimitCount;
+                if (sortedFrameTimes[i] > limitNs) ++overLimitCount;
             }
             const double overLimitPercent = sortedCount > 0
                 ? 100.0 * static_cast<double>(overLimitCount) / sortedCount
@@ -1633,8 +1949,9 @@ void Emulator::ThreadMain() {
                 const int queuedAudio = audioQueuedFrames_.load(std::memory_order_relaxed);
                 const int32_t xruns = audioXRunCount_.load(std::memory_order_relaxed);
                 __android_log_print(ANDROID_LOG_INFO, "PenguinDS",
-                    "Perf | Emu: %.1f fps (avg %.2f ms/frame, p50 %.2f, p95 %.2f, p99 %.2f, >16.715ms %.2f%%, skip %.1f%% = %u/s) | Present: %.1f fps (avg %.2f ms/frame)",
-                    emuFps, emuAvgMs, emuP50Ms, emuP95Ms, emuP99Ms, overLimitPercent,
+                    "Perf | Emu: %.1f fps (avg %.2f ms/frame, p50 %.2f, p95 %.2f, p99 %.2f, >%.2fms %.2f%%, skip %.1f%% = %u/s) | Present: %.1f fps (avg %.2f ms/frame)",
+                    emuFps, emuAvgMs, emuP50Ms, emuP95Ms, emuP99Ms,
+                    static_cast<double>(limitNs) / 1e6, overLimitPercent,
                     skipPercent, skippedFrames, presFps, presAvgMs);
                 if (perfLogFrames > 0 && perfLogElapsedNs > 0) {
                     const double perFrame = 1.0 / (static_cast<double>(perfLogFrames) * 1e6);
@@ -1663,6 +1980,11 @@ void Emulator::ThreadMain() {
         }
 
         PaceFrame();
+    }
+    // Release any thread-owned renderer context (offscreen EGL) on the emulation thread.
+    {
+        std::lock_guard<std::mutex> stepLk(emuStepMutex_);
+        if (nds_) nds_->GPU.GetRenderer().Stop();
     }
     {
         std::lock_guard<std::mutex> lk(pauseMutex_);
@@ -1770,6 +2092,7 @@ Emulator::CoreDiagCounters Emulator::GetDiagCounters() noexcept {
     }
 #ifdef JIT_ENABLED
     out.jitEnabled = nds_->IsJITEnabled();
+    out.jitFastMem = nds_->JIT.FastMemoryEnabled();
     const auto js = nds_->JIT.GetStats();
     out.jitCompiled = js.blocksCompiled;
     out.jitRestored = js.blocksRestored;
@@ -1778,31 +2101,39 @@ Emulator::CoreDiagCounters Emulator::GetDiagCounters() noexcept {
     out.jitCompileTimeNs = js.compileTimeNs;
 #else
     out.jitEnabled = false;
+    out.jitFastMem = false;
 #endif
     return out;
 }
 
 void Emulator::OnNdsSaveWrite(const uint8_t* data, uint32_t len, uint32_t offset, uint32_t writeLen) {
-    std::lock_guard<std::mutex> lk(saveMutex_);
-    if (savePath_.empty() || !data || len == 0) return;
-
-    FILE* f = nullptr;
-    if (saveFileLen_ != len) {
-        // Archivo nuevo o de otro tamano: escribimos el buffer completo
-        f = std::fopen(savePath_.c_str(), "wb");
-        if (!f) return;
-        std::fwrite(data, 1, len, f);
-        saveFileLen_ = len;
-    } else {
-        f = std::fopen(savePath_.c_str(), "r+b");
-        if (!f) f = std::fopen(savePath_.c_str(), "wb");
-        if (!f) return;
-        if (offset + writeLen > len) writeLen = len - offset;
-        std::fseek(f, (long)offset, SEEK_SET);
-        std::fwrite(data + offset, 1, writeLen, f);
+    bool writeFullNow = false;
+    {
+        std::lock_guard<std::mutex> lk(saveMutex_);
+        if (savePath_.empty() || !data || len == 0) return;
+        if (saveFileLen_ != len) {
+            writeFullNow = true;
+        } else {
+            if (offset < len) {
+                const uint32_t clampedLen = std::min(writeLen, len - offset);
+                const uint32_t end = offset + clampedLen;
+                if (!saveDirty_) {
+                    saveDirty_ = true;
+                    saveDirtyMin_ = offset;
+                    saveDirtyMax_ = end;
+                    saveFirstDirtyNs_ = NowNs();
+                } else {
+                    saveDirtyMin_ = std::min(saveDirtyMin_, offset);
+                    saveDirtyMax_ = std::max(saveDirtyMax_, end);
+                }
+                saveLastWriteNs_ = NowNs();
+            }
+            return;
+        }
     }
-    std::fflush(f);
-    std::fclose(f);
+    if (writeFullNow) {
+        WriteFullSaveLocked();
+    }
 }
 
 } // namespace penguinds

@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -28,6 +29,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -76,6 +78,7 @@ import com.penguinds.emu.diagnostics.DiagnosticsSettingsPane
 import com.penguinds.emu.ui.about.AboutContent
 import com.penguinds.emu.ui.about.GplLicenseDialog
 import com.penguinds.emu.ui.about.ThirdPartyNoticesDialog
+import com.penguinds.emu.ui.romlist.RomListViewModel
 import com.penguinds.emu.ui.theme.PenguinDSAccordionSection
 import com.penguinds.emu.ui.theme.PenguinDSBadge
 import com.penguinds.emu.ui.theme.PenguinDSBadgeTone
@@ -137,15 +140,17 @@ fun SettingsScreen(
     onOpenAbout: () -> Unit,
     onRefreshRomList: () -> Unit,
     onNavigateBack: () -> Unit,
+    romListViewModel: RomListViewModel? = null,
     onOpenControlLayout: () -> Unit = {},
     onOpenKeyMapping: () -> Unit = {},
-    onLaunchMpHost: (String, String) -> Unit = { _, _ -> },
-    onLaunchClientSession: (String, Long) -> Unit = { _, _ -> },
+    onLaunchP2PGame: (String, String) -> Unit = { _, _ -> },
+    onLaunchFirmware: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val biosStatus by viewModel.biosStatus.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     var showLicenseDialog by rememberSaveable { mutableStateOf(false) }
     var showNoticesDialog by rememberSaveable { mutableStateOf(false) }
 
@@ -219,8 +224,23 @@ fun SettingsScreen(
         config = config,
         biosStatus = biosStatus,
         viewModel = viewModel,
-        onLaunchMpHost = onLaunchMpHost,
-        onLaunchClientSession = onLaunchClientSession,
+        romListViewModel = romListViewModel,
+        updateState = updateState,
+        onCheckOrDownloadUpdate = {
+            when (val st = updateState) {
+                is UpdateUiState.Available -> viewModel.downloadAndInstallUpdate(st.manifest)
+                is UpdateUiState.ReadyToInstall -> viewModel.installDownloadedUpdate()
+                is UpdateUiState.Error -> if (st.manifest != null) {
+                    viewModel.downloadAndInstallUpdate(st.manifest)
+                } else {
+                    viewModel.checkForUpdates(manual = true, showPromptIfAvailable = true)
+                }
+                UpdateUiState.Checking, is UpdateUiState.Downloading -> Unit
+                else -> viewModel.checkForUpdates(manual = true, showPromptIfAvailable = true)
+            }
+        },
+        onLaunchP2PGame = onLaunchP2PGame,
+        onLaunchFirmware = onLaunchFirmware,
         isSustainedPerformanceSupported = viewModel.isSustainedPerformanceSupported,
         defaultSavesPath = viewModel.defaultSavesPath,
         defaultStatesPath = viewModel.defaultStatesPath,
@@ -262,10 +282,12 @@ fun SettingsScreen(
         onClearBiosFile = viewModel::clearBiosFile,
         onSetUseJit = viewModel::setUseJit,
         onSetSyncRtc = viewModel::setSyncRtc,
+        onSetHardware3D = viewModel::setHardware3D,
         onSetThreadedRender = viewModel::setThreadedRender,
         onSetEdgeMarkingEnabled = viewModel::setEdgeMarkingEnabled,
         onSetDepth16Bit = viewModel::setDepth16Bit,
         onSetLowBandwidthRgb565 = viewModel::setLowBandwidthRgb565,
+        onSetUseVulkan = viewModel::setUseVulkan,
         onSetAdaptivePerformance = viewModel::setAdaptivePerformance,
         onSetFrameSkipMode = viewModel::setFrameSkipMode,
         onSetMaxConsecutiveFrameSkips = viewModel::setMaxConsecutiveFrameSkips,
@@ -358,6 +380,7 @@ fun SettingsScreenContent(
     onClearBiosFile: (BiosFileKind) -> Unit = {},
     onSetUseJit: (Boolean) -> Unit = {},
     onSetSyncRtc: (Boolean) -> Unit = {},
+    onSetHardware3D: (Boolean) -> Unit = {},
     onSetThreadedRender: (Boolean) -> Unit = {},
     onSetVideoFilter: (VideoFilterMode) -> Unit = {},
     onSetShowFpsCounter: (Boolean) -> Unit = {},
@@ -387,10 +410,14 @@ fun SettingsScreenContent(
     onApplyLowEndPreset: () -> Unit = {},
     onSetDepth16Bit: (Boolean) -> Unit = {},
     onSetLowBandwidthRgb565: (Boolean) -> Unit = {},
+    onSetUseVulkan: (Boolean) -> Unit = {},
     onSetAdaptivePerformance: (Boolean) -> Unit = {},
     viewModel: SettingsViewModel? = null,
-    onLaunchMpHost: (String, String) -> Unit = { _, _ -> },
-    onLaunchClientSession: (String, Long) -> Unit = { _, _ -> },
+    romListViewModel: RomListViewModel? = null,
+    updateState: UpdateUiState = UpdateUiState.Idle,
+    onCheckOrDownloadUpdate: () -> Unit = {},
+    onLaunchP2PGame: (String, String) -> Unit = { _, _ -> },
+    onLaunchFirmware: () -> Unit = {},
 ) {
     var selectedPane by rememberSaveable { mutableStateOf(initialPane) }
 
@@ -475,6 +502,8 @@ fun SettingsScreenContent(
                                 onSetThemeMode = onSetThemeMode,
                                 onSetSustainedPerformanceMode = onSetSustainedPerformanceMode,
                                 onSetReceiveUpdates = onSetReceiveUpdates,
+                                updateState = updateState,
+                                onCheckOrDownloadUpdate = onCheckOrDownloadUpdate,
                                 contentPadding = rightPadding,
                             )
                             SettingsPane.ROMS -> RomsSettingsPane(
@@ -514,6 +543,7 @@ fun SettingsScreenContent(
                             )
                             SettingsPane.VIDEO -> VideoSettingsPane(
                                 config = config,
+                                onSetHardware3D = onSetHardware3D,
                                 onSetThreadedRender = onSetThreadedRender,
                                 onSetFrameSkipMode = onSetFrameSkipMode,
                                 onSetMaxConsecutiveFrameSkips = onSetMaxConsecutiveFrameSkips,
@@ -524,6 +554,7 @@ fun SettingsScreenContent(
                                 onSetEdgeMarkingEnabled = onSetEdgeMarkingEnabled,
                                 onSetDepth16Bit = onSetDepth16Bit,
                                 onSetLowBandwidthRgb565 = onSetLowBandwidthRgb565,
+                                onSetUseVulkan = onSetUseVulkan,
                                 onSetAdaptivePerformance = onSetAdaptivePerformance,
                                 onSetSafeFrameSkip = onSetSafeFrameSkip,
                                 contentPadding = rightPadding,
@@ -543,8 +574,9 @@ fun SettingsScreenContent(
                                 contentPadding = rightPadding,
                                 config = config,
                                 viewModel = viewModel,
-                                onLaunchHostRoom = onLaunchMpHost,
-                                onLaunchClientSession = onLaunchClientSession,
+                                romListViewModel = romListViewModel,
+                                onLaunchP2PGame = onLaunchP2PGame,
+                                onLaunchFirmware = onLaunchFirmware,
                             )
                             SettingsPane.INPUT -> InputSettingsPane(
                                 config = config,
@@ -710,6 +742,7 @@ fun GeneralSettingsScreen(
     viewModel: SettingsViewModel,
     onNavigateBack: () -> Unit,
 ) {
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     SettingsScaffold(
         title = stringResource(id = R.string.settings_cat_general),
         onNavigateBack = onNavigateBack,
@@ -720,6 +753,20 @@ fun GeneralSettingsScreen(
             onSetThemeMode = viewModel::setThemeMode,
             onSetSustainedPerformanceMode = viewModel::setSustainedPerformanceMode,
             onSetReceiveUpdates = viewModel::setReceiveUpdates,
+            updateState = updateState,
+            onCheckOrDownloadUpdate = {
+                when (val st = updateState) {
+                    is UpdateUiState.Available -> viewModel.downloadAndInstallUpdate(st.manifest)
+                    is UpdateUiState.ReadyToInstall -> viewModel.installDownloadedUpdate()
+                    is UpdateUiState.Error -> if (st.manifest != null) {
+                        viewModel.downloadAndInstallUpdate(st.manifest)
+                    } else {
+                        viewModel.checkForUpdates(manual = true, showPromptIfAvailable = true)
+                    }
+                    UpdateUiState.Checking, is UpdateUiState.Downloading -> Unit
+                    else -> viewModel.checkForUpdates(manual = true, showPromptIfAvailable = true)
+                }
+            },
             contentPadding = settingsContentPadding(innerPadding),
             modifier = Modifier.consumeWindowInsets(innerPadding),
         )
@@ -734,11 +781,18 @@ fun GeneralSettingsPane(
     onSetSustainedPerformanceMode: (Boolean) -> Unit,
     contentPadding: PaddingValues,
     onSetReceiveUpdates: (Boolean) -> Unit = {},
+    updateState: UpdateUiState = UpdateUiState.Idle,
+    onCheckOrDownloadUpdate: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var showThemeDialog by rememberSaveable { mutableStateOf(false) }
     var showLanguageDialog by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { _ ->
+        // Even if notification permission is denied, manual in-app updates remain active.
+    }
     val appVersion = remember(context) {
         runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
@@ -809,8 +863,107 @@ fun GeneralSettingsPane(
                             iconPainter = painterResource(id = R.drawable.ic_refresh),
                             checked = config.receiveUpdates,
                             wrapText = true,
+                            onCheckedChange = { enabled ->
+                                onSetReceiveUpdates(enabled)
+                                if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    val granted = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.POST_NOTIFICATIONS,
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (!granted) {
+                                        notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    }
+                                }
+                            },
+                        )
+                        val updateTitle = when (val st = updateState) {
+                            is UpdateUiState.Available -> stringResource(
+                                id = R.string.settings_updates_action_title_version,
+                                st.manifest.version,
+                            )
+                            is UpdateUiState.Downloading -> stringResource(
+                                id = R.string.settings_updates_action_title_version,
+                                st.manifest.version,
+                            )
+                            is UpdateUiState.ReadyToInstall -> stringResource(
+                                id = R.string.settings_updates_action_install_ready,
+                                st.manifest.version,
+                            )
+                            else -> stringResource(id = R.string.settings_updates_action_title)
+                        }
+                        val updateSubtitle = when (val st = updateState) {
+                            UpdateUiState.Idle -> stringResource(id = R.string.settings_updates_action_sub_idle)
+                            UpdateUiState.Checking -> stringResource(id = R.string.settings_updates_action_checking)
+                            is UpdateUiState.UpToDate -> stringResource(
+                                id = R.string.settings_updates_action_up_to_date,
+                                st.installedVersion,
+                            )
+                            UpdateUiState.NoRelease -> stringResource(id = R.string.settings_updates_action_no_release)
+                            is UpdateUiState.Available -> st.manifest.notes.lineSequence()
+                                .map { it.trim() }
+                                .firstOrNull { it.isNotEmpty() }
+                                ?: stringResource(id = R.string.settings_updates_notes_empty)
+                            is UpdateUiState.Downloading -> if (st.progressPercent != null) {
+                                stringResource(
+                                    id = R.string.settings_updates_action_downloading,
+                                    st.manifest.version,
+                                    st.progressPercent,
+                                )
+                            } else {
+                                stringResource(
+                                    id = R.string.settings_updates_action_downloading_indeterminate,
+                                    st.manifest.version,
+                                )
+                            }
+                            is UpdateUiState.ReadyToInstall -> when {
+                                st.needsPermission -> stringResource(
+                                    id = R.string.settings_updates_action_needs_permission,
+                                )
+                                st.installFailed -> stringResource(
+                                    id = R.string.settings_updates_action_install_failed,
+                                )
+                                else -> stringResource(
+                                    id = R.string.settings_updates_action_install_ready_sub,
+                                )
+                            }
+                            is UpdateUiState.Error -> stringResource(
+                                id = R.string.settings_updates_action_error,
+                                st.message,
+                            )
+                        }
+                        val updateBusy = updateState is UpdateUiState.Checking ||
+                            updateState is UpdateUiState.Downloading
+                        SettingsClickItem(
+                            title = updateTitle,
+                            subtitle = updateSubtitle,
+                            iconPainter = painterResource(id = R.drawable.ic_refresh),
+                            enabled = !updateBusy,
                             showDivider = false,
-                            onCheckedChange = onSetReceiveUpdates,
+                            subtitleMaxLines = 3,
+                            footer = if (updateState is UpdateUiState.Downloading) {
+                                {
+                                    val pct = updateState.progressPercent
+                                    if (pct != null) {
+                                        LinearProgressIndicator(
+                                            progress = { pct / 100f },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = PenguinDSSpacing.xs),
+                                            color = PenguinDSTheme.colors.accent,
+                                        )
+                                    } else {
+                                        LinearProgressIndicator(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = PenguinDSSpacing.xs),
+                                            color = PenguinDSTheme.colors.accent,
+                                        )
+                                    }
+                                }
+                            } else {
+                                null
+                            },
+                            onClick = onCheckOrDownloadUpdate,
                         )
                     }
                 }
@@ -1132,6 +1285,7 @@ fun VideoSettingsScreen(
     ) { innerPadding ->
         VideoSettingsPane(
             config = config,
+            onSetHardware3D = viewModel::setHardware3D,
             onSetThreadedRender = viewModel::setThreadedRender,
             onSetFrameSkipMode = viewModel::setFrameSkipMode,
             onSetMaxConsecutiveFrameSkips = viewModel::setMaxConsecutiveFrameSkips,
@@ -1142,6 +1296,7 @@ fun VideoSettingsScreen(
             onSetEdgeMarkingEnabled = viewModel::setEdgeMarkingEnabled,
             onSetDepth16Bit = viewModel::setDepth16Bit,
             onSetLowBandwidthRgb565 = viewModel::setLowBandwidthRgb565,
+            onSetUseVulkan = viewModel::setUseVulkan,
             onSetAdaptivePerformance = viewModel::setAdaptivePerformance,
             onSetSafeFrameSkip = viewModel::setSafeFrameSkip,
             contentPadding = settingsContentPadding(innerPadding),
@@ -1160,6 +1315,7 @@ fun VideoSettingsPane(
     onSetFpsPosition: (FpsCounterPosition) -> Unit,
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier,
+    onSetHardware3D: (Boolean) -> Unit = {},
     onSetFrameSkipMode: (FrameSkipMode) -> Unit = {},
     onSetMaxConsecutiveFrameSkips: (Int) -> Unit = {},
     onSetScreenArrangement: (ScreenArrangement) -> Unit = {},
@@ -1167,10 +1323,12 @@ fun VideoSettingsPane(
     onSetSafeFrameSkip: (Boolean) -> Unit = {},
     onSetDepth16Bit: (Boolean) -> Unit = {},
     onSetLowBandwidthRgb565: (Boolean) -> Unit = {},
+    onSetUseVulkan: (Boolean) -> Unit = {},
     onSetAdaptivePerformance: (Boolean) -> Unit = {},
     viewModel: SettingsViewModel? = null,
-    onLaunchMpHost: (String, String) -> Unit = { _, _ -> },
-    onLaunchClientSession: (String, Long) -> Unit = { _, _ -> },
+    romListViewModel: RomListViewModel? = null,
+    updateState: UpdateUiState = UpdateUiState.Idle,
+    onCheckOrDownloadUpdate: () -> Unit = {},
 ) {
     var showFilterDialog by rememberSaveable { mutableStateOf(false) }
     var showFpsPosDialog by rememberSaveable { mutableStateOf(false) }
@@ -1245,16 +1403,24 @@ fun VideoSettingsPane(
                     SettingsSectionHeader(title = stringResource(id = R.string.settings_group_perf))
                     PenguinDSCard {
                         SettingsSwitchItem(
-                            title = stringResource(id = R.string.settings_video_threaded_title),
-                            subtitle = stringResource(id = R.string.settings_video_threaded_sub),
+                            title = stringResource(id = R.string.settings_video_hardware_3d_title),
+                            subtitle = stringResource(id = R.string.settings_video_hardware_3d_sub),
                             iconPainter = painterResource(id = R.drawable.ic_chip),
-                            checked = config.threadedRender,
+                            checked = config.hardware3D,
                             badges = {
                                 PenguinDSBadge(
                                     text = stringResource(id = R.string.badge_recommended),
                                     tone = PenguinDSBadgeTone.SUCCESS,
                                 )
                             },
+                            onCheckedChange = onSetHardware3D,
+                        )
+                        SettingsSwitchItem(
+                            title = stringResource(id = R.string.settings_video_threaded_title),
+                            subtitle = stringResource(id = R.string.settings_video_threaded_sub),
+                            iconPainter = painterResource(id = R.drawable.ic_chip),
+                            checked = config.threadedRender,
+                            enabled = !config.hardware3D,
                             onCheckedChange = onSetThreadedRender,
                         )
                         SettingsSwitchItem(
@@ -1315,6 +1481,7 @@ fun VideoSettingsPane(
                             subtitle = stringResource(id = R.string.settings_video_depth_16bit_sub),
                             iconPainter = painterResource(id = R.drawable.ic_layers),
                             checked = config.depth16Bit,
+                            enabled = !config.hardware3D,
                             onCheckedChange = onSetDepth16Bit,
                         )
                         SettingsSwitchItem(
@@ -1322,8 +1489,15 @@ fun VideoSettingsPane(
                             subtitle = stringResource(id = R.string.settings_video_rgb565_sub),
                             iconPainter = painterResource(id = R.drawable.ic_display),
                             checked = config.lowBandwidthRgb565,
-                            showDivider = false,
                             onCheckedChange = onSetLowBandwidthRgb565,
+                        )
+                        SettingsSwitchItem(
+                            title = stringResource(id = R.string.settings_video_use_vulkan_title),
+                            subtitle = stringResource(id = R.string.settings_video_use_vulkan_sub),
+                            iconPainter = painterResource(id = R.drawable.ic_speed),
+                            checked = config.useVulkan,
+                            showDivider = false,
+                            onCheckedChange = onSetUseVulkan,
                         )
                     }
                 }

@@ -9,10 +9,13 @@ import android.graphics.Color
 import android.hardware.input.InputManager
 import android.opengl.GLSurfaceView
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.widget.FrameLayout
 import androidx.annotation.Keep
 import androidx.core.view.ViewCompat
@@ -37,6 +40,7 @@ import com.penguinds.emu.ui.emulator.layout.LayoutPreset
 import com.penguinds.emu.ui.emulator.layout.PlacedControl
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.roundToInt
@@ -48,6 +52,8 @@ import kotlin.math.roundToInt
 class GameLayout(context: Context) : FrameLayout(context) {
 
     var onMenuRequested: (() -> Unit)? = null
+    var onExternalButtonsChanged: ((Int) -> Unit)? = null
+    var onExternalTouch: ((x: Int, y: Int, down: Boolean) -> Unit)? = null
     var onLayoutComputed: ((ControlsLayoutOutput) -> Unit)? = null
     var onViewportChanged: ((width: Int, height: Int, insetL: Int, insetT: Int, insetR: Int, insetB: Int, cutoutT: Int) -> Unit)? = null
     var onSurfaceEvent: ((event: String, width: Int, height: Int) -> Unit)? = null
@@ -77,6 +83,16 @@ class GameLayout(context: Context) : FrameLayout(context) {
         })
         renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
     }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var wantVulkan = false
+    private var vkActive = false
+    @Volatile private var vkAttached = false
+    @Volatile private var vkPaused = false
+    private var vkView: SurfaceView? = null
+    private var vkThread: HandlerThread? = null
+    private var vkHandler: Handler? = null
+    private val vkRenderPending = AtomicBoolean(false)
 
     private val screenshotLock = Any()
     private var screenshotLatch: CountDownLatch? = null
@@ -174,11 +190,11 @@ class GameLayout(context: Context) : FrameLayout(context) {
             }
 
             override fun onTouchScreen(dsX: Float, dsY: Float, down: Boolean) {
-                NativeBridge.touch(
-                    dsX.roundToInt().coerceIn(0, 255),
-                    dsY.roundToInt().coerceIn(0, 191),
-                    down,
-                )
+                val tx = dsX.roundToInt().coerceIn(0, 255)
+                val ty = dsY.roundToInt().coerceIn(0, 191)
+                val ext = onExternalTouch
+                if (ext != null) ext(tx, ty, down)
+                else NativeBridge.touch(tx, ty, down)
             }
 
             override fun onMenuRequested() {
@@ -193,18 +209,150 @@ class GameLayout(context: Context) : FrameLayout(context) {
         }
     }
 
+    fun setUseVulkan(enabled: Boolean) {
+        wantVulkan = enabled
+        val useVk = enabled && runCatching { NativeBridge.isVulkanSupported() }.getOrDefault(false)
+        if (!useVk) {
+            fallbackToGles(keepWantVulkan = false)
+            return
+        }
+        if (vkActive) return
+        val thread = HandlerThread(
+            "PenguinDS-VkRender",
+            android.os.Process.THREAD_PRIORITY_DISPLAY,
+        ).apply { start() }
+        val handler = Handler(thread.looper)
+        val sv = SurfaceView(context).apply {
+            setZOrderOnTop(false)
+            setZOrderMediaOverlay(false)
+            holder.addCallback(object : SurfaceHolder.Callback {
+                override fun surfaceCreated(holder: SurfaceHolder) = Unit
+
+                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                    if (width <= 0 || height <= 0) return
+                    val surface = holder.surface
+                    handler.post {
+                        if (!vkAttached) {
+                            val ok = NativeBridge.onVkSurfaceCreated(surface, width, height)
+                            if (!ok) {
+                                mainHandler.post {
+                                    onSurfaceEvent?.invoke("vk_fallback_gles", width, height)
+                                    fallbackToGles(keepWantVulkan = false)
+                                }
+                                return@post
+                            }
+                            vkAttached = true
+                            mainHandler.post {
+                                onSurfaceEvent?.invoke("vk_surface_created", width, height)
+                            }
+                        } else {
+                            NativeBridge.onVkSurfaceChanged(width, height)
+                            mainHandler.post {
+                                onSurfaceEvent?.invoke("vk_surface_changed", width, height)
+                            }
+                        }
+                        if (!vkPaused && !NativeBridge.onVkDrawFrame()) {
+                            mainHandler.post {
+                                onSurfaceEvent?.invoke("vk_fallback_gles", width, height)
+                                fallbackToGles(keepWantVulkan = false)
+                            }
+                        }
+                    }
+                }
+
+                override fun surfaceDestroyed(holder: SurfaceHolder) {
+                    val latch = CountDownLatch(1)
+                    val posted = handler.post {
+                        vkAttached = false
+                        NativeBridge.onVkSurfaceDestroyed()
+                        latch.countDown()
+                    }
+                    if (posted) {
+                        runCatching { latch.await(2, TimeUnit.SECONDS) }
+                    } else {
+                        vkAttached = false
+                        NativeBridge.onVkSurfaceDestroyed()
+                    }
+                }
+            })
+        }
+        vkThread = thread
+        vkHandler = handler
+        vkView = sv
+        vkActive = true
+        vkAttached = false
+        vkPaused = false
+        vkRenderPending.set(false)
+        glView.onPause()
+        glView.visibility = GONE
+        addView(sv, 0, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        if (width > 0 && height > 0) {
+            sv.layout(0, 0, width, height)
+            controls.layout(0, 0, width, height)
+        }
+        controls.bringToFront()
+        controls.invalidate()
+        NativeBridge.setUseVulkan(true)
+    }
+
+    private fun fallbackToGles(keepWantVulkan: Boolean) {
+        if (!keepWantVulkan) wantVulkan = false
+        if (!vkActive && vkView == null && vkThread == null) {
+            NativeBridge.setUseVulkan(false)
+            return
+        }
+        val oldHandler = vkHandler
+        val oldThread = vkThread
+        val oldView = vkView
+        vkActive = false
+        vkAttached = false
+        vkRenderPending.set(false)
+        vkHandler = null
+        vkThread = null
+        vkView = null
+        if (oldHandler != null && oldThread != null) {
+            val latch = CountDownLatch(1)
+            val posted = oldHandler.post {
+                NativeBridge.onVkSurfaceDestroyed()
+                latch.countDown()
+            }
+            if (posted) runCatching { latch.await(2, TimeUnit.SECONDS) }
+            oldThread.quitSafely()
+        } else {
+            NativeBridge.onVkSurfaceDestroyed()
+        }
+        oldView?.let { removeView(it) }
+        NativeBridge.setUseVulkan(false)
+        glView.visibility = VISIBLE
+        glView.onResume()
+        controls.bringToFront()
+        glView.requestRender()
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        if (wantVulkan && !vkActive) {
+            setUseVulkan(true)
+        }
         inputManager?.registerInputDeviceListener(
             inputDeviceListener,
             handler ?: Handler(Looper.getMainLooper()),
         )
         refreshGamepadPresence()
         ViewCompat.requestApplyInsets(this)
+        post {
+            if (isAttachedToWindow && width > 0 && height > 0) {
+                recomputeLayoutIfNeeded(width, height)
+                controls.invalidate()
+            }
+        }
     }
 
     override fun onDetachedFromWindow() {
         inputManager?.unregisterInputDeviceListener(inputDeviceListener)
+        if (vkActive) {
+            fallbackToGles(keepWantVulkan = wantVulkan)
+        }
         releaseAllInputs()
         super.onDetachedFromWindow()
     }
@@ -218,11 +366,28 @@ class GameLayout(context: Context) : FrameLayout(context) {
 
     @Keep
     fun requestRender() {
-        glView.requestRender()
+        if (vkActive) {
+            val h = vkHandler ?: return
+            if (!vkPaused && vkRenderPending.compareAndSet(false, true)) {
+                val posted = h.post {
+                    vkRenderPending.set(false)
+                    if (!vkPaused && vkAttached && !NativeBridge.onVkDrawFrame()) {
+                        mainHandler.post {
+                            onSurfaceEvent?.invoke("vk_fallback_gles", width, height)
+                            fallbackToGles(keepWantVulkan = false)
+                        }
+                    }
+                }
+                if (!posted) vkRenderPending.set(false)
+            }
+        } else {
+            glView.requestRender()
+        }
     }
 
     @Keep
     fun captureScreenshotSync(): IntArray? {
+        if (vkActive) return null
         val latch = CountDownLatch(1)
         synchronized(screenshotLock) {
             if (screenshotLatch != null) return null
@@ -257,13 +422,29 @@ class GameLayout(context: Context) : FrameLayout(context) {
 
     fun onPause() {
         releaseAllInputs()
-        glView.onPause()
+        if (vkActive) {
+            vkPaused = true
+            vkRenderPending.set(false)
+        } else {
+            glView.onPause()
+        }
     }
 
     fun onResume() {
-        glView.onResume()
+        if (vkActive) {
+            vkPaused = false
+            requestRender()
+        } else {
+            glView.onResume()
+        }
         refreshGamepadPresence()
         ViewCompat.requestApplyInsets(this)
+        post {
+            if (isAttachedToWindow && width > 0 && height > 0) {
+                recomputeLayoutIfNeeded(width, height)
+                controls.invalidate()
+            }
+        }
     }
 
     fun setGameActive(active: Boolean) {
@@ -345,9 +526,11 @@ class GameLayout(context: Context) : FrameLayout(context) {
         motionKeyMask = 0
         if (combinedMask != 0) {
             combinedMask = 0
-            NativeBridge.setButtons(0)
+            val extBtn = onExternalButtonsChanged
+            if (extBtn != null) extBtn(0) else NativeBridge.setButtons(0)
         }
-        NativeBridge.touch(0, 0, false)
+        val extTouch = onExternalTouch
+        if (extTouch != null) extTouch(0, 0, false) else NativeBridge.touch(0, 0, false)
     }
 
     fun handleHardwareKey(
@@ -406,7 +589,8 @@ class GameLayout(context: Context) : FrameLayout(context) {
         val next = touchMask or hardwareKeyMask or motionKeyMask
         if (next != combinedMask) {
             combinedMask = next
-            NativeBridge.setButtons(next)
+            val extBtn = onExternalButtonsChanged
+            if (extBtn != null) extBtn(next) else NativeBridge.setButtons(next)
             controls.setPressed(next)
         }
     }
@@ -429,10 +613,26 @@ class GameLayout(context: Context) : FrameLayout(context) {
     }
 
     private fun updateInsetsFromCompat(insets: WindowInsetsCompat, recompute: Boolean = true) {
-        // Respetamos recortes de pantalla (cutouts) y barras del sistema visibles (p. ej.
-        // en pantalla dividida/multiwindow/plegables), manteniendo pantalla completa real en modo inmersivo.
+        // Respetamos recortes de pantalla (cutouts) siempre y barras del sistema solo en
+        // pantalla dividida/multiwindow, evitando saltos de layout al abrir pausa o notificaciones.
         val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
-        val visibleBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+        val inMultiWindow = runCatching {
+            var ctx = context
+            var act: android.app.Activity? = null
+            while (ctx is android.content.ContextWrapper) {
+                if (ctx is android.app.Activity) {
+                    act = ctx
+                    break
+                }
+                ctx = ctx.baseContext
+            }
+            act?.isInMultiWindowMode == true
+        }.getOrDefault(false)
+        val visibleBars = if (inMultiWindow) {
+            insets.getInsets(WindowInsetsCompat.Type.systemBars())
+        } else {
+            androidx.core.graphics.Insets.NONE
+        }
         val gestures = insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemGestures())
 
         val newSys = EdgeInsetsPx(
@@ -466,6 +666,7 @@ class GameLayout(context: Context) : FrameLayout(context) {
         if (w <= 0 || h <= 0) return
 
         glView.layout(0, 0, w, h)
+        vkView?.layout(0, 0, w, h)
         controls.layout(0, 0, w, h)
 
         if (changed || w != lastLayoutW || h != lastLayoutH) {
@@ -666,7 +867,7 @@ class GameLayout(context: Context) : FrameLayout(context) {
             sysInsetsPx.bottom,
             lastCutoutTopPx,
         )
-        glView.requestRender()
+        requestRender()
         onLayoutComputed?.invoke(output)
     }
 

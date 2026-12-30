@@ -73,23 +73,99 @@ public:
         return hash;
     }
 
-    bool CheckInvalid(u32 start, u32 size, u64 oldHash, u64* dirty, u8* vram, u32 vramSize)
+    bool CheckInvalid(u32 start, u32 size, u64 oldHash, u64* dirty, u8* vram, u32 vramSize,
+                      u32 minDirtyBit, u32 maxDirtyBit)
     {
         u32 startBit = start / VRAMDirtyGranularity;
         u32 bitsCount = ((start + size + VRAMDirtyGranularity - 1) / VRAMDirtyGranularity) - startBit;
+        u32 endBit = startBit + bitsCount - 1;
+        const u32 totalBits = vramSize / VRAMDirtyGranularity;
+        if (endBit < totalBits)
+        {
+            if (endBit < minDirtyBit || startBit > maxDirtyBit)
+                return false;
+        }
 
         u32 startEntry = startBit >> 6;
         u64 entriesCount = ((startBit + bitsCount + 0x3F) >> 6) - startEntry;
         for (u32 j = startEntry; j < startEntry + entriesCount; j++)
         {
-            if (GetRangedBitMask(j, startBit, bitsCount) & dirty[j & ((vramSize / VRAMDirtyGranularity)-1)])
+            if (GetRangedBitMask(j, startBit, bitsCount) & dirty[j & ((totalBits >> 6) - 1)])
             {
-                if (MaskedHash(vram, vramSize, start, size) != oldHash)
-                    return true;
+                // Hash at most once: if the full content still matches oldHash, no later
+                // dirty word can make the same buffer hash differ.
+                return MaskedHash(vram, vramSize, start, size) != oldHash;
             }
         }
 
         return false;
+    }
+
+    static bool ComputeDirtyRange(const u64* dirty, u32 numWords, u32& minBit, u32& maxBit) noexcept
+    {
+        minBit = 0xFFFFFFFFu;
+        maxBit = 0;
+        for (u32 w = 0; w < numWords; w++)
+        {
+            const u64 v = dirty[w];
+            if (!v) continue;
+            const u32 lo = (w << 6) + static_cast<u32>(__builtin_ctzll(v));
+            const u32 hi = (w << 6) + (63u - static_cast<u32>(__builtin_clzll(v)));
+            if (lo < minBit) minBit = lo;
+            if (hi > maxBit) maxBit = hi;
+        }
+        return minBit != 0xFFFFFFFFu;
+    }
+
+    struct Stats
+    {
+        u64 Hits = 0;
+        u64 Misses = 0;
+        u64 Invalidations = 0;
+        u64 Evictions = 0;
+        u64 ArrayAllocs = 0;
+        u64 TotalArrayBytes = 0;
+        u64 CacheEntries = 0;
+    };
+
+    Stats ConsumeStats() noexcept
+    {
+        Stats s = CurStats;
+        s.CacheEntries = Cache.size();
+        CurStats.Hits = 0;
+        CurStats.Misses = 0;
+        CurStats.Invalidations = 0;
+        CurStats.Evictions = 0;
+        CurStats.ArrayAllocs = 0;
+        return s;
+    }
+
+    void BeginFrame() noexcept
+    {
+        FrameCounter++;
+    }
+
+    void EvictStaleIfOverBudget(u64 maxArrayBytes = 24ull * 1024ull * 1024ull)
+    {
+        if (CurStats.TotalArrayBytes <= maxArrayBytes || Cache.empty())
+            return;
+        // Evict entries untouched for >= 120 frames (~2 seconds) so their array layers
+        // can be reused without allocating more GPU texture arrays during long sessions.
+        const u64 cutoff = (FrameCounter > 120) ? (FrameCounter - 120) : 0;
+        if (cutoff == 0) return;
+        for (auto it = Cache.begin(); it != Cache.end();)
+        {
+            if (it->second.LastUsedFrame < cutoff)
+            {
+                FreeTextures[it->second.WidthLog2][it->second.HeightLog2].push_back(it->second.Texture);
+                CurStats.Evictions++;
+                it = Cache.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
     }
 
     bool Update(u8& clrBitmapDirty)
@@ -104,6 +180,13 @@ public:
 
         if (textureChanged || texPalChanged)
         {
+            u32 texMinBit = 0, texMaxBit = 0;
+            u32 palMinBit = 0, palMaxBit = 0;
+            const bool hasTexDirty = textureChanged &&
+                ComputeDirtyRange(textureDirty.Data, sizeof(GPU.VRAMFlat_Texture) / (VRAMDirtyGranularity * 64), texMinBit, texMaxBit);
+            const bool hasPalDirty = texPalChanged &&
+                ComputeDirtyRange(texPalDirty.Data, sizeof(GPU.VRAMFlat_TexPal) / (VRAMDirtyGranularity * 64), palMinBit, palMaxBit);
+
             // check if slots 2 and 3 are dirty (for the clear bitmap)
             for (u32 j = (0x40000/(VRAMDirtyGranularity*64)); j < (0x60000/(VRAMDirtyGranularity*64)); j++)
             {
@@ -122,39 +205,42 @@ public:
                 }
             }
 
-            //printf("check invalidation %d\n", TexCache.size());
-            for (auto it = Cache.begin(); it != Cache.end();)
+            if (hasTexDirty || hasPalDirty)
             {
-                TexCacheEntry& entry = it->second;
-                if (textureChanged)
+                for (auto it = Cache.begin(); it != Cache.end();)
                 {
-                    for (u32 i = 0; i < 2; i++)
+                    TexCacheEntry& entry = it->second;
+                    if (hasTexDirty)
                     {
-                        if (CheckInvalid(entry.TextureRAMStart[i], entry.TextureRAMSize[i],
-                                entry.TextureHash[i],
-                                textureDirty.Data,
-                                GPU.VRAMFlat_Texture, sizeof(GPU.VRAMFlat_Texture)))
+                        for (u32 i = 0; i < 2; i++)
+                        {
+                            if (entry.TextureRAMSize[i] &&
+                                CheckInvalid(entry.TextureRAMStart[i], entry.TextureRAMSize[i],
+                                        entry.TextureHash[i],
+                                        textureDirty.Data,
+                                        GPU.VRAMFlat_Texture, sizeof(GPU.VRAMFlat_Texture),
+                                        texMinBit, texMaxBit))
+                                goto invalidate;
+                        }
+                    }
+
+                    if (hasPalDirty && entry.TexPalSize > 0)
+                    {
+                        if (CheckInvalid(entry.TexPalStart, entry.TexPalSize,
+                                entry.TexPalHash,
+                                texPalDirty.Data,
+                                GPU.VRAMFlat_TexPal, sizeof(GPU.VRAMFlat_TexPal),
+                                palMinBit, palMaxBit))
                             goto invalidate;
                     }
+
+                    it++;
+                    continue;
+                invalidate:
+                    FreeTextures[entry.WidthLog2][entry.HeightLog2].push_back(entry.Texture);
+                    CurStats.Invalidations++;
+                    it = Cache.erase(it);
                 }
-
-                if (texPalChanged && entry.TexPalSize > 0)
-                {
-                    if (CheckInvalid(entry.TexPalStart, entry.TexPalSize,
-                            entry.TexPalHash,
-                            texPalDirty.Data,
-                            GPU.VRAMFlat_TexPal, sizeof(GPU.VRAMFlat_TexPal)))
-                        goto invalidate;
-                }
-
-                it++;
-                continue;
-            invalidate:
-                FreeTextures[entry.WidthLog2][entry.HeightLog2].push_back(entry.Texture);
-
-                //printf("invalidating texture %d\n", entry.ImageDescriptor);
-
-                it = Cache.erase(it);
             }
 
             return true;
@@ -184,11 +270,14 @@ public:
 
         if (it != Cache.end())
         {
+            it->second.LastUsedFrame = FrameCounter;
+            CurStats.Hits++;
             textureHandle = it->second.Texture.TextureID;
             layer = it->second.Texture.Layer;
             helper = &it->second.LastVariant;
             return;
         }
+        CurStats.Misses++;
 
         u32 widthLog2 = (texParam >> 20) & 0x7;
         u32 heightLog2 = (texParam >> 23) & 0x7;
@@ -274,14 +363,21 @@ public:
 
         if (freeTextures.size() == 0)
         {
+            EvictStaleIfOverBudget();
+        }
+        if (freeTextures.size() == 0)
+        {
             texArrays.resize(texArrays.size()+1);
             TexHandleT& array = texArrays[texArrays.size()-1];
 
-            u32 layers = std::min<u32>((8*1024*1024) / (width*height*4), 64);
+            // Allocate compact 2 MiB chunks (up to 32 layers) instead of 8 MiB bursts
+            // to keep RSS/VRAM lean on mobile devices.
+            const u32 layerBytes = width * height * 4;
+            u32 layers = std::clamp<u32>((2 * 1024 * 1024) / layerBytes, 1u, 32u);
 
-            // allocate new array texture
-            //printf("allocating new layer set for %d %d %d %d\n", width, height, texArrays.size()-1, array.ImageDescriptor);
             array = TexLoader.GenerateTexture(width, height, layers);
+            CurStats.ArrayAllocs++;
+            CurStats.TotalArrayBytes += static_cast<u64>(layerBytes) * static_cast<u64>(layers);
 
             for (u32 i = 0; i < layers; i++)
             {
@@ -293,6 +389,7 @@ public:
         freeTextures.pop_back();
 
         entry.Texture = storagePlace;
+        entry.LastUsedFrame = FrameCounter;
 
         TexLoader.UploadTexture(storagePlace.TextureID, width, height, storagePlace.Layer, DecodingBuffer);
         //printf("using storage place %d %d | %d %d (%d)\n", width, height, storagePlace.TexArrayIdx, storagePlace.LayerIdx, array.ImageDescriptor);
@@ -315,6 +412,8 @@ public:
             }
         }
         Cache.clear();
+        CurStats = Stats{};
+        FrameCounter = 0;
     }
 
 private:
@@ -334,11 +433,14 @@ private:
         u32 TexPalStart {}, TexPalSize {};
         u8 WidthLog2 {}, HeightLog2 {};
         TexArrayEntry Texture {};
+        u64 LastUsedFrame {};
 
         u64 TextureHash[2] {};
         u64 TexPalHash {};
     };
     std::unordered_map<u64, TexCacheEntry> Cache;
+    Stats CurStats {};
+    u64 FrameCounter = 0;
 
     TexLoaderT TexLoader;
 

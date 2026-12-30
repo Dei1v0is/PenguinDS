@@ -52,8 +52,8 @@ namespace melonDS
 {
 using namespace Platform;
 
-const s32 kMaxIterationCycles = 64;
-const s32 kIterationCycleMargin = 8;
+const s32 kMaxIterationCycles = 512;
+const s32 kIterationCycleMargin = 32;
 
 // timing notes
 //
@@ -3301,7 +3301,10 @@ void NDS::ARM9IOWrite16(u32 addr, u16 val)
 
     case 0x04000184:
         if (val & 0x0008)
+        {
             IPCFIFO9.Clear();
+            Platform::WM_ClearFIFO(UserData);
+        }
         if ((val & 0x0004) && (!(IPCFIFOCnt9 & 0x0004)) && IPCFIFO9.IsEmpty())
             SetIRQ(0, IRQ_IPCSendDone);
         if ((val & 0x0400) && (!(IPCFIFOCnt9 & 0x0400)) && (!IPCFIFO7.IsEmpty()))
@@ -3486,7 +3489,8 @@ void NDS::ARM9IOWrite32(u32 addr, u32 val)
             {
                 bool wasempty = IPCFIFO9.IsEmpty();
                 IPCFIFO9.Write(val);
-                if ((IPCFIFOCnt7 & 0x0400) && wasempty)
+                Platform::WM_Capture(val, UserData);
+                if ((IPCFIFOCnt7 & 0x0400) && wasempty && !Platform::WM_BlocksARM7(UserData))
                     SetIRQ(1, IRQ_IPCRecv);
             }
         }
@@ -3699,8 +3703,10 @@ u16 NDS::ARM7IORead16(u32 addr)
             u16 val = IPCFIFOCnt7;
             if (IPCFIFO7.IsEmpty())     val |= 0x0001;
             else if (IPCFIFO7.IsFull()) val |= 0x0002;
-            if (IPCFIFO9.IsEmpty())     val |= 0x0100;
-            else if (IPCFIFO9.IsFull()) val |= 0x0200;
+            if (Platform::WM_BlocksARM7(UserData))
+                val = (val & ~0x0200) | 0x0100;
+            else if (IPCFIFO9.IsEmpty()) val |= 0x0100;
+            else if (IPCFIFO9.IsFull())  val |= 0x0200;
             return val;
         }
 
@@ -3781,8 +3787,14 @@ u32 NDS::ARM7IORead32(u32 addr)
     case 0x04000308: return ARM7BIOSProt;
 
     case 0x04100000:
+        Platform::WM_Poll(UserData);
         if (IPCFIFOCnt7 & 0x8000)
         {
+            if (Platform::WM_BlocksARM7(UserData))
+            {
+                IPCFIFOCnt7 |= 0x4000;
+                return 0;
+            }
             u32 ret;
             if (IPCFIFO9.IsEmpty())
             {
@@ -3796,10 +3808,15 @@ u32 NDS::ARM7IORead32(u32 addr)
                 if (IPCFIFO9.IsEmpty() && (IPCFIFOCnt9 & 0x0004))
                     SetIRQ(0, IRQ_IPCSendDone);
             }
+            Platform::WM_Poll(UserData);
             return ret;
         }
         else
+        {
+            if (Platform::WM_BlocksARM7(UserData))
+                return 0;
             return IPCFIFO9.Peek();
+        }
 
     case 0x04100010:
         return NDSCartSlots[0]->ReadROMData(1);
@@ -3962,7 +3979,7 @@ void NDS::ARM7IOWrite16(u32 addr, u16 val)
             IPCFIFO7.Clear();
         if ((val & 0x0004) && (!(IPCFIFOCnt7 & 0x0004)) && IPCFIFO7.IsEmpty())
             SetIRQ(1, IRQ_IPCSendDone);
-        if ((val & 0x0400) && (!(IPCFIFOCnt7 & 0x0400)) && (!IPCFIFO9.IsEmpty()))
+        if ((val & 0x0400) && (!(IPCFIFOCnt7 & 0x0400)) && (!IPCFIFO9.IsEmpty()) && !Platform::WM_BlocksARM7(UserData))
             SetIRQ(1, IRQ_IPCRecv);
         if (val & 0x4000)
             IPCFIFOCnt7 &= ~0x4000;

@@ -45,33 +45,42 @@ void SoftRenderer3D::PublishReadyScanlines(int count) noexcept
     }
 }
 
-void SoftRenderer3D::EnsureBandWorker()
+void SoftRenderer3D::EnsureBandWorkers(int workerCount)
 {
-    if (BandThreadRunning.load(std::memory_order_relaxed))
-        return;
-    if (!Sema_BandStart) Sema_BandStart = Platform::Semaphore_Create();
-    if (!Sema_BandDone) Sema_BandDone = Platform::Semaphore_Create();
-    Platform::Semaphore_Reset(Sema_BandStart);
-    Platform::Semaphore_Reset(Sema_BandDone);
-    if (BandPolygonList.size() < 2048)
-        BandPolygonList.resize(2048);
-    BandThreadRunning.store(true, std::memory_order_release);
-    BandThread = Platform::Thread_Create([this]() {
-        BandThreadFunc();
-    });
+    const int clamped = std::clamp(workerCount, 0, kMaxBandWorkers);
+    for (int w = 0; w < clamped; ++w)
+    {
+        BandWorkerState& st = BandWorkers[w];
+        if (st.Running.load(std::memory_order_relaxed))
+            continue;
+        if (!st.SemaStart) st.SemaStart = Platform::Semaphore_Create();
+        if (!st.SemaDone) st.SemaDone = Platform::Semaphore_Create();
+        Platform::Semaphore_Reset(st.SemaStart);
+        Platform::Semaphore_Reset(st.SemaDone);
+        if (st.PolygonList.size() < 2048)
+            st.PolygonList.resize(2048);
+        st.Running.store(true, std::memory_order_release);
+        st.Thread = Platform::Thread_Create([this, w]() {
+            BandThreadFunc(w);
+        });
+    }
 }
 
-void SoftRenderer3D::StopBandWorker()
+void SoftRenderer3D::StopBandWorkers()
 {
-    if (BandThreadRunning.load(std::memory_order_relaxed))
+    for (int w = 0; w < kMaxBandWorkers; ++w)
     {
-        BandThreadRunning.store(false, std::memory_order_release);
-        if (Sema_BandStart) Platform::Semaphore_Post(Sema_BandStart);
-        if (BandThread)
+        BandWorkerState& st = BandWorkers[w];
+        if (st.Running.load(std::memory_order_relaxed))
         {
-            Platform::Thread_Wait(BandThread);
-            Platform::Thread_Free(BandThread);
-            BandThread = nullptr;
+            st.Running.store(false, std::memory_order_release);
+            if (st.SemaStart) Platform::Semaphore_Post(st.SemaStart);
+            if (st.Thread)
+            {
+                Platform::Thread_Wait(st.Thread);
+                Platform::Thread_Free(st.Thread);
+                st.Thread = nullptr;
+            }
         }
     }
 }
@@ -106,7 +115,7 @@ void SoftRenderer3D::StopRenderThread()
     }
     // Detener el hilo auxiliar solo despues de que RenderThread haya salido:
     // asi RenderPolygons nunca queda esperando Sema_BandDone de un hilo muerto.
-    StopBandWorker();
+    StopBandWorkers();
 }
 
 void SoftRenderer3D::SetupRenderThread()
@@ -173,8 +182,13 @@ SoftRenderer3D::~SoftRenderer3D()
 {
     StopRenderThread();
 
-    if (Sema_BandStart) Platform::Semaphore_Free(Sema_BandStart);
-    if (Sema_BandDone) Platform::Semaphore_Free(Sema_BandDone);
+    for (auto& st : BandWorkers)
+    {
+        if (st.SemaStart) Platform::Semaphore_Free(st.SemaStart);
+        if (st.SemaDone) Platform::Semaphore_Free(st.SemaDone);
+        st.SemaStart = nullptr;
+        st.SemaDone = nullptr;
+    }
 }
 
 void SoftRenderer3D::Reset()
@@ -223,6 +237,11 @@ void SoftRenderer3D::SetThreaded(bool threaded) noexcept
 void SoftRenderer3D::SetAllowParallelBands(bool enabled) noexcept
 {
     AllowParallelBands.store(enabled, std::memory_order_relaxed);
+}
+
+void SoftRenderer3D::SetMaxParallelBands(int maxBands) noexcept
+{
+    MaxParallelBands.store(std::clamp(maxBands, 1, kMaxBandWorkers + 1), std::memory_order_relaxed);
 }
 
 void SoftRenderer3D::SetEdgeMarkingEnabled(bool enabled) noexcept
@@ -538,11 +557,17 @@ inline u32 SoftRenderer3D::SampleDecodedTexture(const DecodedTexView& tex, s16 s
 {
     int ss = s >> 4;
     int tt = t >> 4;
+    const u8 wrap = tex.WrapMode;
+    // Ruta mas comun en DS 3D: repeat sin flip en potencia de 2 (cero ramas y sin multiplicacion).
+    if (wrap == 0x0Au)
+    {
+        return tex.Pixels[(((tt & tex.HeightMask) << tex.WidthShift) | (ss & tex.WidthMask))];
+    }
+
     const int width = tex.Width;
     const int height = tex.Height;
-    const int widthMask = width - 1;
-    const int heightMask = height - 1;
-    const u8 wrap = tex.WrapMode;
+    const int widthMask = tex.WidthMask;
+    const int heightMask = tex.HeightMask;
 
     if (wrap & 8u)
     {
@@ -570,19 +595,23 @@ inline u32 SoftRenderer3D::SampleDecodedTexture(const DecodedTexView& tex, s16 s
         else if (tt >= height) tt = heightMask;
     }
 
-    return tex.Pixels[static_cast<u32>(tt) * static_cast<u32>(width) + static_cast<u32>(ss)];
+    return tex.Pixels[(tt << tex.WidthShift) | ss];
 }
 
 void SoftRenderer3D::DecodeTexture(DecodedTexture& tex, u32 texparam, u32 texpal) const
 {
     const u32 fmt = (texparam >> 26) & 0x7;
-    const u32 width = 8u << ((texparam >> 20) & 0x7);
+    const u32 widthShift = 3u + ((texparam >> 20) & 0x7);
+    const u32 width = 1u << widthShift;
     const u32 height = 8u << ((texparam >> 23) & 0x7);
     const u32 texelCount = width * height;
     const u32 base = (texparam & 0xFFFF) << 3;
 
     tex.Width = width;
     tex.Height = height;
+    tex.WidthMask = width - 1u;
+    tex.HeightMask = height - 1u;
+    tex.WidthShift = static_cast<u8>(widthShift);
     tex.RepeatS = (texparam & (1u << 16)) != 0;
     tex.FlipS = (texparam & (1u << 18)) != 0;
     tex.RepeatT = (texparam & (1u << 17)) != 0;
@@ -1727,11 +1756,11 @@ void SoftRenderer3D::SetupPolygon(SoftRenderer3D::RendererPolygon* rp, Polygon* 
 }
 
 template<int DT, bool D16, bool IsBandWorker>
-void SoftRenderer3D::RenderShadowMaskScanline(RendererPolygon* rp, s32 y)
+void SoftRenderer3D::RenderShadowMaskScanline(RendererPolygon* rp, s32 y, BandWorkerState* band)
 {
     Polygon* polygon = rp->PolyData;
-    u8* stencilBuf = IsBandWorker ? BandStencilBuffer : StencilBuffer;
-    bool& prevShadow = IsBandWorker ? BandPrevIsShadowMask : PrevIsShadowMask;
+    u8* stencilBuf = IsBandWorker ? band->StencilBuffer : StencilBuffer;
+    bool& prevShadow = IsBandWorker ? band->PrevIsShadowMask : PrevIsShadowMask;
 
     u32 polyattr = (polygon->Attr & 0x3F008000);
     if (!polygon->FacingView) polyattr |= (1<<4);
@@ -1954,7 +1983,7 @@ void SoftRenderer3D::RenderShadowMaskScanline(RendererPolygon* rp, s32 y)
 }
 
 template<int DT, bool D16, bool IsBandWorker>
-void SoftRenderer3D::RenderPolygonScanline(RendererPolygon* rp, s32 y)
+void SoftRenderer3D::RenderPolygonScanline(RendererPolygon* rp, s32 y, BandWorkerState* band)
 {
     Polygon* polygon = rp->PolyData;
 
@@ -1974,7 +2003,9 @@ void SoftRenderer3D::RenderPolygonScanline(RendererPolygon* rp, s32 y)
     }
 
     const DecodedTexView texView = decodedTex
-        ? DecodedTexView{decodedTex->Pixels.data(), static_cast<int>(decodedTex->Width), static_cast<int>(decodedTex->Height), decodedTex->WrapMode}
+        ? DecodedTexView{decodedTex->Pixels.data(), static_cast<int>(decodedTex->Width), static_cast<int>(decodedTex->Height),
+                         static_cast<int>(decodedTex->WidthMask), static_cast<int>(decodedTex->HeightMask),
+                         static_cast<int>(decodedTex->WidthShift), decodedTex->WrapMode}
         : DecodedTexView{};
     const u32 dispCnt = GPU3D.RenderDispCnt;
     const u32 alphaRef = GPU3D.RenderAlphaRef;
@@ -1994,13 +2025,13 @@ void SoftRenderer3D::RenderPolygonScanline(RendererPolygon* rp, s32 y)
 
     if constexpr (IsBandWorker)
     {
-        BandPrevIsShadowMask = false;
+        band->PrevIsShadowMask = false;
     }
     else
     {
         PrevIsShadowMask = false;
     }
-    const u8* stencilBuf = IsBandWorker ? BandStencilBuffer : StencilBuffer;
+    const u8* stencilBuf = IsBandWorker ? band->StencilBuffer : StencilBuffer;
 
     if (polygon->YTop != polygon->YBottom)
     {
@@ -2254,7 +2285,99 @@ void SoftRenderer3D::RenderPolygonScanline(RendererPolygon* rp, s32 y)
     if (xlimit > xend+1) xlimit = xend+1;
     if (xlimit > 256) xlimit = 256;
 
-    if (wireframe && !edge) x = std::max(x, xlimit);
+    const u32 blendmode = (polygon->Attr >> 4) & 0x3u;
+    const bool texEnabled = (dispCnt & (1u << 0)) && (((polygon->TexParam >> 26) & 0x7u) != 0);
+    if (wireframe && !edge)
+    {
+        x = std::max(x, xlimit);
+    }
+    else if (!isShadow && !aaEnabled && polyalpha == 31 && blendmode == 0 &&
+             texEnabled && texView.Pixels && texView.WrapMode == 0x0Au)
+    {
+        // Ruta rapida interior (~90% de los pixeles 3D): textura decodificada repeat-only,
+        // modulate, poligono opaco, sin AA ni shadow ni wireframe.
+        const u32 attrOpaque = polyattr | edge;
+        const u32* texPixels = texView.Pixels;
+        const int wMask = texView.WidthMask;
+        const int hMask = texView.HeightMask;
+        const int wShift = texView.WidthShift;
+        for (; x < xlimit; x++)
+        {
+            u32 pixeladdr = FirstPixelOffset + (y*ScanlineWidth) + x;
+            u32 dstattr = AttrBuffer[pixeladdr];
+            interpX.SetX(x);
+            s32 z = interpX.InterpolateZ(zl, zr);
+            if (!fnDepthTest(ReadDepth<D16>(pixeladdr), QuantizeDepth<D16>(z), dstattr))
+            {
+                if (!(dstattr & 0xF) || pixeladdr >= BufferSize) continue;
+                pixeladdr += BufferSize;
+                dstattr = AttrBuffer[pixeladdr];
+                if (!fnDepthTest(ReadDepth<D16>(pixeladdr), QuantizeDepth<D16>(z), dstattr))
+                    continue;
+            }
+            const u32 vr = interpX.Interpolate(rl, rr) >> 3;
+            const u32 vg = interpX.Interpolate(gl, gr) >> 3;
+            const u32 vb = interpX.Interpolate(bl, br) >> 3;
+            const s16 s = interpX.Interpolate(sl, sr);
+            const s16 t = interpX.Interpolate(tl, tr);
+            const u32 tcolor = texPixels[(((t >> 4) & hMask) << wShift) | ((s >> 4) & wMask)];
+            const u32 talpha = tcolor >> 24;
+            if (talpha <= alphaRef) continue;
+            const u32 texR = tcolor & 0xFFu;
+            const u32 texG = (tcolor >> 8) & 0xFFu;
+            const u32 texB = (tcolor >> 16) & 0xFFu;
+            const u32 r = ((texR + 1u) * (vr + 1u) - 1u) >> 6;
+            const u32 g = ((texG + 1u) * (vg + 1u) - 1u) >> 6;
+            const u32 b = ((texB + 1u) * (vb + 1u) - 1u) >> 6;
+            const u32 color = r | (g << 8) | (b << 16) | (talpha << 24);
+            if (talpha == 31u)
+            {
+                WriteDepth<D16>(pixeladdr, z);
+                ColorBuffer[pixeladdr] = color;
+                AttrBuffer[pixeladdr] = attrOpaque;
+            }
+            else
+            {
+                if (!updateTranslucentZ) z = -1;
+                PlotTranslucentPixel<D16>(pixeladdr, color, z, polyattr, 0);
+                if ((dstattr & 0xF) && (pixeladdr < BufferSize))
+                    PlotTranslucentPixel<D16>(pixeladdr+BufferSize, color, z, polyattr, 0);
+            }
+        }
+    }
+    else if (!isShadow && !aaEnabled && polyalpha == 31 && blendmode != 2 && !texEnabled)
+    {
+        // Ruta rapida interior para poligonos opacos sin textura ni toon shading.
+        if (31u <= alphaRef)
+        {
+            x = std::max(x, xlimit);
+        }
+        else
+        {
+            const u32 attrOpaque = polyattr | edge;
+            for (; x < xlimit; x++)
+            {
+                u32 pixeladdr = FirstPixelOffset + (y*ScanlineWidth) + x;
+                u32 dstattr = AttrBuffer[pixeladdr];
+                interpX.SetX(x);
+                s32 z = interpX.InterpolateZ(zl, zr);
+                if (!fnDepthTest(ReadDepth<D16>(pixeladdr), QuantizeDepth<D16>(z), dstattr))
+                {
+                    if (!(dstattr & 0xF) || pixeladdr >= BufferSize) continue;
+                    pixeladdr += BufferSize;
+                    dstattr = AttrBuffer[pixeladdr];
+                    if (!fnDepthTest(ReadDepth<D16>(pixeladdr), QuantizeDepth<D16>(z), dstattr))
+                        continue;
+                }
+                const u32 vr = interpX.Interpolate(rl, rr) >> 3;
+                const u32 vg = interpX.Interpolate(gl, gr) >> 3;
+                const u32 vb = interpX.Interpolate(bl, br) >> 3;
+                WriteDepth<D16>(pixeladdr, z);
+                ColorBuffer[pixeladdr] = vr | (vg << 8) | (vb << 16) | (31u << 24);
+                AttrBuffer[pixeladdr] = attrOpaque;
+            }
+        }
+    }
     else
     for (; x < xlimit; x++)
     {
@@ -2925,9 +3048,8 @@ void SoftRenderer3D::BuildScanlineBuckets(int npolys)
 
     if (ScanlineIndices.size() < total)
         ScanlineIndices.resize(total);
-    ScanlineWritePos.resize(192);
-    for (int y = 0; y < 192; y++)
-        ScanlineWritePos[y] = ScanlineOffsets[y];
+    u32 writePos[192];
+    memcpy(writePos, ScanlineOffsets.data(), sizeof(writePos));
 
     for (int i = 0; i < npolys; i++)
     {
@@ -2941,67 +3063,83 @@ void SoftRenderer3D::BuildScanlineBuckets(int npolys)
         if (end > 192) end = 192;
         if (start >= end) continue;
         for (int y = start; y < end; y++)
-            ScanlineIndices[ScanlineWritePos[y]++] = static_cast<u16>(i);
+            ScanlineIndices[writePos[y]++] = static_cast<u16>(i);
     }
 
-    // Balancear el corte de banda por cantidad de poligonos activos en cada fila
-    // (evita que un hilo quede ocioso cuando las explosiones/objetos estan en una mitad).
-    if (total > 0)
+    // Balancear los cortes de banda por cantidad de poligonos activos en cada fila
+    // (soporta 2..4 bandas paralelas con carga equitativa entre hilos).
+    int numBands = 1;
+    if (AllowParallelBands.load(std::memory_order_relaxed) && npolys >= BandParallelThreshold)
+        numBands = std::clamp(MaxParallelBands.load(std::memory_order_relaxed), 1, kMaxBandWorkers + 1);
+    BandBounds[0] = 0;
+    if (total > 0 && numBands >= 2)
     {
-        const u32 half = total >> 1;
+        int prevSplit = 0;
         u32 accum = 0;
-        int split = 96;
-        for (int y = 0; y < 192; y++)
+        int y = 0;
+        for (int b = 1; b < numBands; ++b)
         {
-            accum += ScanlineCounts[y];
-            if (accum >= half)
+            const u32 target = static_cast<u32>((static_cast<u64>(total) * b) / numBands);
+            const int minY = prevSplit + 8;
+            const int maxY = 192 - (numBands - b) * 8;
+            int split = std::clamp(minY, 8, 184);
+            while (y < 192)
             {
-                split = std::clamp(y + 1, 16, 176);
-                break;
+                accum += ScanlineCounts[y++];
+                if (accum >= target)
+                {
+                    split = std::clamp(y, minY, maxY);
+                    break;
+                }
             }
+            if (y < split) y = split;
+            BandBounds[b] = split;
+            prevSplit = split;
         }
-        BandSplitY = split;
+        BandBounds[numBands] = 192;
+        ActiveBandCount = numBands;
     }
     else
     {
-        BandSplitY = 96;
+        BandBounds[1] = 192;
+        ActiveBandCount = 1;
     }
     ScanlineBucketsActive = true;
 }
 
-void SoftRenderer3D::RenderBand1Scanline(s32 y, int npolys)
+void SoftRenderer3D::RenderBandScanline(int workerIdx, s32 y)
 {
-    (void)npolys;
-    if (!ScanlineBucketsActive || y < BandSplitY || y >= 192)
+    BandWorkerState& st = BandWorkers[workerIdx];
+    if (!ScanlineBucketsActive || y < st.StartY || y >= st.EndY)
         return;
 
-    BandPrevIsShadowMask = false;
+    st.PrevIsShadowMask = false;
     const u32 begin = ScanlineOffsets[y];
     const u32 end = ScanlineOffsets[y + 1];
     if (Depth16Active)
     {
         for (u32 k = begin; k < end; ++k)
         {
-            RendererPolygon* rp = &BandPolygonList[ScanlineIndices[k]];
+            RendererPolygon* rp = &st.PolygonList[ScanlineIndices[k]];
             const int dt = GetDepthTestMode(rp->PolyData);
             if (rp->PolyData->IsShadowMask)
             {
                 switch (dt)
                 {
-                case 0: RenderShadowMaskScanline<0, true, true>(rp, y); break;
-                case 1: RenderShadowMaskScanline<1, true, true>(rp, y); break;
-                case 2: RenderShadowMaskScanline<2, true, true>(rp, y); break;
-                default: RenderShadowMaskScanline<3, true, true>(rp, y); break;
+                case 0: RenderShadowMaskScanline<0, true, true>(rp, y, &st); break;
+                case 1: RenderShadowMaskScanline<1, true, true>(rp, y, &st); break;
+                case 2: RenderShadowMaskScanline<2, true, true>(rp, y, &st); break;
+                default: RenderShadowMaskScanline<3, true, true>(rp, y, &st); break;
                 }
             }
             else
             {
                 switch (dt)
                 {
-                case 0: RenderPolygonScanline<0, true, true>(rp, y); break;
-                case 1: RenderPolygonScanline<1, true, true>(rp, y); break;
-                case 2: RenderPolygonScanline<2, true, true>(rp, y); break;
-                default: RenderPolygonScanline<3, true, true>(rp, y); break;
+                case 0: RenderPolygonScanline<0, true, true>(rp, y, &st); break;
+                case 1: RenderPolygonScanline<1, true, true>(rp, y, &st); break;
+                case 2: RenderPolygonScanline<2, true, true>(rp, y, &st); break;
+                default: RenderPolygonScanline<3, true, true>(rp, y, &st); break;
                 }
             }
         }
@@ -3010,53 +3148,57 @@ void SoftRenderer3D::RenderBand1Scanline(s32 y, int npolys)
     {
         for (u32 k = begin; k < end; ++k)
         {
-            RendererPolygon* rp = &BandPolygonList[ScanlineIndices[k]];
+            RendererPolygon* rp = &st.PolygonList[ScanlineIndices[k]];
             const int dt = GetDepthTestMode(rp->PolyData);
             if (rp->PolyData->IsShadowMask)
             {
                 switch (dt)
                 {
-                case 0: RenderShadowMaskScanline<0, false, true>(rp, y); break;
-                case 1: RenderShadowMaskScanline<1, false, true>(rp, y); break;
-                case 2: RenderShadowMaskScanline<2, false, true>(rp, y); break;
-                default: RenderShadowMaskScanline<3, false, true>(rp, y); break;
+                case 0: RenderShadowMaskScanline<0, false, true>(rp, y, &st); break;
+                case 1: RenderShadowMaskScanline<1, false, true>(rp, y, &st); break;
+                case 2: RenderShadowMaskScanline<2, false, true>(rp, y, &st); break;
+                default: RenderShadowMaskScanline<3, false, true>(rp, y, &st); break;
                 }
             }
             else
             {
                 switch (dt)
                 {
-                case 0: RenderPolygonScanline<0, false, true>(rp, y); break;
-                case 1: RenderPolygonScanline<1, false, true>(rp, y); break;
-                case 2: RenderPolygonScanline<2, false, true>(rp, y); break;
-                default: RenderPolygonScanline<3, false, true>(rp, y); break;
+                case 0: RenderPolygonScanline<0, false, true>(rp, y, &st); break;
+                case 1: RenderPolygonScanline<1, false, true>(rp, y, &st); break;
+                case 2: RenderPolygonScanline<2, false, true>(rp, y, &st); break;
+                default: RenderPolygonScanline<3, false, true>(rp, y, &st); break;
                 }
             }
         }
     }
 }
 
-void SoftRenderer3D::BandThreadFunc()
+void SoftRenderer3D::BandThreadFunc(int workerIdx)
 {
+    BandWorkerState& st = BandWorkers[workerIdx];
     for (;;)
     {
-        Platform::Semaphore_Wait(Sema_BandStart);
-        if (!BandThreadRunning.load(std::memory_order_acquire))
+        Platform::Semaphore_Wait(st.SemaStart);
+        if (!st.Running.load(std::memory_order_acquire))
             return;
 
-        const int npolys = BandNumPolys;
-        const int splitY = BandSplitY;
-        BandPrevIsShadowMask = false;
-        RenderBand1Scanline(splitY, npolys);
-        for (s32 y = splitY + 1; y < 192; ++y)
+        const int startY = st.StartY;
+        const int endY = st.EndY;
+        st.PrevIsShadowMask = false;
+        RenderBandScanline(workerIdx, startY);
+        for (s32 y = startY + 1; y < endY; ++y)
         {
-            RenderBand1Scanline(y, npolys);
-            if (y >= splitY + 2)
+            RenderBandScanline(workerIdx, y);
+            // Finalizar solo filas interiores (y-1 esta en [startY+1..endY-2]);
+            // las costuras startY y endY-1 se finalizan tras esperar a todas las bandas.
+            if (y >= startY + 2)
                 ScanlineFinalPass(y - 1);
         }
-        ScanlineFinalPass(191);
+        if (endY == 192 && endY - 1 > startY)
+            ScanlineFinalPass(191);
 
-        Platform::Semaphore_Post(Sema_BandDone);
+        Platform::Semaphore_Post(st.SemaDone);
     }
 }
 
@@ -3078,14 +3220,16 @@ void SoftRenderer3D::RenderPolygons(bool threaded, Polygon** polygons, int npoly
 
     BuildScanlineBuckets(j);
 
+    const int numBands = ActiveBandCount;
     const bool useParallelBands = threaded && AllowParallelBands.load(std::memory_order_relaxed) &&
-        ScanlineBucketsActive && j >= BandParallelThreshold;
+        ScanlineBucketsActive && j >= BandParallelThreshold && numBands >= 2;
 
     if (useParallelBands)
     {
-        EnsureBandWorker();
+        const int numWorkers = numBands - 1;
+        EnsureBandWorkers(numWorkers);
 
-        // Pre-resolver texturas en un solo hilo antes de despachar la banda inferior,
+        // Pre-resolver texturas en un solo hilo antes de despachar las bandas auxiliares,
         // asi DecodedTexPtr es estrictamente de solo lectura durante el raster paralelo.
         for (int i = 0; i < j; ++i)
         {
@@ -3097,13 +3241,16 @@ void SoftRenderer3D::RenderPolygons(bool threaded, Polygon** polygons, int npoly
                 rp->DecodedTexPtr = ResolveTextureFast(poly, rp->DecodedTex);
                 rp->TexResolved = true;
             }
-            const bool activeInBand1 =
-                (poly->YBottom > BandSplitY) ||
-                (poly->YTop == poly->YBottom && poly->YTop >= BandSplitY);
-            if (activeInBand1 && poly->YTop < 192)
+            for (int w = 0; w < numWorkers; ++w)
             {
-                RendererPolygon* brp = &BandPolygonList[i];
-                if (poly->YTop >= BandSplitY)
+                const int startY = BandBounds[w + 1];
+                const int endY = BandBounds[w + 2];
+                const bool activeInBand =
+                    (poly->YTop < endY) &&
+                    ((poly->YBottom > startY) || (poly->YTop == poly->YBottom && poly->YTop >= startY));
+                if (!activeInBand) continue;
+                RendererPolygon* brp = &BandWorkers[w].PolygonList[i];
+                if (poly->YTop >= startY)
                 {
                     brp->PolyData = rp->PolyData;
                     brp->SlopeL = rp->SlopeL;
@@ -3120,8 +3267,8 @@ void SoftRenderer3D::RenderPolygons(bool threaded, Polygon** polygons, int npoly
                     SetupPolygon(brp, poly);
                     if (poly->YBottom != poly->YTop)
                     {
-                        SetupPolygonLeftEdge(brp, BandSplitY);
-                        SetupPolygonRightEdge(brp, BandSplitY);
+                        SetupPolygonLeftEdge(brp, startY);
+                        SetupPolygonRightEdge(brp, startY);
                     }
                 }
                 brp->DecodedTexPtr = rp->DecodedTexPtr;
@@ -3129,25 +3276,37 @@ void SoftRenderer3D::RenderPolygons(bool threaded, Polygon** polygons, int npoly
             }
         }
 
-        BandNumPolys = j;
-        Platform::Semaphore_Post(Sema_BandStart);
+        for (int w = 0; w < numWorkers; ++w)
+        {
+            BandWorkerState& st = BandWorkers[w];
+            st.StartY = BandBounds[w + 1];
+            st.EndY = BandBounds[w + 2];
+            st.NumPolys = j;
+            Platform::Semaphore_Post(st.SemaStart);
+        }
 
-        // Banda superior [0..BandSplitY-1] en este hilo mientras el auxiliar dibuja [BandSplitY..191].
+        // Banda 0 [0..BandBounds[1]-1] en este hilo mientras los auxiliares dibujan [BandBounds[1]..191].
+        const int band0End = BandBounds[1];
         RenderScanline(0, j);
-        for (s32 y = 1; y < BandSplitY; ++y)
+        for (s32 y = 1; y < band0End; ++y)
         {
             RenderScanline(y, j);
             ScanlineFinalPass(y - 1);
             if ((y & (ScanlinePublishBatch - 1)) == 0)
                 PublishReadyScanlines(y);
         }
-        PublishReadyScanlines(BandSplitY - 1);
+        PublishReadyScanlines(band0End - 1);
 
-        Platform::Semaphore_Wait(Sema_BandDone);
+        for (int w = 0; w < numWorkers; ++w)
+            Platform::Semaphore_Wait(BandWorkers[w].SemaDone);
 
-        // Costura entre bandas: rows 94..97 ya estan completamente rasterizadas.
-        ScanlineFinalPass(BandSplitY - 1);
-        ScanlineFinalPass(BandSplitY);
+        // Costuras entre bandas: todas las filas ya estan completamente rasterizadas.
+        for (int b = 1; b < numBands; ++b)
+        {
+            const int boundary = BandBounds[b];
+            ScanlineFinalPass(boundary - 1);
+            ScanlineFinalPass(boundary);
+        }
         PrevIsShadowMask = false;
         FlushL1TexCacheStats();
         PublishReadyScanlines(192);

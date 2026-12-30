@@ -41,6 +41,8 @@ public:
 
     // Llamado desde el hilo de emulacion al completar un frame (256x192 por pantalla).
     void SubmitFrame(const uint32_t* top, const uint32_t* bottom);
+    // Subida con resolucion dinamica (256x192 o superior).
+    void SubmitFrameSized(const uint32_t* top, const uint32_t* bottom, int width, int height);
     // Subida directa RGB565 para Thin-Client LAN (256x192x2 pantallas, cero conversion CPU).
     void SubmitFrameRgb565(const uint8_t* frame565);
     void ResetFrames();
@@ -92,8 +94,8 @@ private:
     bool IsBinaryFormatSupported(GLenum format) const noexcept;
     void RecordGlErrors(const char* stage) noexcept;
     void CreateGeometry();
-    void CreateTexture(bool rgb565);
-    void SwitchFormatResources(bool rgb565);
+    void CreateTexture(bool rgb565, int width, int height);
+    void SwitchFormatResources(bool rgb565, int width, int height);
     void ApplyTextureFilter(bool linear);
     void UploadScreenGeometryIfDirty();
     void BuildScreenVertices(float outVerts[72]) const;
@@ -165,6 +167,12 @@ private:
     std::vector<uint16_t> uploadFrame565_;
     bool pendingIs565_ = false;
     bool uploadIs565_ = false;
+    int pendingW_ = 256;
+    int pendingH_ = 192;
+    int uploadW_ = 256;
+    int uploadH_ = 192;
+    int texW_ = 0;
+    int texH_ = 0;
     std::atomic<bool> hasFrame_{false};
     bool hasPending_ = false;
     bool needUpload_ = false;

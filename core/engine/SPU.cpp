@@ -251,6 +251,7 @@ void SPU::Reset()
 
     for (int i = 0; i < 16; i++)
         Channels[i].Reset();
+    ActiveChannelMask = 0;
 
     Capture[0].Reset();
     Capture[1].Reset();
@@ -291,6 +292,10 @@ void SPU::DoSavestate(Savestate* file)
 
     for (SPUCaptureUnit& capture : Capture)
         capture.DoSavestate(file);
+
+    ActiveChannelMask = 0;
+    for (u32 i = 0; i < 16; i++)
+        UpdateActiveChannelMask(i);
 }
 
 
@@ -918,35 +923,45 @@ void SPU::Mix(u32 spucycles)
 
     if (Cnt & (1<<15))
     {
-        // Inactive channels (bit 31 clear) always return 0 and PanOutput(0) is a no-op,
-        // so skip their per-event processing entirely.
         s32 ch0 = 0, ch1 = 0, ch2 = 0, ch3 = 0;
+        const bool cap0Active = (Capture[0].Cnt & (1<<7)) != 0;
+        const bool cap1Active = (Capture[1].Cnt & (1<<7)) != 0;
 
-        if (Channels[0].Cnt & (1<<31)) ch0 = Channels[0].DoRun(spucycles);
-        if (Channels[1].Cnt & (1<<31)) ch1 = Channels[1].DoRun(spucycles);
-        if (Channels[2].Cnt & (1<<31)) ch2 = Channels[2].DoRun(spucycles);
-        if (Channels[3].Cnt & (1<<31)) ch3 = Channels[3].DoRun(spucycles);
-
-        // TODO: addition from capture registers
-        if (ch0) Channels[0].PanOutput(ch0, left, right);
-        if (ch2) Channels[2].PanOutput(ch2, left, right);
-
-        if (!(Cnt & (1<<12)) && ch1) Channels[1].PanOutput(ch1, left, right);
-        if (!(Cnt & (1<<13)) && ch3) Channels[3].PanOutput(ch3, left, right);
-
-        for (int i = 4; i < 16; i++)
+        u16 mask = ActiveChannelMask;
+        if (mask != 0)
         {
-            SPUChannel* chan = &Channels[i];
-            if (!(chan->Cnt & (1<<31))) continue;
+            while (mask != 0)
+            {
+                const int i = __builtin_ctz(mask);
+                mask &= static_cast<u16>(mask - 1);
+                SPUChannel* chan = &Channels[i];
+                if (!(chan->Cnt & (1u << 31)))
+                {
+                    ActiveChannelMask &= static_cast<u16>(~(1u << i));
+                    continue;
+                }
+                const s32 sample = chan->DoRun(spucycles);
+                if (!(chan->Cnt & (1u << 31)))
+                    ActiveChannelMask &= static_cast<u16>(~(1u << i));
+                if (i == 0) ch0 = sample;
+                else if (i == 1) ch1 = sample;
+                else if (i == 2) ch2 = sample;
+                else if (i == 3) ch3 = sample;
+                else if (sample) chan->PanOutput(sample, left, right);
+            }
 
-            s32 channel = chan->DoRun(spucycles);
-            if (channel) chan->PanOutput(channel, left, right);
+            // TODO: addition from capture registers
+            if (ch0) Channels[0].PanOutput(ch0, left, right);
+            if (ch2) Channels[2].PanOutput(ch2, left, right);
+
+            if (!(Cnt & (1<<12)) && ch1) Channels[1].PanOutput(ch1, left, right);
+            if (!(Cnt & (1<<13)) && ch3) Channels[3].PanOutput(ch3, left, right);
         }
 
         // sound capture
         // TODO: other sound capture sources, along with their bugs
 
-        if (Capture[0].Cnt & (1<<7))
+        if (cap0Active)
         {
             s32 val = left;
 
@@ -957,7 +972,7 @@ void SPU::Mix(u32 spucycles)
             Capture[0].Run(spucycles, val);
         }
 
-        if (Capture[1].Cnt & (1<<7))
+        if (cap1Active)
         {
             s32 val = right;
 
@@ -1076,7 +1091,8 @@ void SPU::Mix(u32 spucycles)
     OutputLastSamples[0] = output[0];
     OutputLastSamples[1] = output[1];
 
-    if (BlipTimer >= 512 * 128)
+    // Batch blip_buf flushes to ~5.8 ms (~2.8x per DS frame) to cut mutex/resampling overhead.
+    if (BlipTimer >= 1024 * 192)
         BufferAudio();
 
     NDS.ScheduleEvent(Event_SPU, true, MixInterval, 0, MixInterval >> 1);
@@ -1386,14 +1402,15 @@ void SPU::Write8(u32 addr, u8 val)
 {
     if (addr < 0x04000500)
     {
-        SPUChannel* chan = &Channels[(addr >> 4) & 0xF];
+        const u32 idx = (addr >> 4) & 0xF;
+        SPUChannel* chan = &Channels[idx];
 
         switch (addr & 0xF)
         {
-        case 0x0: chan->SetCnt((chan->Cnt & 0xFFFFFF00) | val); return;
-        case 0x1: chan->SetCnt((chan->Cnt & 0xFFFF00FF) | (val << 8)); return;
-        case 0x2: chan->SetCnt((chan->Cnt & 0xFF00FFFF) | (val << 16)); return;
-        case 0x3: chan->SetCnt((chan->Cnt & 0x00FFFFFF) | (val << 24)); return;
+        case 0x0: chan->SetCnt((chan->Cnt & 0xFFFFFF00) | val); UpdateActiveChannelMask(idx); return;
+        case 0x1: chan->SetCnt((chan->Cnt & 0xFFFF00FF) | (val << 8)); UpdateActiveChannelMask(idx); return;
+        case 0x2: chan->SetCnt((chan->Cnt & 0xFF00FFFF) | (val << 16)); UpdateActiveChannelMask(idx); return;
+        case 0x3: chan->SetCnt((chan->Cnt & 0x00FFFFFF) | (val << 24)); UpdateActiveChannelMask(idx); return;
         }
     }
     else
@@ -1427,12 +1444,13 @@ void SPU::Write16(u32 addr, u16 val)
 {
     if (addr < 0x04000500)
     {
-        SPUChannel* chan = &Channels[(addr >> 4) & 0xF];
+        const u32 idx = (addr >> 4) & 0xF;
+        SPUChannel* chan = &Channels[idx];
 
         switch (addr & 0xF)
         {
-        case 0x0: chan->SetCnt((chan->Cnt & 0xFFFF0000) | val); return;
-        case 0x2: chan->SetCnt((chan->Cnt & 0x0000FFFF) | (val << 16)); return;
+        case 0x0: chan->SetCnt((chan->Cnt & 0xFFFF0000) | val); UpdateActiveChannelMask(idx); return;
+        case 0x2: chan->SetCnt((chan->Cnt & 0x0000FFFF) | (val << 16)); UpdateActiveChannelMask(idx); return;
         case 0x8:
             chan->SetTimerReload(val);
             if      ((addr & 0xF0) == 0x10) Capture[0].SetTimerReload(val);
@@ -1476,11 +1494,12 @@ void SPU::Write32(u32 addr, u32 val)
 {
     if (addr < 0x04000500)
     {
-        SPUChannel* chan = &Channels[(addr >> 4) & 0xF];
+        const u32 idx = (addr >> 4) & 0xF;
+        SPUChannel* chan = &Channels[idx];
 
         switch (addr & 0xF)
         {
-        case 0x0: chan->SetCnt(val); return;
+        case 0x0: chan->SetCnt(val); UpdateActiveChannelMask(idx); return;
         case 0x4: chan->SetSrcAddr(val); return;
         case 0x8:
             chan->SetLoopPos(val >> 16);

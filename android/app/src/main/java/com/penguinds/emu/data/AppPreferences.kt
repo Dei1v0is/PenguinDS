@@ -22,6 +22,7 @@ import com.penguinds.emu.ui.emulator.layout.ControlGroupId
 import com.penguinds.emu.ui.emulator.layout.ControlId
 import com.penguinds.emu.ui.emulator.layout.CustomControlPlacement
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.json.JSONObject
 import org.json.JSONArray
@@ -34,13 +35,15 @@ private val removedVideoOptionsMigration = object : DataMigration<Preferences> {
     override suspend fun shouldMigrate(currentData: Preferences): Boolean {
         val resolution = currentData[internalResolutionPreferenceKey]
         val legacyRenderer = currentData[stringPreferencesKey("video_renderer")]
-        return legacyRenderer != null || (resolution != null && resolution != 1)
+        val legacySeedless = currentData[booleanPreferencesKey("use_seedless_core")]
+        return legacyRenderer != null || legacySeedless != null || (resolution != null && resolution != 1)
     }
 
     override suspend fun migrate(currentData: Preferences): Preferences {
         val resolution = currentData[internalResolutionPreferenceKey]
         return currentData.toMutablePreferences().apply {
             remove(stringPreferencesKey("video_renderer"))
+            remove(booleanPreferencesKey("use_seedless_core"))
             if (resolution != null) {
                 this[internalResolutionPreferenceKey] = 1
             }
@@ -72,6 +75,7 @@ class AppPreferences(private val context: Context) {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val RECEIVE_UPDATES = booleanPreferencesKey("receive_updates")
         val LAST_UPDATE_CHECK = longPreferencesKey("last_update_check")
+        val LAST_NOTIFIED_UPDATE_VERSION = stringPreferencesKey("last_notified_update_version")
         val FAST_FORWARD_MULTIPLIER = intPreferencesKey("fast_forward_multiplier")
         val FAST_FORWARD_FRAME_SKIP = booleanPreferencesKey("fast_forward_frame_skip")
         val SHOW_FAST_FORWARD_INDICATOR = booleanPreferencesKey("show_fast_forward_indicator")
@@ -101,10 +105,12 @@ class AppPreferences(private val context: Context) {
 
         // Video
         val INTERNAL_RESOLUTION = internalResolutionPreferenceKey
+        val HARDWARE_3D = booleanPreferencesKey("hardware_3d")
         val THREADED_RENDER = booleanPreferencesKey("threaded_render")
         val EDGE_MARKING_ENABLED = booleanPreferencesKey("edge_marking_enabled")
         val DEPTH_16_BIT = booleanPreferencesKey("depth_16_bit")
         val LOW_BANDWIDTH_RGB565 = booleanPreferencesKey("low_bandwidth_rgb565")
+        val USE_VULKAN = booleanPreferencesKey("use_vulkan")
         val ADAPTIVE_PERFORMANCE = booleanPreferencesKey("adaptive_performance")
         val FRAME_SKIP_MODE = stringPreferencesKey("frame_skip_mode")
         val MAX_CONSECUTIVE_FRAME_SKIPS = intPreferencesKey("max_consecutive_frame_skips")
@@ -150,31 +156,22 @@ class AppPreferences(private val context: Context) {
         val LAST_PLAYED_ROM_URI = stringPreferencesKey("last_played_rom_uri")
         val LAST_PLAYED_ROM_NAME = stringPreferencesKey("last_played_rom_name")
 
-        // Multiplayer offline LAN
-        val MP_ROLE = stringPreferencesKey("mp_role")
-        val MP_GUEST_COUNT = intPreferencesKey("mp_guest_count")
-        val MP_NET_PROFILE = intPreferencesKey("mp_net_profile")
-        val MP_DELEGATE_AUDIO_SPU = booleanPreferencesKey("mp_delegate_audio_spu")
-        val MP_ADAPTIVE_GUEST_SKIP = booleanPreferencesKey("mp_adaptive_guest_skip")
-        val MP_ALLOW_SAVE_TRANSFER = booleanPreferencesKey("mp_allow_save_transfer")
-        val MP_WANT_SAVE_ON_LEAVE = booleanPreferencesKey("mp_want_save_on_leave")
-        val MP_LAST_HOST_IP = stringPreferencesKey("mp_last_host_ip")
+        // Multiplayer P2P local
         val MP_LAST_ROM_URI = stringPreferencesKey("mp_last_rom_uri")
         val MP_LAST_ROM_NAME = stringPreferencesKey("mp_last_rom_name")
-        val MP_CALIBRATION_RECORD_JSON = stringPreferencesKey("mp_calibration_record_json")
-        val MP_DIAGNOSTICS_JSON = stringPreferencesKey("mp_diagnostics_json")
-        val MP_SESSION_EVENTS_JSONL = stringPreferencesKey("mp_session_events_jsonl")
 
         // Diagnostics & support (off by default)
         val DIAG_ENABLED = booleanPreferencesKey("diag_enabled")
         val DIAG_FOLDER_URI = stringPreferencesKey("diag_folder_uri")
         val DIAG_MAX_DURATION_MIN = intPreferencesKey("diag_max_duration_min")
         val DIAG_MAX_SIZE_MB = intPreferencesKey("diag_max_size_mb")
+        val DIAG_INCLUDE_GAME_NAME = booleanPreferencesKey("diag_include_game_name")
 
         val expectedTypes = mapOf(
             THEME_MODE.name to String::class.java,
             RECEIVE_UPDATES.name to Boolean::class.javaObjectType,
             LAST_UPDATE_CHECK.name to Long::class.javaObjectType,
+            LAST_NOTIFIED_UPDATE_VERSION.name to String::class.java,
             FAST_FORWARD_MULTIPLIER.name to Int::class.javaObjectType,
             FAST_FORWARD_FRAME_SKIP.name to Boolean::class.javaObjectType,
             SHOW_FAST_FORWARD_INDICATOR.name to Boolean::class.javaObjectType,
@@ -196,10 +193,12 @@ class AppPreferences(private val context: Context) {
             USE_JIT.name to Boolean::class.javaObjectType,
             SYNC_RTC.name to Boolean::class.javaObjectType,
             INTERNAL_RESOLUTION.name to Int::class.javaObjectType,
+            HARDWARE_3D.name to Boolean::class.javaObjectType,
             THREADED_RENDER.name to Boolean::class.javaObjectType,
             EDGE_MARKING_ENABLED.name to Boolean::class.javaObjectType,
             DEPTH_16_BIT.name to Boolean::class.javaObjectType,
             LOW_BANDWIDTH_RGB565.name to Boolean::class.javaObjectType,
+            USE_VULKAN.name to Boolean::class.javaObjectType,
             ADAPTIVE_PERFORMANCE.name to Boolean::class.javaObjectType,
             FRAME_SKIP_MODE.name to String::class.java,
             MAX_CONSECUTIVE_FRAME_SKIPS.name to Int::class.javaObjectType,
@@ -240,19 +239,8 @@ class AppPreferences(private val context: Context) {
             ROM_LAST_PLAYED.name to String::class.java,
             LAST_PLAYED_ROM_URI.name to String::class.java,
             LAST_PLAYED_ROM_NAME.name to String::class.java,
-            MP_ROLE.name to String::class.java,
-            MP_GUEST_COUNT.name to Int::class.javaObjectType,
-            MP_NET_PROFILE.name to Int::class.javaObjectType,
-            MP_DELEGATE_AUDIO_SPU.name to Boolean::class.javaObjectType,
-            MP_ADAPTIVE_GUEST_SKIP.name to Boolean::class.javaObjectType,
-            MP_ALLOW_SAVE_TRANSFER.name to Boolean::class.javaObjectType,
-            MP_WANT_SAVE_ON_LEAVE.name to Boolean::class.javaObjectType,
-            MP_LAST_HOST_IP.name to String::class.java,
             MP_LAST_ROM_URI.name to String::class.java,
             MP_LAST_ROM_NAME.name to String::class.java,
-            MP_CALIBRATION_RECORD_JSON.name to String::class.java,
-            MP_DIAGNOSTICS_JSON.name to String::class.java,
-            MP_SESSION_EVENTS_JSONL.name to String::class.java,
         )
     }
 
@@ -301,7 +289,12 @@ class AppPreferences(private val context: Context) {
         val activeTouchLayout = touchLayoutProfiles.first { it.id == activeTouchLayoutId }
         val activePortraitPlacements = activeTouchLayout.portraitPlacements.toMutableMap()
         val activeLandscapePlacements = activeTouchLayout.landscapePlacements.toMutableMap()
-        val activeComponentIds = activeTouchLayout.components.flatMapTo(mutableSetOf()) { id ->
+        val effectiveComponents = if (activeTouchLayout.components.any { it != ControlId.BTN_MENU }) {
+            activeTouchLayout.components
+        } else {
+            TouchLayoutProfile.DEFAULT_COMPONENTS
+        }
+        val activeComponentIds = effectiveComponents.flatMapTo(mutableSetOf()) { id ->
             ControlGroupId.forControl(id)?.members ?: listOf(id)
         }
         ControlId.values().filterNot { it in activeComponentIds }.forEach { id ->
@@ -332,10 +325,12 @@ class AppPreferences(private val context: Context) {
             useCustomBios = prefs[Keys.USE_CUSTOM_BIOS] ?: false,
             useJit = prefs[Keys.USE_JIT] ?: true,
             syncRtc = prefs[Keys.SYNC_RTC] ?: true,
+            hardware3D = prefs[Keys.HARDWARE_3D] ?: true,
             threadedRender = prefs[Keys.THREADED_RENDER] ?: true,
             edgeMarkingEnabled = prefs[Keys.EDGE_MARKING_ENABLED] ?: true,
             depth16Bit = prefs[Keys.DEPTH_16_BIT] ?: false,
             lowBandwidthRgb565 = prefs[Keys.LOW_BANDWIDTH_RGB565] ?: false,
+            useVulkan = prefs[Keys.USE_VULKAN] ?: false,
             adaptivePerformance = prefs[Keys.ADAPTIVE_PERFORMANCE] ?: false,
             frameSkipMode = enumPreference(prefs[Keys.FRAME_SKIP_MODE], FrameSkipMode.NONE),
             maxConsecutiveFrameSkips = (prefs[Keys.MAX_CONSECUTIVE_FRAME_SKIPS] ?: 0).coerceIn(0, 9),
@@ -350,7 +345,7 @@ class AppPreferences(private val context: Context) {
                 ScreenArrangement.HORIZONTAL -> ScreenArrangement.HORIZONTAL
                 else -> ScreenArrangement.VERTICAL
             },
-            keepMainScreenTop = false,
+            keepMainScreenTop = prefs[Keys.KEEP_MAIN_SCREEN_TOP] ?: false,
             screenRotation = enumPreference(
                 prefs[Keys.SCREEN_ROTATION],
                 ScreenRotation.DEG_0,
@@ -400,23 +395,13 @@ class AppPreferences(private val context: Context) {
             activeTouchLayoutId = activeTouchLayoutId,
             keyMappings = deserializeKeyMappings(prefs[Keys.KEY_MAPPINGS]),
             gameProfiles = deserializeGameProfiles(prefs[Keys.GAME_PROFILES]),
-            mpRole = enumPreference(prefs[Keys.MP_ROLE], MultiplayerRole.SINGLE),
-            mpGuestCount = (prefs[Keys.MP_GUEST_COUNT] ?: 1).coerceIn(1, 7),
-            mpNetProfile = MultiplayerNetProfile.HIGH_QUALITY,
-            mpDelegateAudioSpu = prefs[Keys.MP_DELEGATE_AUDIO_SPU] ?: false,
-            mpAdaptiveGuestSkip = prefs[Keys.MP_ADAPTIVE_GUEST_SKIP] ?: true,
-            mpAllowSaveTransfer = prefs[Keys.MP_ALLOW_SAVE_TRANSFER] ?: true,
-            mpWantSaveOnLeave = prefs[Keys.MP_WANT_SAVE_ON_LEAVE] ?: true,
-            mpLastHostIp = prefs[Keys.MP_LAST_HOST_IP].orEmpty(),
             mpLastRomUri = prefs[Keys.MP_LAST_ROM_URI] ?: prefs[Keys.LAST_PLAYED_ROM_URI],
             mpLastRomName = prefs[Keys.MP_LAST_ROM_NAME] ?: prefs[Keys.LAST_PLAYED_ROM_NAME],
-            mpCalibrationRecordJson = prefs[Keys.MP_CALIBRATION_RECORD_JSON],
-            mpDiagnosticsJson = prefs[Keys.MP_DIAGNOSTICS_JSON],
-            mpSessionEventsJsonl = prefs[Keys.MP_SESSION_EVENTS_JSONL].orEmpty(),
             diagnosticsEnabled = prefs[Keys.DIAG_ENABLED] ?: false,
             diagnosticsFolderUri = prefs[Keys.DIAG_FOLDER_URI],
             diagnosticsMaxDurationMinutes = (prefs[Keys.DIAG_MAX_DURATION_MIN] ?: 15).coerceIn(0, 240),
             diagnosticsMaxSizeMb = (prefs[Keys.DIAG_MAX_SIZE_MB] ?: 100).coerceIn(10, 500),
+            diagnosticsIncludeGameName = prefs[Keys.DIAG_INCLUDE_GAME_NAME] ?: true,
         )
         } catch (error: Exception) {
             Log.e("PenguinDS", "No se pudieron leer las preferencias; se usarán los valores predeterminados.", error)
@@ -455,77 +440,14 @@ class AppPreferences(private val context: Context) {
         context.penguindsDataStore.edit { it[Keys.DIAG_MAX_SIZE_MB] = sizeMb.coerceIn(10, 500) }
     }
 
-    suspend fun setMpRole(role: MultiplayerRole) {
-        context.penguindsDataStore.edit { it[Keys.MP_ROLE] = role.name }
-    }
-
-    suspend fun setMpGuestCount(count: Int) {
-        context.penguindsDataStore.edit { it[Keys.MP_GUEST_COUNT] = count.coerceIn(1, 7) }
-    }
-
-    suspend fun setMpNetProfile(profile: MultiplayerNetProfile) {
-        context.penguindsDataStore.edit { it[Keys.MP_NET_PROFILE] = profile.nativeCode }
-    }
-
-    suspend fun setMpDelegateAudioSpu(enabled: Boolean) {
-        context.penguindsDataStore.edit { it[Keys.MP_DELEGATE_AUDIO_SPU] = enabled }
-    }
-
-    suspend fun setMpAdaptiveGuestSkip(enabled: Boolean) {
-        context.penguindsDataStore.edit { it[Keys.MP_ADAPTIVE_GUEST_SKIP] = enabled }
-    }
-
-    suspend fun setMpAllowSaveTransfer(enabled: Boolean) {
-        context.penguindsDataStore.edit { it[Keys.MP_ALLOW_SAVE_TRANSFER] = enabled }
-    }
-
-    suspend fun setMpWantSaveOnLeave(enabled: Boolean) {
-        context.penguindsDataStore.edit { it[Keys.MP_WANT_SAVE_ON_LEAVE] = enabled }
-    }
-
-    suspend fun setMpLastHostIp(ip: String) {
-        context.penguindsDataStore.edit { it[Keys.MP_LAST_HOST_IP] = ip.trim() }
+    suspend fun setDiagnosticsIncludeGameName(enabled: Boolean) {
+        context.penguindsDataStore.edit { it[Keys.DIAG_INCLUDE_GAME_NAME] = enabled }
     }
 
     suspend fun setMpLastRom(uri: String?, name: String?) {
         context.penguindsDataStore.edit { prefs ->
             if (uri.isNullOrBlank()) prefs.remove(Keys.MP_LAST_ROM_URI) else prefs[Keys.MP_LAST_ROM_URI] = uri
             if (name.isNullOrBlank()) prefs.remove(Keys.MP_LAST_ROM_NAME) else prefs[Keys.MP_LAST_ROM_NAME] = name
-        }
-    }
-
-    suspend fun setMpCalibrationRecord(json: String?) {
-        context.penguindsDataStore.edit { prefs ->
-            if (json.isNullOrBlank()) prefs.remove(Keys.MP_CALIBRATION_RECORD_JSON)
-            else prefs[Keys.MP_CALIBRATION_RECORD_JSON] = json
-        }
-    }
-
-    suspend fun setMpDiagnosticsJson(json: String?) {
-        context.penguindsDataStore.edit { prefs ->
-            if (json.isNullOrBlank()) prefs.remove(Keys.MP_DIAGNOSTICS_JSON)
-            else prefs[Keys.MP_DIAGNOSTICS_JSON] = json
-        }
-    }
-
-    suspend fun setMpSessionEventsJsonl(jsonl: String) {
-        context.penguindsDataStore.edit { prefs ->
-            if (jsonl.isBlank()) prefs.remove(Keys.MP_SESSION_EVENTS_JSONL)
-            else prefs[Keys.MP_SESSION_EVENTS_JSONL] = jsonl
-        }
-    }
-
-    suspend fun appendMpSessionEventsJsonl(newLines: String) {
-        if (newLines.isBlank()) return
-        context.penguindsDataStore.edit { prefs ->
-            val current = prefs[Keys.MP_SESSION_EVENTS_JSONL].orEmpty()
-            val combined = if (current.isBlank()) newLines.trim() else current.trimEnd() + "\n" + newLines.trim()
-            // Limite defensivo de persistencia local (~256 KiB).
-            prefs[Keys.MP_SESSION_EVENTS_JSONL] = if (combined.length > 262_144) {
-                combined.takeLast(262_144).substringAfter('\n', combined.takeLast(262_144))
-            } else {
-                combined
-            }
         }
     }
 
@@ -543,6 +465,15 @@ class AppPreferences(private val context: Context) {
             }
         }
         return claimed
+    }
+
+    suspend fun getLastNotifiedUpdateVersion(): String? =
+        context.penguindsDataStore.data.first()[Keys.LAST_NOTIFIED_UPDATE_VERSION]
+
+    suspend fun setLastNotifiedUpdateVersion(version: String) {
+        context.penguindsDataStore.edit { prefs ->
+            prefs[Keys.LAST_NOTIFIED_UPDATE_VERSION] = version
+        }
     }
 
     suspend fun migrateLegacySettings() {
@@ -661,6 +592,10 @@ class AppPreferences(private val context: Context) {
         context.penguindsDataStore.edit { it[Keys.SYNC_RTC] = enabled }
     }
 
+    suspend fun setHardware3D(enabled: Boolean) {
+        context.penguindsDataStore.edit { it[Keys.HARDWARE_3D] = enabled }
+    }
+
     suspend fun setThreadedRender(enabled: Boolean) {
         context.penguindsDataStore.edit { it[Keys.THREADED_RENDER] = enabled }
     }
@@ -675,6 +610,10 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setLowBandwidthRgb565(enabled: Boolean) {
         context.penguindsDataStore.edit { it[Keys.LOW_BANDWIDTH_RGB565] = enabled }
+    }
+
+    suspend fun setUseVulkan(enabled: Boolean) {
+        context.penguindsDataStore.edit { it[Keys.USE_VULKAN] = enabled }
     }
 
     suspend fun setAdaptivePerformance(enabled: Boolean) {
@@ -1242,8 +1181,8 @@ class AppPreferences(private val context: Context) {
                                         }
                                     }
                                 }
-                            }
-                        } ?: ControlId.values().toSet()
+                            }.takeIf { parsed -> parsed.any { it != ControlId.BTN_MENU } }
+                        } ?: TouchLayoutProfile.DEFAULT_COMPONENTS
                         val profile = TouchLayoutProfile(
                             id = id,
                             name = name,
@@ -1333,7 +1272,11 @@ class AppPreferences(private val context: Context) {
             profile: TouchLayoutProfile,
             defaults: TouchLayoutProfile,
         ): TouchLayoutProfile = profile.copy(
-            components = profile.components.ifEmpty { defaults.components },
+            components = if (profile.components.any { it != ControlId.BTN_MENU }) {
+                profile.components
+            } else {
+                defaults.components
+            },
             portraitPlacements = defaults.portraitPlacements + profile.portraitPlacements,
             landscapePlacements = defaults.landscapePlacements + profile.landscapePlacements,
         )

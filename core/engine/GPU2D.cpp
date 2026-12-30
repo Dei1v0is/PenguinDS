@@ -670,48 +670,60 @@ void GPU2D::UpdateWindows(u32 line)
 
 void GPU2D::CalculateWindowMask(u8* windowMask, const u8* objWindow)
 {
-    for (u32 i = 0; i < 256; i++)
-        windowMask[i] = WinCnt[2]; // window outside
+    memset(windowMask, WinCnt[2], 256);
 
     if (DispCnt & (1<<15))
     {
         // OBJ window
+        const u8 winObj = WinCnt[3];
         for (int i = 0; i < 256; i++)
         {
             if (objWindow[i])
-                windowMask[i] = WinCnt[3];
+                windowMask[i] = winObj;
         }
     }
+
+    auto applyWindow = [windowMask](u8& winActive, u8 x1, u8 x2, u8 val) noexcept
+    {
+        if (winActive & 0x1)
+        {
+            if (x1 == x2)
+            {
+                if (winActive & 0x2)
+                {
+                    if (x2 > 0)
+                        memset(windowMask, val, x2);
+                }
+                winActive &= ~0x2;
+            }
+            else if (x1 < x2)
+            {
+                if ((winActive & 0x2) && x1 > 0)
+                    memset(windowMask, val, x1);
+                memset(windowMask + x1, val, static_cast<size_t>(x2 - x1));
+                winActive &= ~0x2;
+            }
+            else
+            {
+                if ((winActive & 0x2) && x2 > 0)
+                    memset(windowMask, val, x2);
+                memset(windowMask + x1, val, static_cast<size_t>(256 - x1));
+                winActive |= 0x2;
+            }
+        }
+        else
+        {
+            // Keep exact end-of-scanline horizontal latch even when Y is outside the window.
+            if (x1 > x2) winActive |= 0x2;
+            else         winActive &= ~0x2;
+        }
+    };
 
     if (DispCnt & (1<<14))
-    {
-        // window 1
-        u8 x1 = Win1Coords[0];
-        u8 x2 = Win1Coords[1];
-
-        for (int i = 0; i < 256; i++)
-        {
-            if (i == x2)      Win1Active &= ~0x2;
-            else if (i == x1) Win1Active |=  0x2;
-
-            if (Win1Active == 0x3) windowMask[i] = WinCnt[1];
-        }
-    }
+        applyWindow(Win1Active, Win1Coords[0], Win1Coords[1], WinCnt[1]);
 
     if (DispCnt & (1<<13))
-    {
-        // window 0
-        u8 x1 = Win0Coords[0];
-        u8 x2 = Win0Coords[1];
-
-        for (int i = 0; i < 256; i++)
-        {
-            if (i == x2)      Win0Active &= ~0x2;
-            else if (i == x1) Win0Active |=  0x2;
-
-            if (Win0Active == 0x3) windowMask[i] = WinCnt[0];
-        }
-    }
+        applyWindow(Win0Active, Win0Coords[0], Win0Coords[1], WinCnt[0]);
 }
 
 void GPU2D::GetBGVRAM(u8*& data, u32& mask) const

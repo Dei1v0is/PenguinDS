@@ -38,6 +38,43 @@ internal object RomArchiveResolver {
     private val activeFiles = HashSet<File>()
     private val activeLock = Any()
 
+    fun containsNdsRom(input: InputStream): Boolean = runCatching {
+        ZipInputStream(BufferedInputStream(input)).use { zip ->
+            var entryCount = 0
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                entryCount++
+                if (entryCount > MAX_ENTRIES) return@runCatching false
+                if (!entry.isDirectory && entry.name.endsWith(".nds", ignoreCase = true)) {
+                    return@runCatching true
+                }
+            }
+            false
+        }
+    }.getOrDefault(false)
+
+    fun readFirstNdsHeader(input: InputStream, headerBytes: Int = 0x80): ByteArray? = runCatching {
+        ZipInputStream(BufferedInputStream(input)).use { zip ->
+            var entryCount = 0
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                entryCount++
+                if (entryCount > MAX_ENTRIES) return@runCatching null
+                if (!entry.isDirectory && entry.name.endsWith(".nds", ignoreCase = true)) {
+                    val buf = ByteArray(headerBytes)
+                    var total = 0
+                    while (total < headerBytes) {
+                        val read = zip.read(buf, total, headerBytes - total)
+                        if (read <= 0) break
+                        total += read
+                    }
+                    return@runCatching if (total >= 0x10) buf.copyOf(total) else ByteArray(0)
+                }
+            }
+            null
+        }
+    }.getOrNull()
+
     fun extractSingleNds(input: InputStream, cacheDirectory: File): ExtractedRom {
         var extractedFile: File? = null
         var extractedName: String? = null

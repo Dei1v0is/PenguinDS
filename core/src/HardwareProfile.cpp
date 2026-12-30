@@ -1,5 +1,4 @@
 #include "penguinds/HardwareProfile.h"
-#include "penguinds/OfflineProtocol.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -166,8 +165,9 @@ void ProbeCpuTopology(int& totalCores, int& fastCores, int& littleCores, std::ui
         minM = (minM < 0) ? metric[cpu] : std::min(minM, metric[cpu]);
         maxM = std::max(maxM, metric[cpu]);
     }
-    if (complete && maxM > minM) {
-        const long long threshold = minM + 1;
+    const long long heteroMargin = std::max<long long>(1, minM / 10);
+    if (complete && minM > 0 && maxM > minM + heteroMargin) {
+        const long long threshold = minM + heteroMargin + 1;
         for (int cpu = 0; cpu < limit; ++cpu) {
             if (!online[cpu]) continue;
             if (metric[cpu] >= threshold) ++fastCores;
@@ -423,15 +423,15 @@ HardwareInfo DetectHardwareProfile(const HardwareExtras& extras,
 
     info.recommendedMaxGuests = std::clamp(rec, 1, 7);
     if (info.recommendedMaxGuests >= 5) {
-        info.recommendedProfile = kProfileFull;
+        info.recommendedProfile = 2;
         info.recommendedKeyframeMs = 2000;
         info.recommendDelegateAudio = true;
     } else if (info.recommendedMaxGuests >= 3) {
-        info.recommendedProfile = kProfileSquad;
+        info.recommendedProfile = 1;
         info.recommendedKeyframeMs = 1500;
         info.recommendDelegateAudio = false;
     } else {
-        info.recommendedProfile = kProfileDuo;
+        info.recommendedProfile = 0;
         info.recommendedKeyframeMs = 1000;
         info.recommendDelegateAudio = false;
     }

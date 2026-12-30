@@ -43,6 +43,20 @@ class RomArchiveResolverTest {
     }
 
     @Test
+    fun readsFirstNdsHeaderWithoutExtractingFullArchive() {
+        val fakeRom = ByteArray(256)
+        "WINTERGAMES\u0000".toByteArray(Charsets.US_ASCII).copyInto(fakeRom, 0)
+        "COLP".toByteArray(Charsets.US_ASCII).copyInto(fakeRom, 0x0C)
+        val archive = createArchive("Mario & Sonic.nds" to fakeRom)
+
+        val header = RomArchiveResolver.readFirstNdsHeader(ByteArrayInputStream(archive))
+
+        assertEquals(0x80, header?.size)
+        val parsed = NdsBannerParser.parseHeaderBytes(header!!, "Mario & Sonic.zip")
+        assertEquals("COLP", parsed.gameCode)
+    }
+
+    @Test
     fun doesNotRemoveActiveExtractionWhenExtractingAnotherArchive() {
         val first = RomArchiveResolver.extractSingleNds(
             ByteArrayInputStream(createArchive("first.nds" to byteArrayOf(1, 2))),

@@ -244,30 +244,40 @@ void BuildVerticesFromNormRects(const std::array<float, 8>& r, float outVerts[72
 GlRenderer::GlRenderer() = default;
 
 void GlRenderer::SubmitFrame(const uint32_t* top, const uint32_t* bottom) {
-    if (!top || !bottom) return;
-    const bool use565 = lowBandwidthRgb565_.load(std::memory_order_acquire);
+    SubmitFrameSized(top, bottom, kW, kH);
+}
+
+void GlRenderer::SubmitFrameSized(const uint32_t* top, const uint32_t* bottom, int width, int height) {
+    if (!top || !bottom || width <= 0 || height <= 0) return;
+    const size_t pixels = static_cast<size_t>(width) * static_cast<size_t>(height);
+    const size_t bytes = pixels * sizeof(uint32_t);
+    const bool use565 = lowBandwidthRgb565_.load(std::memory_order_acquire) && width == kW && height == kH;
     if (use565) {
-        if (stagingFrame565_.size() != kScreenPixels * 2) {
-            stagingFrame565_.resize(kScreenPixels * 2);
+        if (stagingFrame565_.size() != pixels * 2) {
+            stagingFrame565_.resize(pixels * 2);
         }
         uint16_t* dst = stagingFrame565_.data();
-        PackBgraToRgb565Span(top, dst, kScreenPixels);
-        PackBgraToRgb565Span(bottom, dst + kScreenPixels, kScreenPixels);
+        PackBgraToRgb565Span(top, dst, pixels);
+        PackBgraToRgb565Span(bottom, dst + pixels, pixels);
         std::lock_guard<std::mutex> lk(frameMutex_);
         stagingFrame565_.swap(pendingFrame565_);
         pendingIs565_ = true;
+        pendingW_ = width;
+        pendingH_ = height;
         hasFrame_.store(true, std::memory_order_release);
         hasPending_ = true;
         needUpload_ = true;
     } else {
-        if (stagingFrame_.size() != kScreenPixels * 2) {
-            stagingFrame_.resize(kScreenPixels * 2);
+        if (stagingFrame_.size() != pixels * 2) {
+            stagingFrame_.resize(pixels * 2);
         }
-        std::memcpy(stagingFrame_.data(), top, kScreenBytes);
-        std::memcpy(stagingFrame_.data() + kScreenPixels, bottom, kScreenBytes);
+        std::memcpy(stagingFrame_.data(), top, bytes);
+        std::memcpy(stagingFrame_.data() + pixels, bottom, bytes);
         std::lock_guard<std::mutex> lk(frameMutex_);
         stagingFrame_.swap(pendingFrame_);
         pendingIs565_ = false;
+        pendingW_ = width;
+        pendingH_ = height;
         hasFrame_.store(true, std::memory_order_release);
         hasPending_ = true;
         needUpload_ = true;
@@ -283,6 +293,8 @@ void GlRenderer::SubmitFrameRgb565(const uint8_t* frame565) {
     std::lock_guard<std::mutex> lk(frameMutex_);
     stagingFrame565_.swap(pendingFrame565_);
     pendingIs565_ = true;
+    pendingW_ = kW;
+    pendingH_ = kH;
     hasFrame_.store(true, std::memory_order_release);
     hasPending_ = true;
     needUpload_ = true;
@@ -340,6 +352,14 @@ void GlRenderer::ResetFrames() {
     hasFrame_.store(false, std::memory_order_release);
     hasPending_ = false;
     needUpload_ = false;
+    pendingFrame_.clear();
+    pendingFrame565_.clear();
+    uploadFrame_.clear();
+    uploadFrame565_.clear();
+    pendingW_ = 0;
+    pendingH_ = 0;
+    uploadW_ = 0;
+    uploadH_ = 0;
     screenshotCaptureReady_ = false;
     screenshotCapturePixels_.clear();
     screenshotCaptureRequested_.store(false, std::memory_order_release);
@@ -464,12 +484,30 @@ bool GlRenderer::CaptureStackedArgb(std::vector<int32_t>& outPixels) {
         return true;
     }
     const std::vector<uint32_t>& src = hasPending_ ? pendingFrame_ : uploadFrame_;
-    if (src.size() != kScreenPixels * 2) {
+    const int srcW = hasPending_ ? pendingW_ : uploadW_;
+    const int srcH = hasPending_ ? pendingH_ : uploadH_;
+    const size_t srcPixels = static_cast<size_t>(srcW) * static_cast<size_t>(srcH);
+    if (srcW <= 0 || srcH <= 0 || src.size() != srcPixels * 2) {
         return false;
     }
     outPixels.resize(kScreenPixels * 2);
-    for (size_t i = 0; i < kScreenPixels * 2; ++i) {
-        outPixels[i] = static_cast<int32_t>((src[i] & 0x00FFFFFFu) | 0xFF000000u);
+    if (srcW == kW && srcH == kH) {
+        for (size_t i = 0; i < kScreenPixels * 2; ++i) {
+            outPixels[i] = static_cast<int32_t>((src[i] & 0x00FFFFFFu) | 0xFF000000u);
+        }
+    } else {
+        for (int half = 0; half < 2; ++half) {
+            const uint32_t* sPlane = src.data() + static_cast<size_t>(half) * srcPixels;
+            int32_t* dPlane = outPixels.data() + static_cast<size_t>(half) * kScreenPixels;
+            for (int y = 0; y < kH; ++y) {
+                const int sy = y * srcH / kH;
+                for (int x = 0; x < kW; ++x) {
+                    const int sx = x * srcW / kW;
+                    dPlane[y * kW + x] = static_cast<int32_t>(
+                        (sPlane[sy * srcW + sx] & 0x00FFFFFFu) | 0xFF000000u);
+                }
+            }
+        }
     }
     return true;
 }
@@ -897,7 +935,8 @@ void GlRenderer::SetVideoOesTransform(const float matrix[16]) noexcept {
     }
 }
 
-void GlRenderer::CreateTexture(bool rgb565) {
+void GlRenderer::CreateTexture(bool rgb565, int width, int height) {
+    if (width <= 0 || height <= 0) { width = kW; height = kH; }
     glGenTextures(1, &texture_);
     glBindTexture(GL_TEXTURE_2D, texture_);
     const bool linear = filterLinear_.load(std::memory_order_acquire);
@@ -908,20 +947,22 @@ void GlRenderer::CreateTexture(bool rgb565) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glPixelStorei(GL_UNPACK_ALIGNMENT, rgb565 ? 2 : 4);
-    glTexStorage2D(GL_TEXTURE_2D, 1, rgb565 ? GL_RGB565 : GL_RGBA8, kW, kH * 2);
+    glTexStorage2D(GL_TEXTURE_2D, 1, rgb565 ? GL_RGB565 : GL_RGBA8, width, height * 2);
     const GLenum texErr = glGetError();
     if (texErr != GL_NO_ERROR) {
         statGlErrors_.fetch_add(1, std::memory_order_relaxed);
-        LOGE("CreateTexture(rgb565=%d) glError=0x%X", rgb565 ? 1 : 0, texErr);
+        LOGE("CreateTexture(rgb565=%d,%dx%d) glError=0x%X", rgb565 ? 1 : 0, width, height, texErr);
     }
+    texW_ = width;
+    texH_ = height;
     statEstTextureBytes_.store(
-        static_cast<uint64_t>(kW) * static_cast<uint64_t>(kH * 2) * (rgb565 ? 2u : 4u),
+        static_cast<uint64_t>(width) * static_cast<uint64_t>(height * 2) * (rgb565 ? 2u : 4u),
         std::memory_order_relaxed);
     glBindTexture(GL_TEXTURE_2D, 0);
     appliedRgb565_ = rgb565;
 }
 
-void GlRenderer::SwitchFormatResources(bool rgb565) {
+void GlRenderer::SwitchFormatResources(bool rgb565, int width, int height) {
     if (texture_) {
         glDeleteTextures(1, &texture_);
         texture_ = 0;
@@ -931,7 +972,7 @@ void GlRenderer::SwitchFormatResources(bool rgb565) {
     } else if (!rgb565 && !programRgba_) {
         CreateProgramVariant(false, programRgba_, texUniformRgba_, rgbaCacheSaved_);
     }
-    CreateTexture(rgb565);
+    CreateTexture(rgb565, width, height);
 }
 
 void GlRenderer::OnSurfaceCreated() {
@@ -1005,7 +1046,9 @@ void GlRenderer::OnSurfaceCreated() {
 
     const bool use565 = lowBandwidthRgb565_.load(std::memory_order_acquire);
     CreateGeometry();
-    if (use565 ? rgb565Ok : rgbaOk) CreateTexture(use565);
+    texW_ = 0;
+    texH_ = 0;
+    if (use565 ? rgb565Ok : rgbaOk) CreateTexture(use565, kW, kH);
 
     GLint maxTex = 4096;
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTex);
@@ -1054,6 +1097,8 @@ int64_t GlRenderer::OnDrawFrame() {
 
     if (resetRequested_.exchange(false, std::memory_order_acquire)) {
         glHasFrame_ = false;
+        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
     }
 
     bool doUpload = false;
@@ -1073,6 +1118,8 @@ int64_t GlRenderer::OnDrawFrame() {
                     pendingFrame_.swap(uploadFrame_);
                     uploadIs565_ = false;
                 }
+                uploadW_ = pendingW_;
+                uploadH_ = pendingH_;
                 hasPending_ = false;
                 needUpload_ = true;
             }
@@ -1087,8 +1134,8 @@ int64_t GlRenderer::OnDrawFrame() {
         }
     }
 
-    if (doUpload && uploadAs565 != appliedRgb565_) {
-        SwitchFormatResources(uploadAs565);
+    if (doUpload && (uploadAs565 != appliedRgb565_ || uploadW_ != texW_ || uploadH_ != texH_)) {
+        SwitchFormatResources(uploadAs565, uploadW_, uploadH_);
     }
 
     if (shaderCacheSavePending_.load(std::memory_order_acquire) &&
@@ -1097,17 +1144,18 @@ int64_t GlRenderer::OnDrawFrame() {
     }
 
     if (doUpload && texture_) {
+        const size_t pixels = static_cast<size_t>(uploadW_) * static_cast<size_t>(uploadH_);
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, texture_);
         glPixelStorei(GL_UNPACK_ALIGNMENT, uploadAs565 ? 2 : 4);
-        if (uploadAs565 && uploadFrame565_.size() == kScreenPixels * 2) {
+        if (uploadAs565 && uploadFrame565_.size() == pixels * 2) {
             glTexSubImage2D(
-                GL_TEXTURE_2D, 0, 0, 0, kW, kH * 2,
+                GL_TEXTURE_2D, 0, 0, 0, uploadW_, uploadH_ * 2,
                 GL_RGB, GL_UNSIGNED_SHORT_5_6_5, uploadFrame565_.data());
             statTexUploads_.fetch_add(1, std::memory_order_relaxed);
-        } else if (!uploadAs565 && uploadFrame_.size() == kScreenPixels * 2) {
+        } else if (!uploadAs565 && uploadFrame_.size() == pixels * 2) {
             glTexSubImage2D(
-                GL_TEXTURE_2D, 0, 0, 0, kW, kH * 2,
+                GL_TEXTURE_2D, 0, 0, 0, uploadW_, uploadH_ * 2,
                 GL_RGBA, GL_UNSIGNED_BYTE, uploadFrame_.data());
             statTexUploads_.fetch_add(1, std::memory_order_relaxed);
         }
@@ -1117,7 +1165,7 @@ int64_t GlRenderer::OnDrawFrame() {
             if (err != GL_NO_ERROR) {
                 loggedUploadErr.store(true, std::memory_order_relaxed);
                 statGlErrors_.fetch_add(1, std::memory_order_relaxed);
-                LOGE("glTexSubImage2D(rgb565=%d) glError=0x%X", uploadAs565 ? 1 : 0, err);
+                LOGE("glTexSubImage2D(rgb565=%d,%dx%d) glError=0x%X", uploadAs565 ? 1 : 0, uploadW_, uploadH_, err);
             }
         }
     }
@@ -1126,16 +1174,32 @@ int64_t GlRenderer::OnDrawFrame() {
         // Copia fuera del mutex; uploadFrame_* solo se sustituye en este mismo hilo GL.
         std::vector<int32_t> capturePixels;
         if (glHasFrame_) {
+            const size_t srcPixels = static_cast<size_t>(uploadW_) * static_cast<size_t>(uploadH_);
             if (uploadIs565_ && uploadFrame565_.size() == kScreenPixels * 2) {
                 capturePixels.resize(kScreenPixels * 2);
                 for (size_t i = 0; i < kScreenPixels * 2; ++i) {
                     capturePixels[i] = UnpackRgb565ToArgb(uploadFrame565_[i]);
                 }
-            } else if (!uploadIs565_ && uploadFrame_.size() == kScreenPixels * 2) {
+            } else if (!uploadIs565_ && uploadW_ > 0 && uploadH_ > 0 && uploadFrame_.size() == srcPixels * 2) {
                 capturePixels.resize(kScreenPixels * 2);
-                for (size_t i = 0; i < kScreenPixels * 2; ++i) {
-                    capturePixels[i] = static_cast<int32_t>(
-                        (uploadFrame_[i] & 0x00FFFFFFu) | 0xFF000000u);
+                if (uploadW_ == kW && uploadH_ == kH) {
+                    for (size_t i = 0; i < kScreenPixels * 2; ++i) {
+                        capturePixels[i] = static_cast<int32_t>(
+                            (uploadFrame_[i] & 0x00FFFFFFu) | 0xFF000000u);
+                    }
+                } else {
+                    for (int half = 0; half < 2; ++half) {
+                        const uint32_t* sPlane = uploadFrame_.data() + static_cast<size_t>(half) * srcPixels;
+                        int32_t* dPlane = capturePixels.data() + static_cast<size_t>(half) * kScreenPixels;
+                        for (int y = 0; y < kH; ++y) {
+                            const int sy = y * uploadH_ / kH;
+                            for (int x = 0; x < kW; ++x) {
+                                const int sx = x * uploadW_ / kW;
+                                dPlane[y * kW + x] = static_cast<int32_t>(
+                                    (sPlane[sy * uploadW_ + sx] & 0x00FFFFFFu) | 0xFF000000u);
+                            }
+                        }
+                    }
                 }
             }
         }

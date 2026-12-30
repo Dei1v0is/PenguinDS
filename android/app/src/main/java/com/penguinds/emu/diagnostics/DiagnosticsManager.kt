@@ -53,8 +53,11 @@ object DiagnosticsManager {
 
     private val recordingAtomic = AtomicBoolean(false)
     private val appPausedAtomic = AtomicBoolean(false)
+    private val mpActiveAtomic = AtomicBoolean(false)
     private val droppedEventsAtomic = AtomicLong(0L)
     private val droppedSamplesAtomic = AtomicLong(0L)
+    private val packageSeqAtomic = AtomicLong(0L)
+    private val sessionSeqAtomic = AtomicLong(0L)
 
     private val _status = MutableStateFlow(DiagnosticsStatus())
     val status: StateFlow<DiagnosticsStatus> = _status.asStateFlow()
@@ -87,6 +90,14 @@ object DiagnosticsManager {
 
     @Volatile
     private var activeSessionDirDoc: DocumentFile? = null
+    private var cachedEventsDoc: DocumentFile? = null
+    private var cachedEventsDocPart: Int = -1
+    private var cachedEventsDocBytes: Long = 0L
+    private var cachedSamplesDoc: DocumentFile? = null
+    private var cachedSamplesDocPart: Int = -1
+    private var cachedSamplesDocBytes: Long = 0L
+    private var lastUiUpdateMonoMs: Long = 0L
+    private var lastFlushMonoMs: Long = 0L
 
     @Volatile
     private var activeSessionMeta: DiagnosticsSessionMeta? = null
@@ -101,6 +112,8 @@ object DiagnosticsManager {
     private var lastError: String = ""
     private var importedCrashesCount: Int = 0
     private val packageFiles = LinkedHashSet<String>()
+    private val gamesPlayed = LinkedHashSet<String>()
+    private var lastRecordedGameName: String = ""
     private val fpsSamplesWindow = ArrayList<Float>(120)
     private var minFpsObserved = Float.MAX_VALUE
     private var maxFpsObserved = 0f
@@ -122,6 +135,52 @@ object DiagnosticsManager {
     fun setAppPaused(paused: Boolean) {
         appPausedAtomic.set(paused)
         recordEvent("lifecycle", if (paused) "app_paused" else "app_resumed")
+    }
+
+    fun setIncludeGameName(enabled: Boolean) {
+        synchronized(stateLock) {
+            activeLimits = activeLimits.copy(includeGameName = enabled)
+            if (!enabled) {
+                _status.value = _status.value.copy(
+                    limits = activeLimits,
+                    activeGameName = "",
+                    lastGameName = "",
+                )
+            } else {
+                _status.value = _status.value.copy(limits = activeLimits)
+            }
+        }
+    }
+
+    fun sanitizeGameName(raw: String): String {
+        val base = raw.substringAfterLast('/').substringAfterLast('\\')
+            .replace(Regex("[\\u0000-\\u001F\\u007F]"), " ")
+            .trim()
+        val withoutExt = if (base.endsWith(".nds", ignoreCase = true) || base.endsWith(".zip", ignoreCase = true)) {
+            base.substringBeforeLast('.')
+        } else {
+            base
+        }
+        return withoutExt.replace(Regex("\\s+"), " ").trim().take(80)
+    }
+
+    private fun uniqueChildName(parent: DocumentFile, baseName: String): String {
+        if (parent.findFile(baseName) == null) return baseName
+        for (i in 2..999) {
+            val candidate = "$baseName-$i"
+            if (parent.findFile(candidate) == null) return candidate
+        }
+        return "$baseName-${System.nanoTime()}"
+    }
+
+    private fun uniqueZipFile(dir: File, baseName: String): File {
+        var candidate = File(dir, "$baseName.zip")
+        var idx = 2
+        while (candidate.exists() && idx < 1000) {
+            candidate = File(dir, "$baseName-$idx.zip")
+            idx++
+        }
+        return candidate
     }
 
     fun hashRomIdentifier(romFileName: String, uriString: String): String {
@@ -205,7 +264,8 @@ object DiagnosticsManager {
         }
 
         val stamp = folderStampNow()
-        val pkgName = "penguinds-diag-$stamp"
+        val seq = packageSeqAtomic.incrementAndGet()
+        val pkgName = uniqueChildName(tree, "penguinds-diag-$stamp-$seq")
         val pkgDoc = runCatching { tree.createDirectory(pkgName) }.getOrNull()
         if (pkgDoc == null) {
             _status.value = _status.value.copy(
@@ -230,6 +290,8 @@ object DiagnosticsManager {
             lastError = ""
             importedCrashesCount = 0
             packageFiles.clear()
+            gamesPlayed.clear()
+            lastRecordedGameName = ""
             fpsSamplesWindow.clear()
             minFpsObserved = Float.MAX_VALUE
             maxFpsObserved = 0f
@@ -289,14 +351,20 @@ object DiagnosticsManager {
         biosPresent: Boolean,
         jitEnabled: Boolean,
         multiplayerRole: String,
+        gameName: String = "",
     ) {
         if (!recordingAtomic.get()) return
-        val sessionId = "s-${SystemClock.elapsedRealtime()}"
+        val seq = sessionSeqAtomic.incrementAndGet()
+        val sessionId = "s-${folderStampNow()}-$seq"
+        val safeGame = synchronized(stateLock) {
+            if (activeLimits.includeGameName) sanitizeGameName(gameName) else ""
+        }
         val meta = DiagnosticsSessionMeta(
             sessionId = sessionId,
             startUtcIso = utcIsoNow(),
             startMonoMs = SystemClock.elapsedRealtime(),
             romIdHash = romIdHash,
+            gameName = safeGame,
             biosPresent = biosPresent,
             backend = "software+gles3",
             jitEnabled = jitEnabled,
@@ -307,22 +375,38 @@ object DiagnosticsManager {
         synchronized(stateLock) {
             activeSessionMeta = meta
             activeSessionDirDoc = null
+            cachedEventsDoc = null
+            cachedEventsDocPart = -1
+            cachedEventsDocBytes = 0L
+            cachedSamplesDoc = null
+            cachedSamplesDocPart = -1
+            cachedSamplesDocBytes = 0L
             samplePartIndex = 0
             eventPartIndex = 0
             fpsSamplesWindow.clear()
             minFpsObserved = Float.MAX_VALUE
             maxFpsObserved = 0f
             totalFramesSamples = 0L
+            if (safeGame.isNotBlank()) {
+                gamesPlayed.add(safeGame)
+                lastRecordedGameName = safeGame
+            }
         }
+        mpActiveAtomic.set(multiplayerRole == "host" || multiplayerRole == "client" || multiplayerRole == "p2p")
+        _status.value = _status.value.copy(
+            activeGameName = safeGame,
+            lastGameName = if (safeGame.isNotBlank()) safeGame else _status.value.lastGameName,
+        )
         appContext?.let { ctx ->
             activeFolderUri?.toString()?.let { fUri ->
                 DiagnosticsCrashHandler.writeActiveSessionMarker(ctx, activePackageName, sessionId, fUri)
             }
         }
+        val gameDetail = if (safeGame.isNotBlank()) ";game=${safeGame.replace(';', ',')}" else ""
         recordEvent(
             "session",
             "session_start",
-            "id=$sessionId;romHash=$romIdHash;bios=$biosPresent;jit=$jitEnabled;mp=$multiplayerRole",
+            "id=$sessionId;romHash=$romIdHash$gameDetail;bios=$biosPresent;jit=$jitEnabled;mp=$multiplayerRole",
         )
     }
 
@@ -330,10 +414,18 @@ object DiagnosticsManager {
         if (!recordingAtomic.get()) return
         val meta = synchronized(stateLock) { activeSessionMeta } ?: return
         recordEvent("session", "session_end", "id=${meta.sessionId};reason=$reason")
+        mpActiveAtomic.set(false)
         synchronized(stateLock) {
             activeSessionMeta = null
             activeSessionDirDoc = null
+            cachedEventsDoc = null
+            cachedEventsDocPart = -1
+            cachedEventsDocBytes = 0L
+            cachedSamplesDoc = null
+            cachedSamplesDocPart = -1
+            cachedSamplesDocBytes = 0L
         }
+        _status.value = _status.value.copy(activeGameName = "")
     }
 
     fun recordEvent(category: String, action: String, detail: String = "") {
@@ -368,7 +460,7 @@ object DiagnosticsManager {
         exportDir.listFiles { f -> f.isFile && f.name.endsWith(".zip") }?.forEach {
             if (System.currentTimeMillis() - it.lastModified() > 24 * 60 * 60 * 1000L) it.delete()
         }
-        val zipFile = File(exportDir, "$pkgName.zip")
+        val zipFile = uniqueZipFile(exportDir, pkgName)
         var totalAdded = 0L
         return runCatching {
             ZipOutputStream(BufferedOutputStream(FileOutputStream(zipFile))).use { zos ->
@@ -399,6 +491,8 @@ object DiagnosticsManager {
             activeSessionDirDoc = null
             activeSessionMeta = null
             packageFiles.clear()
+            gamesPlayed.clear()
+            lastRecordedGameName = ""
             bytesWritten = 0L
             lastSampleElapsedMs = 0L
             d
@@ -414,6 +508,8 @@ object DiagnosticsManager {
             elapsedMs = 0L,
             stopReason = "deleted_by_user",
             hasActivePackage = false,
+            activeGameName = "",
+            lastGameName = "",
         )
         return deleted
     }
@@ -444,8 +540,13 @@ object DiagnosticsManager {
             importPendingCrashes(context, crashesDir)
         }
 
-        val eventBatch = ArrayList<String>(64)
+        val eventBatch = ArrayList<String>(128)
+        val sampleBatch = StringBuilder(4096)
+        var lastSpaceCheckMonoMs = 0L
+        var lastFreeBytes = queryAvailableBytes(context)
         var finalReason = "user_stopped"
+        lastFlushMonoMs = SystemClock.elapsedRealtime()
+        lastUiUpdateMonoMs = lastFlushMonoMs
 
         try {
             while (!stopRequested) {
@@ -459,30 +560,37 @@ object DiagnosticsManager {
                     finalReason = "max_size_reached"
                     break
                 }
-                val freeBytes = queryAvailableBytes(context)
-                if (freeBytes in 0L until DiagnosticsLimits.MIN_FREE_SPACE_SAFETY_BYTES) {
-                    finalReason = "low_space"
-                    lastError = "low_space"
-                    break
-                }
-                // Validar que la carpeta SAF sigue accesible.
-                if (!pkgDoc.exists() || !pkgDoc.canWrite()) {
-                    finalReason = "folder_unavailable"
-                    lastError = "folder_missing"
-                    _status.value = _status.value.copy(
-                        folderStatus = DiagnosticsFolderStatus.DELETED_OR_UNMOUNTED,
-                        lastError = "folder_missing",
-                    )
-                    break
+                val isMp = mpActiveAtomic.get()
+                // En multijugador reducir drasticamente llamadas IPC SAF/ContentProvider para no bajar FPS.
+                val flushIntervalMs = if (isMp) 6_000L else 4_000L
+                val sampleIntervalMs = if (isMp) maxOf(limits.sampleIntervalMs, 2_000L) else limits.sampleIntervalMs
+
+                if (nowMono - lastSpaceCheckMonoMs >= 10_000L) {
+                    lastSpaceCheckMonoMs = nowMono
+                    lastFreeBytes = queryAvailableBytes(context)
+                    if (lastFreeBytes in 0L until DiagnosticsLimits.MIN_FREE_SPACE_SAFETY_BYTES) {
+                        finalReason = "low_space"
+                        lastError = "low_space"
+                        break
+                    }
+                    if (!pkgDoc.exists() || !pkgDoc.canWrite()) {
+                        finalReason = "folder_unavailable"
+                        lastError = "folder_missing"
+                        _status.value = _status.value.copy(
+                            folderStatus = DiagnosticsFolderStatus.DELETED_OR_UNMOUNTED,
+                            lastError = "folder_missing",
+                        )
+                        break
+                    }
                 }
 
-                // Drenar eventos discretos Kotlin + nativos.
-                eventBatch.clear()
-                while (eventBatch.size < 64) {
+                // Drenar eventos discretos Kotlin + nativos al buffer en RAM.
+                while (eventBatch.size < 256) {
                     val line = eventQueue.poll() ?: break
                     eventBatch.add(line)
                 }
-                if (NativeBridge.loadError == null) {
+                if (NativeBridge.loadError == null && (eventBatch.size < 256) &&
+                    (nowMono - lastFlushMonoMs >= flushIntervalMs || !isMp)) {
                     val nativeEvents = runCatching { NativeBridge.diagDrainEventsJsonl() }.getOrDefault("")
                     if (nativeEvents.isNotBlank()) {
                         nativeEvents.lineSequence().filter { it.isNotBlank() }.forEach {
@@ -491,44 +599,64 @@ object DiagnosticsManager {
                     }
                 }
 
-                // Crear carpeta de sesion actual si aplica, o usar "general".
-                val currentSessionDir = ensureSessionDir(sessionsDir)
-                if (currentSessionDir != null && eventBatch.isNotEmpty()) {
-                    val evName = if (eventPartIndex == 0) "events.jsonl" else "events_$eventPartIndex.jsonl"
-                    val payload = eventBatch.joinToString("\n", postfix = "\n").toByteArray(Charsets.UTF_8)
-                    val wrote = appendDocumentBytes(context, currentSessionDir, evName, "application/x-ndjson", payload)
-                    if (!wrote) {
-                        finalReason = "io_error"
-                        lastError = "write_failed"
-                        break
-                    }
-                    if (shouldRotate(currentSessionDir, evName)) eventPartIndex++
-                }
-
                 // Muestreo periodico suspendido cuando la app esta en pausa (cero CPU en segundo plano).
-                if (!appPausedAtomic.get() && (nowMono - lastSampleElapsedMs) >= limits.sampleIntervalMs) {
+                if (!appPausedAtomic.get() && (nowMono - lastSampleElapsedMs) >= sampleIntervalMs) {
                     lastSampleElapsedMs = nowMono
-                    val sampleLine = buildSampleJson(context, nowMono) + "\n"
+                    sampleBatch.append(buildSampleJson(context, nowMono, skipHeavyHeapWalk = isMp)).append('\n')
+                }
+
+                val shouldFlush = (nowMono - lastFlushMonoMs >= flushIntervalMs) ||
+                    eventBatch.size >= 64 || sampleBatch.length >= 16_384
+                if (shouldFlush && (eventBatch.isNotEmpty() || sampleBatch.isNotEmpty())) {
+                    lastFlushMonoMs = nowMono
+                    val currentSessionDir = ensureSessionDir(sessionsDir)
                     if (currentSessionDir != null) {
-                        val sName = if (samplePartIndex == 0) "samples.jsonl" else "samples_$samplePartIndex.jsonl"
-                        val wrote = appendDocumentBytes(
-                            context,
-                            currentSessionDir,
-                            sName,
-                            "application/x-ndjson",
-                            sampleLine.toByteArray(Charsets.UTF_8),
-                        )
-                        if (!wrote) {
-                            finalReason = "io_error"
-                            lastError = "write_failed"
-                            break
+                        if (eventBatch.isNotEmpty()) {
+                            val payload = eventBatch.joinToString("\n", postfix = "\n").toByteArray(Charsets.UTF_8)
+                            eventBatch.clear()
+                            val evDoc = getOrCreateEventsDoc(currentSessionDir)
+                            if (evDoc == null || !appendToCachedDoc(context, evDoc, payload, isEvents = true)) {
+                                finalReason = "io_error"
+                                lastError = "write_failed"
+                                break
+                            }
                         }
-                        if (shouldRotate(currentSessionDir, sName)) samplePartIndex++
+                        if (sampleBatch.isNotEmpty()) {
+                            val payload = sampleBatch.toString().toByteArray(Charsets.UTF_8)
+                            sampleBatch.setLength(0)
+                            val sDoc = getOrCreateSamplesDoc(currentSessionDir)
+                            if (sDoc == null || !appendToCachedDoc(context, sDoc, payload, isEvents = false)) {
+                                finalReason = "io_error"
+                                lastError = "write_failed"
+                                break
+                            }
+                        }
                     }
                 }
 
-                updateUiStatus(folderDisplayName, elapsed, freeBytes, isRec = true, reason = "")
-                Thread.sleep(250L)
+                if (nowMono - lastUiUpdateMonoMs >= 2_000L) {
+                    lastUiUpdateMonoMs = nowMono
+                    updateUiStatus(folderDisplayName, elapsed, lastFreeBytes, isRec = true, reason = "")
+                }
+                Thread.sleep(if (isMp) 1_000L else 500L)
+            }
+            // Volcar remanente pendiente al detener grabacion.
+            val currentSessionDir = ensureSessionDir(sessionsDir)
+            if (currentSessionDir != null) {
+                if (NativeBridge.loadError == null) {
+                    val nativeEvents = runCatching { NativeBridge.diagDrainEventsJsonl() }.getOrDefault("")
+                    if (nativeEvents.isNotBlank()) {
+                        nativeEvents.lineSequence().filter { it.isNotBlank() }.forEach { eventBatch.add(it) }
+                    }
+                }
+                if (eventBatch.isNotEmpty()) {
+                    val payload = eventBatch.joinToString("\n", postfix = "\n").toByteArray(Charsets.UTF_8)
+                    getOrCreateEventsDoc(currentSessionDir)?.let { appendToCachedDoc(context, it, payload, isEvents = true) }
+                }
+                if (sampleBatch.isNotEmpty()) {
+                    val payload = sampleBatch.toString().toByteArray(Charsets.UTF_8)
+                    getOrCreateSamplesDoc(currentSessionDir)?.let { appendToCachedDoc(context, it, payload, isEvents = false) }
+                }
             }
             if (stopRequested) {
                 finalReason = stopReasonPending
@@ -560,7 +688,12 @@ object DiagnosticsManager {
         if (sessionsDir == null) return null
         synchronized(stateLock) {
             activeSessionDirDoc?.let { return it }
-            val name = activeSessionMeta?.sessionId ?: "general"
+            val desired = activeSessionMeta?.sessionId ?: "general"
+            val name = if (activeSessionMeta == null) {
+                desired
+            } else {
+                uniqueChildName(sessionsDir, desired)
+            }
             val created = runCatching {
                 sessionsDir.findFile(name) ?: sessionsDir.createDirectory(name)
             }.getOrNull()
@@ -661,10 +794,14 @@ object DiagnosticsManager {
             .put("gpuUtilizationNote", "unavailable_no_public_api")
     }
 
-    private fun buildSampleJson(context: Context, nowMonoMs: Long): String {
+    private fun buildSampleJson(context: Context, nowMonoMs: Long, skipHeavyHeapWalk: Boolean = false): String {
         val obj = JSONObject()
             .put("monoMs", nowMonoMs)
             .put("elapsedMs", nowMonoMs - sessionStartMonoMs)
+        val activeGame = synchronized(stateLock) { activeSessionMeta?.gameName.orEmpty() }
+        if (activeGame.isNotBlank()) {
+            obj.put("game", activeGame)
+        }
 
         val nativeSnap = if (NativeBridge.loadError == null) {
             runCatching { JSONObject(NativeBridge.diagGetSnapshotJson()) }.getOrNull()
@@ -698,7 +835,9 @@ object DiagnosticsManager {
         am?.getMemoryInfo(memInfo)
         obj.put("javaHeapUsedBytes", rt.totalMemory() - rt.freeMemory())
         obj.put("javaHeapMaxBytes", rt.maxMemory())
-        obj.put("nativeHeapAllocatedBytes", Debug.getNativeHeapAllocatedSize())
+        if (!skipHeavyHeapWalk) {
+            obj.put("nativeHeapAllocatedBytes", Debug.getNativeHeapAllocatedSize())
+        }
         obj.put("sysAvailMemBytes", memInfo.availMem)
         obj.put("sysLowMemory", memInfo.lowMemory)
         obj.put("droppedKotlinEvents", droppedEventsAtomic.get())
@@ -719,9 +858,13 @@ object DiagnosticsManager {
         val maxFps: Float
         val crashesImported: Int
         val filesList: List<String>
+        val gamesList: List<String>
+        val sessionGameName: String
         synchronized(stateLock) {
             crashesImported = importedCrashesCount
             filesList = packageFiles.toList()
+            gamesList = gamesPlayed.toList()
+            sessionGameName = activeSessionMeta?.gameName.orEmpty()
             if (fpsSamplesWindow.isEmpty()) {
                 avgFps = 0f; low1Pct = 0f; minFps = 0f; maxFps = 0f
             } else {
@@ -736,6 +879,8 @@ object DiagnosticsManager {
 
         val summaryObj = JSONObject()
             .put("packageName", activePackageName)
+            .put("gameName", sessionGameName)
+            .put("gamesPlayed", JSONArray(gamesList))
             .put("startUtc", sessionStartUtc)
             .put("endUtc", utcIsoNow())
             .put("elapsedMs", elapsedMs)
@@ -764,6 +909,8 @@ object DiagnosticsManager {
         val manifestObj = JSONObject()
             .put("schemaVersion", 1)
             .put("packageName", activePackageName)
+            .put("gameName", sessionGameName)
+            .put("gamesPlayed", JSONArray(gamesList))
             .put("startUtc", sessionStartUtc)
             .put("endUtc", utcIsoNow())
             .put("elapsedMs", elapsedMs)
@@ -771,6 +918,7 @@ object DiagnosticsManager {
             .put("maxDurationMinutes", activeLimits.maxDurationMinutes)
             .put("maxSizeMb", activeLimits.maxSizeMb)
             .put("sampleIntervalMs", activeLimits.sampleIntervalMs)
+            .put("includeGameName", activeLimits.includeGameName)
             .put("stopReason", reason)
             .put("files", JSONArray(filesList))
         writeDocumentBytes(
@@ -789,6 +937,7 @@ object DiagnosticsManager {
             appendLine("Duration: ${elapsedMs / 1000}s")
             appendLine("Stop reason: $reason")
             appendLine("Bytes written: $bytesWritten")
+            appendLine("Games played: ${if (gamesList.isEmpty()) "none" else gamesList.joinToString(", ")}")
             appendLine("FPS avg/1%low/min/max: %.1f / %.1f / %.1f / %.1f".format(Locale.US, avgFps, low1Pct, minFps, maxFps))
             appendLine("Dropped events/samples: ${droppedEventsAtomic.get()} / ${droppedSamplesAtomic.get()}")
             appendLine("Imported crashes: $crashesImported")
@@ -798,10 +947,62 @@ object DiagnosticsManager {
         writeDocumentBytes(context, pkgDoc, "summary.txt", "text/plain", txt.toByteArray(Charsets.UTF_8))
     }
 
-    private fun shouldRotate(dir: DocumentFile, name: String): Boolean {
-        val f = runCatching { dir.findFile(name) }.getOrNull() ?: return false
-        return f.length() >= DiagnosticsLimits.MAX_SESSION_FILE_ROTATE_BYTES
+    private fun getOrCreateEventsDoc(dir: DocumentFile): DocumentFile? {
+        synchronized(stateLock) {
+            if (cachedEventsDoc != null && cachedEventsDocPart == eventPartIndex) return cachedEventsDoc
+            val name = if (eventPartIndex == 0) "events.jsonl" else "events_$eventPartIndex.jsonl"
+            val doc = runCatching { dir.findFile(name) ?: dir.createFile("application/x-ndjson", name) }.getOrNull()
+            cachedEventsDoc = doc
+            cachedEventsDocPart = eventPartIndex
+            cachedEventsDocBytes = 0L
+            return doc
+        }
     }
+
+    private fun getOrCreateSamplesDoc(dir: DocumentFile): DocumentFile? {
+        synchronized(stateLock) {
+            if (cachedSamplesDoc != null && cachedSamplesDocPart == samplePartIndex) return cachedSamplesDoc
+            val name = if (samplePartIndex == 0) "samples.jsonl" else "samples_$samplePartIndex.jsonl"
+            val doc = runCatching { dir.findFile(name) ?: dir.createFile("application/x-ndjson", name) }.getOrNull()
+            cachedSamplesDoc = doc
+            cachedSamplesDocPart = samplePartIndex
+            cachedSamplesDocBytes = 0L
+            return doc
+        }
+    }
+
+    private fun appendToCachedDoc(
+        context: Context,
+        target: DocumentFile,
+        data: ByteArray,
+        isEvents: Boolean,
+    ): Boolean = runCatching {
+        context.contentResolver.openOutputStream(target.uri, "wa")?.use { out ->
+            out.write(data)
+            out.flush()
+        } ?: return false
+        synchronized(stateLock) {
+            bytesWritten += data.size.toLong()
+            if (isEvents) {
+                cachedEventsDocBytes += data.size.toLong()
+                if (cachedEventsDocBytes >= DiagnosticsLimits.MAX_SESSION_FILE_ROTATE_BYTES) {
+                    eventPartIndex++
+                    cachedEventsDoc = null
+                    cachedEventsDocPart = -1
+                    cachedEventsDocBytes = 0L
+                }
+            } else {
+                cachedSamplesDocBytes += data.size.toLong()
+                if (cachedSamplesDocBytes >= DiagnosticsLimits.MAX_SESSION_FILE_ROTATE_BYTES) {
+                    samplePartIndex++
+                    cachedSamplesDoc = null
+                    cachedSamplesDocPart = -1
+                    cachedSamplesDocBytes = 0L
+                }
+            }
+        }
+        true
+    }.getOrDefault(false)
 
     private fun writeDocumentBytes(
         context: Context,
@@ -902,6 +1103,8 @@ object DiagnosticsManager {
             pendingCrashImportedCount = synchronized(stateLock) { importedCrashesCount },
             availableFreeBytes = freeBytes,
             hasActivePackage = synchronized(stateLock) { activePackageDoc != null },
+            activeGameName = synchronized(stateLock) { activeSessionMeta?.gameName.orEmpty() },
+            lastGameName = synchronized(stateLock) { lastRecordedGameName },
         )
     }
 
@@ -912,7 +1115,7 @@ object DiagnosticsManager {
     }
 
     private fun folderStampNow(): String {
-        val fmt = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US)
+        val fmt = SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US)
         fmt.timeZone = TimeZone.getTimeZone("UTC")
         return fmt.format(Date())
     }

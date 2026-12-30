@@ -31,6 +31,14 @@ FastCoreAffinityResult ApplyFastCoreAffinityToCurrentThread();
 // Afinidad opcional para hilos secundarios/invitados (evita competir por un unico core prime).
 bool ApplyBalancedAffinityForGuest(int guestIndex) noexcept;
 
+// En SoCs big.LITTLE con exactamente 2 nucleos rapidos (p. ej. MT6769 2xA75+6xA55) y 1 invitado,
+// fija Host en el nucleo rapido 0 y Guest 1 en el nucleo rapido 1 (coreSlot 0 o 1).
+// Pasar enabled=false restaura la afinidad del cluster rapido completo.
+void SetHostDualBigCorePinning(bool enabled) noexcept;
+bool IsHostDualBigCorePinningActive() noexcept;
+bool ApplyDedicatedFastCoreAffinity(int coreSlot) noexcept;
+void ApplyLittleCoreAffinityIfAvailable() noexcept;
+
 // Intenta aplicar prioridad POSIX con fallback seguro ante restricciones OEM/CAP_SYS_NICE.
 int SetCurrentThreadPrioritySafe(int primaryNice, int fallbackNice1 = -8, int fallbackNice2 = -4) noexcept;
 
@@ -51,6 +59,10 @@ private:
 };
 #else
 inline void UpdateHostThermalAffinity() noexcept {}
+inline void SetHostDualBigCorePinning(bool) noexcept {}
+inline bool IsHostDualBigCorePinningActive() noexcept { return false; }
+inline bool ApplyDedicatedFastCoreAffinity(int) noexcept { return false; }
+inline void ApplyLittleCoreAffinityIfAvailable() noexcept {}
 class ScopedGuestThreadHint {
 public:
     explicit ScopedGuestThreadHint(bool) noexcept {}

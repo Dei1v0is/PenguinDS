@@ -302,6 +302,14 @@ private:
 
     std::array<SPUChannel, 16> Channels;
     std::array<SPUCaptureUnit, 2> Capture;
+    u16 ActiveChannelMask = 0;
+    inline void UpdateActiveChannelMask(u32 idx) noexcept
+    {
+        if (Channels[idx].Cnt & (1u << 31))
+            ActiveChannelMask |= static_cast<u16>(1u << idx);
+        else
+            ActiveChannelMask &= static_cast<u16>(~(1u << idx));
+    }
 };
 
 }

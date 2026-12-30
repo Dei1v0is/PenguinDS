@@ -647,42 +647,33 @@ private fun QuickSelectorRow(
             .heightIn(min = PenguinDSDimens.MinTouchTarget)
             .clip(PenguinDSButtonShape)
             .clickable(onClick = onClick)
-            .padding(vertical = PenguinDSSpacing.sm),
+            .padding(vertical = PenguinDSSpacing.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
+        Column(
             modifier = Modifier.weight(1f),
-        )
-        Spacer(modifier = Modifier.width(PenguinDSSpacing.sm))
-        Surface(
-            shape = RoundedCornerShape(8.dp),
-            color = PenguinDSTheme.colors.tonalContainer,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = value,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = PenguinDSTheme.colors.onTonalContainer,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(modifier = Modifier.width(2.dp))
-                Icon(
-                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = null,
-                    tint = PenguinDSTheme.colors.onTonalContainer,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
+        Spacer(modifier = Modifier.width(PenguinDSSpacing.sm))
+        PenguinDSBadge(
+            text = stringResource(id = R.string.mp_action_change),
+            tone = PenguinDSBadgeTone.BRAND,
+        )
     }
 }
 

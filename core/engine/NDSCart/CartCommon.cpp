@@ -121,21 +121,51 @@ void CartCommon::SetResetState(bool reset)
     ResetState = reset;
 }
 
+void CartCommon::SetLocalSecureArea(u32 offset, const u8* data) noexcept
+{
+    if (!data)
+    {
+        ClearLocalSecureArea();
+        return;
+    }
+    memcpy(LocalSecureArea, data, sizeof(LocalSecureArea));
+    LocalSecureAreaOffset = offset;
+    HasLocalSecureArea = true;
+}
+
+void CartCommon::ClearLocalSecureArea() noexcept
+{
+    HasLocalSecureArea = false;
+    LocalSecureAreaOffset = 0;
+}
+
+bool CartCommon::CopyLocalSecureArea(u32 offset, u8* out) const noexcept
+{
+    if (!HasLocalSecureArea || !out || offset != LocalSecureAreaOffset)
+        return false;
+    memcpy(out, LocalSecureArea, sizeof(LocalSecureArea));
+    return true;
+}
+
 u32 CartCommon::ROMRead32()
 {
     u32 addrhi = ROMAddr & ROMMask & ~0xFFF;
     u32 addrlo = ROMAddr & 0xFFF;
     u32 ret;
 
-    if (addrlo & 0x3)
+    const bool overlapsSecureArea = HasLocalSecureArea &&
+        (addrhi | addrlo) < (LocalSecureAreaOffset + 0x800) &&
+        ((addrhi | addrlo) + 4) > LocalSecureAreaOffset;
+
+    if ((addrlo & 0x3) || overlapsSecureArea)
     {
-        ret = ROM[addrhi | addrlo];
+        ret = ReadRomByte(addrhi | addrlo);
         addrlo = (addrlo + 1) & 0xFFF;
-        ret |= (ROM[addrhi | addrlo] << 8);
+        ret |= (ReadRomByte(addrhi | addrlo) << 8);
         addrlo = (addrlo + 1) & 0xFFF;
-        ret |= (ROM[addrhi | addrlo] << 16);
+        ret |= (ReadRomByte(addrhi | addrlo) << 16);
         addrlo = (addrlo + 1) & 0xFFF;
-        ret |= (ROM[addrhi | addrlo] << 24);
+        ret |= (ReadRomByte(addrhi | addrlo) << 24);
         addrlo = (addrlo + 1) & 0xFFF;
     }
     else

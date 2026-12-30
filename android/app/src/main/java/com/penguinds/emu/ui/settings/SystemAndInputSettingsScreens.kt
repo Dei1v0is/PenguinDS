@@ -344,24 +344,15 @@ fun SystemSettingsPane(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.md, Alignment.End),
-                    verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
-                ) {
-                    PenguinDSSecondaryButton(
-                        text = stringResource(id = R.string.action_cancel),
-                        onClick = { showUsernameDialog = false },
-                        outlined = true,
-                    )
-                    PenguinDSPrimaryButton(
-                        text = stringResource(id = R.string.action_save),
-                        onClick = {
-                            onSetUsername(text)
-                            showUsernameDialog = false
-                        },
-                    )
-                }
+                com.penguinds.emu.ui.theme.PenguinDSDialogButtonRow(
+                    cancelLabel = stringResource(id = R.string.action_cancel),
+                    confirmLabel = stringResource(id = R.string.action_save),
+                    onCancel = { showUsernameDialog = false },
+                    onConfirm = {
+                        onSetUsername(text)
+                        showUsernameDialog = false
+                    },
+                )
             }
         }
     }
@@ -494,21 +485,12 @@ fun BirthdayPickerDialog(
                 )
             }
 
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.md, Alignment.End),
-                verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
-            ) {
-                PenguinDSSecondaryButton(
-                    text = stringResource(id = R.string.action_cancel),
-                    onClick = onDismiss,
-                    outlined = true,
-                )
-                PenguinDSPrimaryButton(
-                    text = stringResource(id = R.string.action_save),
-                    onClick = { onSave(month, day) },
-                )
-            }
+            com.penguinds.emu.ui.theme.PenguinDSDialogButtonRow(
+                cancelLabel = stringResource(id = R.string.action_cancel),
+                confirmLabel = stringResource(id = R.string.action_save),
+                onCancel = onDismiss,
+                onConfirm = { onSave(month, day) },
+            )
         }
     }
 }

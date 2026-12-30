@@ -508,6 +508,13 @@ class ControlsView(context: Context) : View(context) {
         }
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (layoutOutput != null) {
+            invalidate()
+        }
+    }
+
     override fun onDetachedFromWindow() {
         releaseAll()
         super.onDetachedFromWindow()
@@ -532,10 +539,16 @@ class ControlsView(context: Context) : View(context) {
                     clearOrphanedPointers()
                 }
                 assignPointer(pointerId, x, y)
+                if (isTouchscreenPointer(pointerId)) {
+                    requestUnbufferedDispatch(ev)
+                }
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
                 assignPointer(pointerId, x, y)
+                if (isTouchscreenPointer(pointerId)) {
+                    requestUnbufferedDispatch(ev)
+                }
             }
 
             MotionEvent.ACTION_MOVE -> {
@@ -559,6 +572,11 @@ class ControlsView(context: Context) : View(context) {
 
         dispatchAggregatedState()
         return true
+    }
+
+    private fun isTouchscreenPointer(pid: Int): Boolean {
+        val slot = findPointerSlot(pid)
+        return slot >= 0 && ptrKinds[slot] == KIND_TOUCHSCREEN
     }
 
     private fun clearOrphanedPointers() {

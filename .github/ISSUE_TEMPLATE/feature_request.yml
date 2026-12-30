@@ -1,0 +1,20 @@
+name: Sugerencia o mejora
+description: Propón una mejora de interfaz, compatibilidad o rendimiento para PenguinDS.
+title: "[Idea]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Qué te gustaría mejorar
+      description: Explica la función o ajuste que propones y cómo ayudaría al usar PenguinDS.
+    validations:
+      required: true
+
+  - type: textarea
+    id: details
+    attributes:
+      label: Detalles adicionales o referencias
+      placeholder: "Capturas, ejemplos o comportamiento esperado (sin subir ROMs ni BIOS)."
+    validations:
+      required: false

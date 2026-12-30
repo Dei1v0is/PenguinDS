@@ -37,10 +37,12 @@ import com.penguinds.emu.ui.settings.SettingsViewModel
 import com.penguinds.emu.ui.theme.PenguinDSTheme
 import com.penguinds.emu.ui.updates.AutomaticUpdatePrompt
 import com.penguinds.emu.data.RomCache
+import com.penguinds.emu.data.UpdateNotifier
 import com.penguinds.emu.diagnostics.DiagnosticsManager
 
 class MainActivity : AppCompatActivity() {
     private val resumeShortcut = MutableStateFlow<ResumeRomRequest?>(null)
+    private val updateCheckNonce = MutableStateFlow(0)
     var activeHardwareKeyHandler: ((KeyEvent) -> Boolean)? = null
     var activeGenericMotionHandler: ((MotionEvent) -> Boolean)? = null
 
@@ -105,6 +107,9 @@ class MainActivity : AppCompatActivity() {
             DiagnosticsManager.recordEvent("lifecycle", event)
         }
         resumeShortcut.value = LastPlayedRomShortcut.request(intent)
+        if (intent.getBooleanExtra(UpdateNotifier.EXTRA_OPEN_UPDATES, false)) {
+            updateCheckNonce.value += 1
+        }
         normalizeApplicationLocale()
         val startupTime = SystemClock.uptimeMillis()
         val settingsViewModel = ViewModelProvider(this)[SettingsViewModel::class.java]
@@ -128,6 +133,7 @@ class MainActivity : AppCompatActivity() {
             val config by settingsViewModel.config.collectAsStateWithLifecycle()
             val isConfigLoaded by settingsViewModel.isConfigLoaded.collectAsStateWithLifecycle()
             val shortcutRequest by resumeShortcut.collectAsStateWithLifecycle()
+            val forceUpdateCheckNonce by updateCheckNonce.collectAsStateWithLifecycle()
 
             PenguinDSTheme(themeMode = config.themeMode) {
                 if (!NativeEmulatorBridge.isAvailable) {
@@ -157,6 +163,7 @@ class MainActivity : AppCompatActivity() {
                         isConfigLoaded = isConfigLoaded,
                         enabled = config.receiveUpdates,
                         viewModel = settingsViewModel,
+                        forceCheckNonce = forceUpdateCheckNonce,
                     )
                 }
             }
@@ -187,5 +194,8 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         resumeShortcut.value = LastPlayedRomShortcut.request(intent)
+        if (intent.getBooleanExtra(UpdateNotifier.EXTRA_OPEN_UPDATES, false)) {
+            updateCheckNonce.value += 1
+        }
     }
 }

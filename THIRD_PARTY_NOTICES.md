@@ -10,14 +10,14 @@ PenguinDS is distributed under the GNU GPL v3 (see `LICENSE`). This file lists t
 - Import commit: `c60ece7` (clean upstream base, imported 2026-12-15)
 - Local modifications commit: `ae1f006`
 - Location: `core/engine/`. Source files were imported from the upstream `src/` tree at the base commit.
-- Import scope: all of upstream `src/` except `src/frontend/`. No file from `src/frontend/` is included. The frontend OpenGL loader is not needed because PenguinDS keeps only the melonDS software 3D renderer.
-- Usage: emulation core, JIT, software renderer, audio/SPU, savestates and cartridge handling.
+- Import scope: all of upstream `src/` except `src/frontend/`. No file from `src/frontend/` is included. The `GPU3D_OpenGL` renderer and its shaders were imported at the same base commit and ported to Android OpenGL ES 3.0 (`#version 300 es`) with an offscreen EGL context and double-buffered PBO readback; `SoftRenderer3D` remains as automatic fallback.
+- Usage: emulation core, JIT, OpenGL ES 3.0 hardware 3D renderer, software 2D/3D renderer, audio/SPU, savestates and cartridge handling.
 - Copyright and license notices that exist upstream are retained unchanged, including in the files that PenguinDS later modifies. No notice was removed; some upstream files (build files, generated data, shaders and bundled libraries) never had a per-file header upstream.
 - Locally modified files (each keeps its upstream header where present and carries a dated `Modified by PenguinDS` marker):
   - `core/engine/GPU3D_Soft.h`: reciprocal-based linear interpolation fast path, with an integer-division fallback. A performance benefit has not yet been demonstrated by a comparable A/B run.
   - 2026-12-15: `core/engine/GPU.h`, `core/engine/GPU_Soft.cpp`, `core/engine/GPU3D_Soft.cpp` and `core/engine/GPU3D_Soft.h` add a runtime switch for the software rasterizer's edge-marking pass. It is enabled by default to preserve the prior output; performance benefit is pending device testing.
   - 2026-12-15: `core/engine/GPU.h` and `core/engine/GPU_Soft.cpp` add runtime frame skipping. Configurable turbo-button pulses were subsequently removed.
-  - 2026-12-15: shared build and integration files were cleaned to remove the engine OpenGL renderer, including `core/CMakeLists.txt`, `core/engine/CMakeLists.txt`, `core/src/Emulator.cpp` and `core/include/penguinds/Emulator.h`.
+  - 2026-12-29: `core/engine/PlatformOGL.h`, `core/engine/OpenGLSupport.{h,cpp}`, `core/engine/GPU3D_TexcacheOpenGL.{h,cpp}`, `core/engine/GPU3D_OpenGL.{h,cpp}` and `core/engine/OpenGL_shaders/3D*.h` import upstream melonDS GPL-3.0 3D OpenGL rendering and port it to OpenGL ES 3.0 (`EGL` offscreen pbuffer, `glColorMaski` runtime fallback, async PBO readback with ARM64 NEON RGBA8→RGB6A5 conversion). `core/engine/GPU.h`, `core/engine/GPU_Soft.{h,cpp}` wire it as a selectable backend with automatic fallback to `SoftRenderer3D`.
 - Complete provenance and history of local changes are tracked in the project's Git history.
 - PenguinDS code that integrates the engine: `core/src/Emulator.cpp`, `core/src/Platform.cpp` and `core/include/penguinds/Emulator.h`.
 
@@ -43,9 +43,20 @@ The melonDS source tree bundles third-party libraries that keep their own licens
 - Usage: architectural reference only; no source copied or included.
 - If code from these projects is ever incorporated, move it to its own entry listing the files, the source commit and the license.
 
+## P2P wireless multiplayer (`core/third_party/p2p_wifi/` and `core/third_party/enet/`)
+
+- **ENet 1.3.18** (`core/third_party/enet/`)
+  - License: MIT (see `core/third_party/enet/LICENSE` where present / upstream http://enet.bespin.org/)
+  - Usage: reliable/unreliable UDP transport for peer-to-peer local multiplayer rooms (ports 7063/7064).
+- **Wireless Manager HLE & LAN transport** (`core/third_party/p2p_wifi/`: `LAN.*`, `MPInterface.h`, `WMService.*`, `WMServiceTrace.h`, `infra_stack.*`, `tls_probe.h`)
+  - License: GNU GPL-3.0-or-later (see `core/third_party/p2p_wifi/LICENSE`)
+  - Provenance: adapted from melonDS / WatermelonDS via `manu5429/NucleoDual64-Android` (https://github.com/manu5429/NucleoDual64-Android).
+  - Usage: instance-free peer-to-peer DS local wireless and Download Play over Wi-Fi LAN, Hotspot, ZeroTier, or interface-bound Wi-Fi Direct.
+  - PenguinDS adapter files: `core/third_party/p2p_wifi/wm_console.h`, `core/include/penguinds/P2PMultiplayer.h`, `core/src/P2PMultiplayer.cpp`.
+
 ## Other projects consulted (no code included)
 
-- WatermelonDS (https://github.com/SapphireRhodonite/WatermelonDS): GNU GPL-3.0. Renderer and stability research only; no source copied, binary used or code decompiled.
+- WatermelonDS (https://github.com/SapphireRhodonite/WatermelonDS): GNU GPL-3.0. Renderer research only in earlier phases; P2P Wi-Fi stack listed above.
 - NooDS (https://github.com/Hydr8gon/NooDS): GNU GPL-3.0. Software renderer research only; no source copied or included.
 
 ## Android and native dependencies
@@ -67,7 +78,7 @@ Versions verified against `android/app/build.gradle.kts`, `android/build.gradle.
 | Kotlin standard library | 2.2.10 | Kotlin runtime shipped in the APK | Apache-2.0 |
 | Oboe (Google) | 1.9.0 | Low-latency audio and microphone (`audio_oboe.cpp`) | Apache-2.0 |
 
-System NDK libraries linked by the Android target (`android`, `dl`, `log`, `mediandk` for `AMediaCodec`/`AMediaFormat` in `HardwareVideo.cpp` and `Benchmark.cpp`) are part of the Android OS/NDK toolchain and introduce no additional third-party dependency.
+System NDK libraries linked by the Android target (`EGL`, `GLESv3`, `android`, `dl`, `log`) are part of the Android OS/NDK toolchain and introduce no additional third-party dependency.
 
 Transitive AndroidX, Jetpack and Kotlin Coroutines artifacts shipped by these dependencies use Apache-2.0 as well.
 

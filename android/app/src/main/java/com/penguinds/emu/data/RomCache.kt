@@ -27,7 +27,7 @@ class RomCache(context: Context) {
 
     private val appContext = context.applicationContext
     private val penguinDsCacheDir = File(context.cacheDir, "PenguinDS").apply { mkdirs() }
-    private val cacheFile = File(penguinDsCacheDir, "penguinds_rom_list_cache_v1.json")
+    private val cacheFile = File(penguinDsCacheDir, "penguinds_rom_list_cache_v2.json")
     private val iconsDir = File(penguinDsCacheDir, "icon_cache").apply { mkdirs() }
     private val memoryIcons = object : LruCache<String, ImageBitmap>(2 * 1024 * 1024) {
         override fun sizeOf(key: String, value: ImageBitmap): Int = value.width * value.height * 4
@@ -50,6 +50,14 @@ class RomCache(context: Context) {
                     val obj = arr.getJSONObject(i)
                     val key = obj.optString("iconCacheKey").takeIf { it.isNotEmpty() }
                     val validKey = if (key != null && File(iconsDir, "$key.png").exists()) key else null
+                    val langArr = obj.optJSONArray("languages")
+                    val langs = buildList {
+                        if (langArr != null) {
+                            for (j in 0 until langArr.length()) {
+                                langArr.optString(j).takeIf { it.isNotBlank() }?.let(::add)
+                            }
+                        }
+                    }
                     add(
                         RomEntry(
                             uriString = obj.getString("uriString"),
@@ -60,6 +68,8 @@ class RomCache(context: Context) {
                             sizeBytes = obj.optLong("sizeBytes", 0L),
                             lastModified = obj.optLong("lastModified", 0L),
                             iconCacheKey = validKey,
+                            developer = obj.optString("developer", ""),
+                            languages = langs,
                         )
                     )
                 }
@@ -81,6 +91,8 @@ class RomCache(context: Context) {
                         put("sizeBytes", rom.sizeBytes)
                         put("lastModified", rom.lastModified)
                         put("iconCacheKey", rom.iconCacheKey ?: "")
+                        put("developer", rom.developer)
+                        put("languages", JSONArray(rom.languages))
                     }
                 )
             }

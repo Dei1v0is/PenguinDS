@@ -19,6 +19,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <algorithm>
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include <arm_neon.h>
+#endif
 #include "NDS.h"
 #include "GPU.h"
 #include "FIFO.h"
@@ -583,6 +586,34 @@ void MatrixLoad4x3(s32* m, s32* s)
 
 void MatrixMult4x4(s32* m, s32* s)
 {
+#if defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
+    const int32x4_t r0 = vld1q_s32(m + 0);
+    const int32x4_t r1 = vld1q_s32(m + 4);
+    const int32x4_t r2 = vld1q_s32(m + 8);
+    const int32x4_t r3 = vld1q_s32(m + 12);
+
+    const int32x2_t r0l = vget_low_s32(r0), r0h = vget_high_s32(r0);
+    const int32x2_t r1l = vget_low_s32(r1), r1h = vget_high_s32(r1);
+    const int32x2_t r2l = vget_low_s32(r2), r2h = vget_high_s32(r2);
+    const int32x2_t r3l = vget_low_s32(r3), r3h = vget_high_s32(r3);
+
+    for (int i = 0; i < 4; i++)
+    {
+        const s32 s0 = s[i * 4 + 0];
+        const s32 s1 = s[i * 4 + 1];
+        const s32 s2 = s[i * 4 + 2];
+        const s32 s3 = s[i * 4 + 3];
+        int64x2_t accL = vmull_n_s32(r0l, s0);
+        accL = vmlal_n_s32(accL, r1l, s1);
+        accL = vmlal_n_s32(accL, r2l, s2);
+        accL = vmlal_n_s32(accL, r3l, s3);
+        int64x2_t accH = vmull_n_s32(r0h, s0);
+        accH = vmlal_n_s32(accH, r1h, s1);
+        accH = vmlal_n_s32(accH, r2h, s2);
+        accH = vmlal_n_s32(accH, r3h, s3);
+        vst1q_s32(m + i * 4, vcombine_s32(vshrn_n_s64(accL, 12), vshrn_n_s64(accH, 12)));
+    }
+#else
     s32 tmp[16];
     memcpy(tmp, m, 16*4);
 
@@ -606,10 +637,45 @@ void MatrixMult4x4(s32* m, s32* s)
     m[13] = ((s64)s[12]*tmp[1] + (s64)s[13]*tmp[5] + (s64)s[14]*tmp[9] + (s64)s[15]*tmp[13]) >> 12;
     m[14] = ((s64)s[12]*tmp[2] + (s64)s[13]*tmp[6] + (s64)s[14]*tmp[10] + (s64)s[15]*tmp[14]) >> 12;
     m[15] = ((s64)s[12]*tmp[3] + (s64)s[13]*tmp[7] + (s64)s[14]*tmp[11] + (s64)s[15]*tmp[15]) >> 12;
+#endif
 }
 
 void MatrixMult4x3(s32* m, s32* s)
 {
+#if defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
+    const int32x4_t r0 = vld1q_s32(m + 0);
+    const int32x4_t r1 = vld1q_s32(m + 4);
+    const int32x4_t r2 = vld1q_s32(m + 8);
+    const int32x4_t r3 = vld1q_s32(m + 12);
+
+    const int32x2_t r0l = vget_low_s32(r0), r0h = vget_high_s32(r0);
+    const int32x2_t r1l = vget_low_s32(r1), r1h = vget_high_s32(r1);
+    const int32x2_t r2l = vget_low_s32(r2), r2h = vget_high_s32(r2);
+    const int32x2_t r3l = vget_low_s32(r3), r3h = vget_high_s32(r3);
+
+    for (int i = 0; i < 3; i++)
+    {
+        const s32 s0 = s[i * 3 + 0];
+        const s32 s1 = s[i * 3 + 1];
+        const s32 s2 = s[i * 3 + 2];
+        int64x2_t accL = vmull_n_s32(r0l, s0);
+        accL = vmlal_n_s32(accL, r1l, s1);
+        accL = vmlal_n_s32(accL, r2l, s2);
+        int64x2_t accH = vmull_n_s32(r0h, s0);
+        accH = vmlal_n_s32(accH, r1h, s1);
+        accH = vmlal_n_s32(accH, r2h, s2);
+        vst1q_s32(m + i * 4, vcombine_s32(vshrn_n_s64(accL, 12), vshrn_n_s64(accH, 12)));
+    }
+    int64x2_t accL = vmull_n_s32(r0l, s[9]);
+    accL = vmlal_n_s32(accL, r1l, s[10]);
+    accL = vmlal_n_s32(accL, r2l, s[11]);
+    accL = vmlal_n_s32(accL, r3l, 0x1000);
+    int64x2_t accH = vmull_n_s32(r0h, s[9]);
+    accH = vmlal_n_s32(accH, r1h, s[10]);
+    accH = vmlal_n_s32(accH, r2h, s[11]);
+    accH = vmlal_n_s32(accH, r3h, 0x1000);
+    vst1q_s32(m + 12, vcombine_s32(vshrn_n_s64(accL, 12), vshrn_n_s64(accH, 12)));
+#else
     s32 tmp[16];
     memcpy(tmp, m, 16*4);
 
@@ -633,10 +699,34 @@ void MatrixMult4x3(s32* m, s32* s)
     m[13] = ((s64)s[9]*tmp[1] + (s64)s[10]*tmp[5] + (s64)s[11]*tmp[9] + (s64)0x1000*tmp[13]) >> 12;
     m[14] = ((s64)s[9]*tmp[2] + (s64)s[10]*tmp[6] + (s64)s[11]*tmp[10] + (s64)0x1000*tmp[14]) >> 12;
     m[15] = ((s64)s[9]*tmp[3] + (s64)s[10]*tmp[7] + (s64)s[11]*tmp[11] + (s64)0x1000*tmp[15]) >> 12;
+#endif
 }
 
 void MatrixMult3x3(s32* m, s32* s)
 {
+#if defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
+    const int32x4_t r0 = vld1q_s32(m + 0);
+    const int32x4_t r1 = vld1q_s32(m + 4);
+    const int32x4_t r2 = vld1q_s32(m + 8);
+
+    const int32x2_t r0l = vget_low_s32(r0), r0h = vget_high_s32(r0);
+    const int32x2_t r1l = vget_low_s32(r1), r1h = vget_high_s32(r1);
+    const int32x2_t r2l = vget_low_s32(r2), r2h = vget_high_s32(r2);
+
+    for (int i = 0; i < 3; i++)
+    {
+        const s32 s0 = s[i * 3 + 0];
+        const s32 s1 = s[i * 3 + 1];
+        const s32 s2 = s[i * 3 + 2];
+        int64x2_t accL = vmull_n_s32(r0l, s0);
+        accL = vmlal_n_s32(accL, r1l, s1);
+        accL = vmlal_n_s32(accL, r2l, s2);
+        int64x2_t accH = vmull_n_s32(r0h, s0);
+        accH = vmlal_n_s32(accH, r1h, s1);
+        accH = vmlal_n_s32(accH, r2h, s2);
+        vst1q_s32(m + i * 4, vcombine_s32(vshrn_n_s64(accL, 12), vshrn_n_s64(accH, 12)));
+    }
+#else
     s32 tmp[12];
     memcpy(tmp, m, 12*4);
 
@@ -655,10 +745,20 @@ void MatrixMult3x3(s32* m, s32* s)
     m[9] = ((s64)s[6]*tmp[1] + (s64)s[7]*tmp[5] + (s64)s[8]*tmp[9]) >> 12;
     m[10] = ((s64)s[6]*tmp[2] + (s64)s[7]*tmp[6] + (s64)s[8]*tmp[10]) >> 12;
     m[11] = ((s64)s[6]*tmp[3] + (s64)s[7]*tmp[7] + (s64)s[8]*tmp[11]) >> 12;
+#endif
 }
 
 void MatrixScale(s32* m, s32* s)
 {
+#if defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
+    for (int i = 0; i < 3; i++)
+    {
+        const int32x4_t r = vld1q_s32(m + i * 4);
+        const int64x2_t lo = vmull_n_s32(vget_low_s32(r), s[i]);
+        const int64x2_t hi = vmull_n_s32(vget_high_s32(r), s[i]);
+        vst1q_s32(m + i * 4, vcombine_s32(vshrn_n_s64(lo, 12), vshrn_n_s64(hi, 12)));
+    }
+#else
     m[0] = ((s64)s[0]*m[0]) >> 12;
     m[1] = ((s64)s[0]*m[1]) >> 12;
     m[2] = ((s64)s[0]*m[2]) >> 12;
@@ -673,14 +773,29 @@ void MatrixScale(s32* m, s32* s)
     m[9] = ((s64)s[2]*m[9]) >> 12;
     m[10] = ((s64)s[2]*m[10]) >> 12;
     m[11] = ((s64)s[2]*m[11]) >> 12;
+#endif
 }
 
 void MatrixTranslate(s32* m, s32* s)
 {
+#if defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
+    const int32x4_t r0 = vld1q_s32(m + 0);
+    const int32x4_t r1 = vld1q_s32(m + 4);
+    const int32x4_t r2 = vld1q_s32(m + 8);
+    int64x2_t accL = vmull_n_s32(vget_low_s32(r0), s[0]);
+    accL = vmlal_n_s32(accL, vget_low_s32(r1), s[1]);
+    accL = vmlal_n_s32(accL, vget_low_s32(r2), s[2]);
+    int64x2_t accH = vmull_n_s32(vget_high_s32(r0), s[0]);
+    accH = vmlal_n_s32(accH, vget_high_s32(r1), s[1]);
+    accH = vmlal_n_s32(accH, vget_high_s32(r2), s[2]);
+    const int32x4_t delta = vcombine_s32(vshrn_n_s64(accL, 12), vshrn_n_s64(accH, 12));
+    vst1q_s32(m + 12, vaddq_s32(vld1q_s32(m + 12), delta));
+#else
     m[12] += ((s64)s[0]*m[0] + (s64)s[1]*m[4] + (s64)s[2]*m[8]) >> 12;
     m[13] += ((s64)s[0]*m[1] + (s64)s[1]*m[5] + (s64)s[2]*m[9]) >> 12;
     m[14] += ((s64)s[0]*m[2] + (s64)s[1]*m[6] + (s64)s[2]*m[10]) >> 12;
     m[15] += ((s64)s[0]*m[3] + (s64)s[1]*m[7] + (s64)s[2]*m[11]) >> 12;
+#endif
 }
 
 void GPU3D::UpdateClipMatrix() noexcept
@@ -1347,10 +1462,29 @@ void GPU3D::SubmitVertex() noexcept
     Vertex* vertextrans = &TempVertexBuffer[VertexNumInPoly];
 
     UpdateClipMatrix();
+#if defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
+    const int32x4_t r0 = vld1q_s32(ClipMatrix + 0);
+    const int32x4_t r1 = vld1q_s32(ClipMatrix + 4);
+    const int32x4_t r2 = vld1q_s32(ClipMatrix + 8);
+    const int32x4_t r3 = vld1q_s32(ClipMatrix + 12);
+    const s32 vx = CurVertex[0];
+    const s32 vy = CurVertex[1];
+    const s32 vz = CurVertex[2];
+    int64x2_t accL = vmull_n_s32(vget_low_s32(r0), vx);
+    accL = vmlal_n_s32(accL, vget_low_s32(r1), vy);
+    accL = vmlal_n_s32(accL, vget_low_s32(r2), vz);
+    accL = vmlal_n_s32(accL, vget_low_s32(r3), 0x1000);
+    int64x2_t accH = vmull_n_s32(vget_high_s32(r0), vx);
+    accH = vmlal_n_s32(accH, vget_high_s32(r1), vy);
+    accH = vmlal_n_s32(accH, vget_high_s32(r2), vz);
+    accH = vmlal_n_s32(accH, vget_high_s32(r3), 0x1000);
+    vst1q_s32(vertextrans->Position, vcombine_s32(vshrn_n_s64(accL, 12), vshrn_n_s64(accH, 12)));
+#else
     vertextrans->Position[0] = (vertex[0]*ClipMatrix[0] + vertex[1]*ClipMatrix[4] + vertex[2]*ClipMatrix[8] + vertex[3]*ClipMatrix[12]) >> 12;
     vertextrans->Position[1] = (vertex[0]*ClipMatrix[1] + vertex[1]*ClipMatrix[5] + vertex[2]*ClipMatrix[9] + vertex[3]*ClipMatrix[13]) >> 12;
     vertextrans->Position[2] = (vertex[0]*ClipMatrix[2] + vertex[1]*ClipMatrix[6] + vertex[2]*ClipMatrix[10] + vertex[3]*ClipMatrix[14]) >> 12;
     vertextrans->Position[3] = (vertex[0]*ClipMatrix[3] + vertex[1]*ClipMatrix[7] + vertex[2]*ClipMatrix[11] + vertex[3]*ClipMatrix[15]) >> 12;
+#endif
 
     // this probably shouldn't be.
     // the way color is handled during clipping needs investigation. TODO

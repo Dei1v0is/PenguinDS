@@ -65,6 +65,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -550,11 +551,24 @@ fun RomListScreenContent(
                                         innerPadding.calculateEndPadding(layoutDirection)
                                     val availableWidth = maxWidth - horizontalInsets
                                     val useGrid = availableWidth >= PenguinDSDimens.ExpandedMinWidth
+                                    val romsPerPage = 7
+                                    val totalPages = ((ui.roms.size + romsPerPage - 1) / romsPerPage).coerceAtLeast(1)
+                                    var currentPage by rememberSaveable(ui.searchQuery, currentSortOrder) {
+                                        mutableIntStateOf(0)
+                                    }
+                                    val safePage = currentPage.coerceIn(0, totalPages - 1)
+                                    val pageStart = safePage * romsPerPage
+                                    val pageEnd = (pageStart + romsPerPage).coerceAtMost(ui.roms.size)
+                                    val pageRoms = ui.roms.subList(pageStart, pageEnd)
                                     val listPadding = PaddingValues(
                                         start = innerPadding.calculateStartPadding(layoutDirection) + PenguinDSSpacing.lg,
                                         top = PenguinDSSpacing.xs,
                                         end = innerPadding.calculateEndPadding(layoutDirection) + PenguinDSSpacing.lg,
-                                        bottom = innerPadding.calculateBottomPadding() + PenguinDSSpacing.lg,
+                                        bottom = if (totalPages > 1) {
+                                            PenguinDSSpacing.sm
+                                        } else {
+                                            innerPadding.calculateBottomPadding() + PenguinDSSpacing.lg
+                                        },
                                     )
 
                                     Column(modifier = Modifier.fillMaxSize()) {
@@ -593,7 +607,7 @@ fun RomListScreenContent(
                                                         verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
                                                     ) {
                                                         gridItems(
-                                                            items = ui.roms,
+                                                            items = pageRoms,
                                                             key = { it.entry.uriString },
                                                         ) { item ->
                                                             RomListItem(
@@ -615,10 +629,10 @@ fun RomListScreenContent(
                                                     modifier = Modifier.fillMaxSize(),
                                                     contentPadding = listPadding,
                                                     horizontalAlignment = Alignment.CenterHorizontally,
-                                                    verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
+                                                    verticalArrangement = Arrangement.spacedBy(6.dp),
                                                 ) {
                                                     items(
-                                                        items = ui.roms,
+                                                        items = pageRoms,
                                                         key = { it.entry.uriString },
                                                     ) { item ->
                                                         PenguinDSMaxWidthContainer {
@@ -636,6 +650,23 @@ fun RomListScreenContent(
                                                     }
                                                 }
                                             }
+                                        }
+                                        if (totalPages > 1) {
+                                            RomListPaginationBar(
+                                                currentPage = safePage,
+                                                totalPages = totalPages,
+                                                useGridWidth = useGrid,
+                                                onPrev = { currentPage = (safePage - 1).coerceAtLeast(0) },
+                                                onNext = { currentPage = (safePage + 1).coerceAtMost(totalPages - 1) },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(
+                                                        start = innerPadding.calculateStartPadding(layoutDirection) + PenguinDSSpacing.lg,
+                                                        end = innerPadding.calculateEndPadding(layoutDirection) + PenguinDSSpacing.lg,
+                                                        top = PenguinDSSpacing.xs,
+                                                        bottom = innerPadding.calculateBottomPadding() + PenguinDSSpacing.sm,
+                                                    ),
+                                            )
                                         }
                                     }
                                 }
@@ -909,17 +940,14 @@ private fun RomListItem(
     val rawTitle = rom.title.takeIf { it.isNotBlank() && it != rom.fileName.substringBeforeLast('.') }
         ?: cleanFileName
     val title = remember(rawTitle) { NdsBannerParser.formatDisplayTitle(rawTitle) }
-    val formattedSubtitle = remember(rom.subtitle) { NdsBannerParser.formatDisplayTitle(rom.subtitle) }
+    val publisher = remember(rom.developer) { rom.developer.trim() }
     val secondaryLine = buildString {
         if (sizeText.isNotBlank()) append(sizeText)
-        val detail = formattedSubtitle.ifBlank {
-            rom.gameCode.ifBlank { NdsBannerParser.formatDisplayTitle(cleanFileName) }
-        }
-        if (detail.isNotBlank()) {
+        if (publisher.isNotBlank()) {
             if (isNotEmpty()) append(" · ")
-            append(detail)
+            append(publisher)
         }
-    }.ifBlank { NdsBannerParser.formatDisplayTitle(cleanFileName) }
+    }
     PenguinDSCard(
         onClick = onClick,
         modifier = modifier,
@@ -927,9 +955,9 @@ private fun RomListItem(
         PenguinDSListRow(
             title = title,
             subtitle = secondaryLine,
-            leadingContentSize = 64.dp,
+            leadingContentSize = 52.dp,
             iconSpacing = 12.dp,
-            rowVerticalPadding = 8.dp,
+            rowVerticalPadding = 6.dp,
             rowHorizontalPadding = 12.dp,
             leadingContent = {
                 RomIcon(
@@ -941,13 +969,13 @@ private fun RomListItem(
                     getMemoryCover = getMemoryCover,
                     loadCover = loadCover,
                     retryEpoch = coverRetryEpoch,
-                    width = 64.dp,
-                    height = 58.dp,
+                    width = 52.dp,
+                    height = 48.dp,
                 )
             },
-            titleMaxLines = 2,
+            titleMaxLines = 1,
             subtitleMaxLines = 1,
-            rowMinHeight = 76.dp,
+            rowMinHeight = 62.dp,
             showDivider = false,
             trailing = {
                 Box {
@@ -983,6 +1011,65 @@ private fun RomListItem(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun RomListPaginationBar(
+    currentPage: Int,
+    totalPages: Int,
+    useGridWidth: Boolean,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center,
+    ) {
+        val innerModifier = if (useGridWidth) {
+            Modifier.fillMaxWidth().widthIn(max = PenguinDSDimens.MaxGridWidth)
+        } else {
+            Modifier.fillMaxWidth().widthIn(max = PenguinDSDimens.MaxContentWidth)
+        }
+        Surface(
+            modifier = innerModifier,
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = androidx.compose.foundation.BorderStroke(
+                width = 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant,
+            ),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = PenguinDSSpacing.sm, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(
+                    onClick = onPrev,
+                    enabled = currentPage > 0,
+                ) {
+                    Text(text = stringResource(id = R.string.rom_list_page_prev))
+                }
+                Text(
+                    text = stringResource(id = R.string.rom_list_page_indicator, currentPage + 1, totalPages),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+                TextButton(
+                    onClick = onNext,
+                    enabled = currentPage < totalPages - 1,
+                ) {
+                    Text(text = stringResource(id = R.string.rom_list_page_next))
+                }
+            }
+        }
     }
 }
 
@@ -1144,8 +1231,8 @@ private fun RomPropertiesDialog(
                         getMemoryCover = getMemoryCover,
                         loadCover = loadCover,
                         retryEpoch = coverRetryEpoch,
-                        width = 64.dp,
-                        height = 57.dp,
+                        width = 66.dp,
+                        height = 60.dp,
                     )
                 }
                 Column(

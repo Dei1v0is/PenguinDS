@@ -202,4 +202,17 @@ class TouchLayoutProfileTest {
 
         assertTrue(decoded.single().editedByUser)
     }
+
+    @Test
+    fun emptyOrLegacyOnlyComponentsFallbackToDefaultControls() {
+        val emptyComponents = AppPreferences.deserializeTouchLayoutProfiles(
+            """{"version":8,"profiles":[{"id":"default","name":"Predeterminado","components":[]}]}""",
+        ).single()
+        assertEquals(TouchLayoutProfile.DEFAULT_COMPONENTS, emptyComponents.components)
+
+        val legacyOnly = AppPreferences.deserializeTouchLayoutProfiles(
+            """{"version":8,"profiles":[{"id":"custom","name":"Legacy","components":["BTN_FAST_FORWARD","BTN_MENU"]}]}""",
+        ).single()
+        assertEquals(TouchLayoutProfile.DEFAULT_COMPONENTS, legacyOnly.components)
+    }
 }

@@ -594,6 +594,16 @@ void Wifi::IncrementTXCount(const TXSlot* slot)
 void Wifi::ReportMPReplyErrors(u16 clientfail)
 {
     // TODO: do these trigger any IRQ?
+    if (clientfail)
+    {
+        static u32 s_failLogCount = 0;
+        if (s_failLogCount < 16 || (s_failLogCount & 0x3F) == 0)
+        {
+            Log(LogLevel::Warn, "wifi: MPClientFail mask=0x%04X cmdcount=%u txslot=0x%04X\n",
+                clientfail, CmdCounter, IOPORT(W_TXSlotCmd));
+        }
+        ++s_failLogCount;
+    }
 
     for (int i = 1; i < 16; i++)
     {
@@ -1686,7 +1696,7 @@ bool Wifi::CheckRX(int type) // 0=regular 1=MP replies 2=MP host frames
             IsMP = true;
             IsMPClient = true;
             USTimestamp = timestamp;
-            NextSync = RXTimestamp + (framelen * (txrate==0x14 ? 4:8));
+            NextSync = USTimestamp + (framelen * (txrate==0x14 ? 4:8));
         }
 
         RXTimestamp = 0;
@@ -1709,6 +1719,9 @@ bool Wifi::CheckRX(int type) // 0=regular 1=MP replies 2=MP host frames
 
         RXTimestamp = timestamp;
         if (RXTimestamp < USTimestamp) RXTimestamp = USTimestamp;
+        // Reloj MP del cliente (fix restaurado de db1af77): si el Host va por delante,
+        // saltar hacia delante en lugar de emular ms atrasados y responder tarde al CMD.
+        else if (RXTimestamp > USTimestamp + 1024) USTimestamp = RXTimestamp;
         NextSync = RXTimestamp + (framelen * (txrate==0x14 ? 4:8));
 
         if (MACEqual(&RXBuffer[12 + 4], MPCmdMAC))
@@ -1722,6 +1735,8 @@ bool Wifi::CheckRX(int type) // 0=regular 1=MP replies 2=MP host frames
         else if (MACEqual(&RXBuffer[12 + 4], MPAckMAC))
         {
             u32 runahead = *(u32*)&RXBuffer[0];
+            // Limitar runahead para que un ACK tardio no deje al cliente sin escuchar ~100 ms.
+            if (runahead > 4096) runahead = 4096;
 
             NextSync += runahead;
         }
@@ -1778,8 +1793,10 @@ void Wifi::USTimer(u32 param)
 
         if (USTimestamp >= NextSync)
         {
-            // TODO: not do this every tick if it fails to receive a frame!
-            CheckRX(2);
+            // Sondear cada 64 us sin adelantar NextSync: asi no bloqueamos CheckRX(0)
+            // (beacons, auth/assoc, deauth) mientras la cola del Host esta vacia.
+            if (!(USTimestamp & 0x3Fu & kTimeCheckMask))
+                CheckRX(2);
         }
     }
 

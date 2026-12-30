@@ -10,9 +10,6 @@ import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.hardware.display.DisplayManager
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
-import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -92,14 +89,9 @@ import com.penguinds.emu.NativeEmulatorBridge
 import com.penguinds.emu.R
 import com.penguinds.emu.data.AppPreferences
 import com.penguinds.emu.data.BiosManager
-import com.penguinds.emu.data.ClientStatusSnapshot
 import com.penguinds.emu.data.ControlsScreenMode
 import com.penguinds.emu.data.FpsCounterPosition
-import com.penguinds.emu.data.HostStatusSnapshot
 import com.penguinds.emu.data.MicSourceMode
-import com.penguinds.emu.data.MultiplayerCapacitySettings
-import com.penguinds.emu.data.MultiplayerJsonParser
-import com.penguinds.emu.data.MultiplayerNetProfile
 import com.penguinds.emu.data.MultiplayerPlatformHelper
 import com.penguinds.emu.data.RomArchiveException
 import com.penguinds.emu.data.RomArchiveFailure
@@ -123,6 +115,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
@@ -199,29 +193,32 @@ fun EmulatorScreen(
     onGameProfileChange: ((String, GameProfile?) -> Unit)? = null,
     onActiveGameKeyChange: ((String?) -> Unit)? = null,
     bridge: EmulatorBridge = NativeEmulatorBridge,
-    mpHostMode: Boolean = false,
-    mpClientHostIp: String? = null,
-    mpClientRoomId: Long = 0L,
+    firmwareMode: Boolean = false,
 ) {
-    val isMpClient = !mpClientHostIp.isNullOrBlank()
+    val isP2PActive = remember(bridge, romUriString) { bridge.isAvailable && bridge.p2pIsActive() }
     val context = LocalContext.current
     val appPreferences = remember(context) { AppPreferences(context.applicationContext) }
     val isSpanishLocale = remember { java.util.Locale.getDefault().language.lowercase(java.util.Locale.ROOT).startsWith("es") }
-    var hostHudStatus by remember { mutableStateOf(HostStatusSnapshot()) }
-    var clientHudStatus by remember { mutableStateOf(ClientStatusSnapshot()) }
-    var clientThermalHint by remember { mutableStateOf(0) }
     val view = LocalView.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
 
-    DisposableEffect(context, mpHostMode, isMpClient) {
-        if (!mpHostMode && !isMpClient) {
+    DisposableEffect(context, isP2PActive) {
+        if (!isP2PActive) {
             onDispose { }
         } else {
             val wifiLock = MultiplayerPlatformHelper.acquireLowLatencyWifiLock(context)
+            val multicastLock = MultiplayerPlatformHelper.acquireMulticastLock(context)
+            val wifiBound = MultiplayerPlatformHelper.acquireWifiNetworkBinding(context)
             onDispose {
-                runCatching {
-                    if (wifiLock?.isHeld == true) wifiLock.release()
+                if (wifiBound) {
+                    MultiplayerPlatformHelper.releaseWifiNetworkBinding(context)
+                }
+                if (multicastLock != null) {
+                    MultiplayerPlatformHelper.releaseMulticastLock()
+                }
+                if (wifiLock != null) {
+                    MultiplayerPlatformHelper.releaseLowLatencyWifiLock()
                 }
             }
         }
@@ -311,7 +308,6 @@ fun EmulatorScreen(
     var micStatusCode by remember(romUriString) { mutableIntStateOf(0) }
     var micPermissionMissing by remember(romUriString) { mutableStateOf(false) }
     var micPermissionPermanentlyDenied by remember(romUriString) { mutableStateOf(false) }
-    val diagStatus by DiagnosticsManager.status.collectAsStateWithLifecycle()
 
     val presentationState = remember { mutableStateOf<ExternalDisplayPresentation?>(null) }
     DisposableEffect(context, started) {
@@ -437,20 +433,11 @@ fun EmulatorScreen(
         slots = emptyList()
         pauseOverlay = PauseOverlayState.NONE
         val shouldFlush = started && cleanupDone.compareAndSet(false, true)
-        val wantSave = requestSaveOnLeave && currentConfig.mpWantSaveOnLeave
         val binding = activeSaveBinding
-        if (shouldFlush && isMpClient) {
-            bridge.pause()
-            // Hilo propio: mpDisconnectClient puede esperar el .sav y no debe congelar la UI.
-            Thread({ bridge.mpDisconnectClient(wantSave) }, "mp-disconnect").start()
-        }
         scope.launch(Dispatchers.IO) {
-            if (shouldFlush && !isMpClient) {
+            if (shouldFlush) {
                 withContext(kotlinx.coroutines.NonCancellable) {
-                    // Ejecutar pause/mpStopHost/flushSave fuera del hilo UI para evitar ANRs
-                    // si el hilo de emulacion o el guardado tardan en responder.
                     currentBridge.pause()
-                    if (mpHostMode) currentBridge.mpStopHost()
                     currentBridge.flushSave()
                     saveCoordinator.syncBackToSaf(binding)
                 }
@@ -502,13 +489,13 @@ fun EmulatorScreen(
         }
     }
 
-    // Permite rotar libremente en pantallas plegables/multiwindow respetando la disposicion elegida.
+    // Bloquea la orientacion segun la disposicion elegida (evita rotacion accidental por acelerometro).
     DisposableEffect(view, config.screenArrangement) {
         val activity = view.context.findActivity()
         if (activity != null && !activity.isInMultiWindowMode) {
             activity.requestedOrientation = when (config.screenArrangement) {
-                ScreenArrangement.HORIZONTAL -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                ScreenArrangement.HORIZONTAL -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             }
         }
         onDispose {
@@ -619,79 +606,44 @@ fun EmulatorScreen(
         }
     }
 
-    // Conectar botón MENU de la skin al menú de pausa de emulación
-    DisposableEffect(gameLayout) {
+    // Conectar botón MENU de la skin al menú de pausa de emulación y ruteo de entrada de PenguinCore
+    DisposableEffect(gameLayout, bridge) {
         gameLayout.onMenuRequested = { openPauseMenu() }
+        if (bridge.usesExternalInput) {
+            gameLayout.onExternalButtonsChanged = { mask -> currentBridge.setButtons(mask) }
+            gameLayout.onExternalTouch = { x, y, down -> currentBridge.touch(x, y, down) }
+        } else {
+            gameLayout.onExternalButtonsChanged = null
+            gameLayout.onExternalTouch = null
+        }
         onDispose {
             gameLayout.onMenuRequested = null
+            gameLayout.onExternalButtonsChanged = null
+            gameLayout.onExternalTouch = null
             gameLayout.onViewportChanged = null
             gameLayout.onSurfaceEvent = null
         }
     }
 
-    // Foco de audio (llamadas/otras apps), desconexion de auriculares y pantalla apagada:
-    // pausan de forma idempotente y muestran el menu de pausa al volver.
+    // Pantalla apagada: pausa y guarda de forma idempotente sin interrumpir por notificaciones
+    // ni cambios temporales de foco de audio.
     DisposableEffect(context, started) {
         if (!started) {
             onDispose { }
         } else {
-            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
-                when (change) {
-                    AudioManager.AUDIOFOCUS_LOSS,
-                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
-                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK,
-                    -> {
-                        if (latestStarted && !latestExiting && pauseOverlay == PauseOverlayState.NONE) {
-                            DiagnosticsManager.recordEvent("audio", "focus_lost", "change=$change")
-                            openPauseMenu()
-                        }
-                    }
-                }
-            }
-            val focusRequest = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                    .setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_GAME)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                            .build(),
-                    )
-                    .setOnAudioFocusChangeListener(focusListener, Handler(Looper.getMainLooper()))
-                    .build()
-            } else {
-                null
-            }
-            runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusRequest != null) {
-                    audioManager?.requestAudioFocus(focusRequest)
-                } else {
-                    @Suppress("DEPRECATION")
-                    audioManager?.requestAudioFocus(
-                        focusListener,
-                        AudioManager.STREAM_MUSIC,
-                        AudioManager.AUDIOFOCUS_GAIN,
-                    )
-                }
-            }
             val receiver = object : BroadcastReceiver() {
                 override fun onReceive(ctx: Context?, intent: Intent?) {
-                    when (intent?.action) {
-                        AudioManager.ACTION_AUDIO_BECOMING_NOISY,
-                        Intent.ACTION_SCREEN_OFF,
-                        -> {
-                            if (latestStarted && !latestExiting && pauseOverlay == PauseOverlayState.NONE) {
-                                DiagnosticsManager.recordEvent("lifecycle", "system_pause", intent.action.orEmpty())
-                                openPauseMenu()
-                            }
-                        }
+                    if (intent?.action == Intent.ACTION_SCREEN_OFF &&
+                        latestStarted && !latestExiting && pauseOverlay == PauseOverlayState.NONE
+                    ) {
+                        DiagnosticsManager.recordEvent("lifecycle", "system_pause", intent.action.orEmpty())
+                        gameLayout.releaseAllInputs()
+                        currentBridge.pause()
+                        flushSaveAsync(latestBinding)
                     }
                 }
             }
-            val filter = IntentFilter().apply {
-                addAction(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
-                addAction(Intent.ACTION_SCREEN_OFF)
-            }
+            val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
             } else {
@@ -699,14 +651,6 @@ fun EmulatorScreen(
             }
             onDispose {
                 runCatching { context.unregisterReceiver(receiver) }
-                runCatching {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusRequest != null) {
-                        audioManager?.abandonAudioFocusRequest(focusRequest)
-                    } else {
-                        @Suppress("DEPRECATION")
-                        audioManager?.abandonAudioFocus(focusListener)
-                    }
-                }
             }
         }
     }
@@ -798,25 +742,17 @@ fun EmulatorScreen(
         gameLayout.setGameActive(started && pauseOverlay == PauseOverlayState.NONE)
     }
 
-    // Volcado forzado al pausar y al pasar la app a segundo plano; al volver se muestra el menu de pausa.
+    // Pausa y volcado solo cuando la app pasa realmente a segundo plano (ON_STOP),
+    // evitando pausar la partida al recibir notificaciones o abrir la barra superior.
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_PAUSE -> {
+                Lifecycle.Event.ON_STOP -> {
+                    DiagnosticsManager.recordEvent("lifecycle", "emu_on_stop")
                     DiagnosticsManager.setAppPaused(true)
                     gameLayout.onPause()
                     if (latestStarted && !latestExiting) {
                         currentBridge.pause()
-                        flushSaveAsync(latestBinding)
-                        if (pauseOverlay == PauseOverlayState.NONE) {
-                            pauseOverlay = PauseOverlayState.MAIN_MENU
-                        }
-                    }
-                }
-
-                Lifecycle.Event.ON_STOP -> {
-                    DiagnosticsManager.recordEvent("lifecycle", "emu_on_stop")
-                    if (latestStarted && !latestExiting) {
                         flushSaveAsync(latestBinding)
                     }
                 }
@@ -855,15 +791,8 @@ fun EmulatorScreen(
             gameLayout.onPause()
             if (latestStarted && !latestExiting && cleanupDone.compareAndSet(false, true)) {
                 currentBridge.pause()
-                if (isMpClient) {
-                    val wantSave = currentConfig.mpWantSaveOnLeave
-                    val leavingBridge = currentBridge
-                    Thread({ leavingBridge.mpDisconnectClient(wantSave) }, "mp-disconnect").start()
-                } else {
-                    if (mpHostMode) currentBridge.mpStopHost()
-                    currentBridge.flushSave()
-                    saveCoordinator.syncBackToSaf(latestBinding)
-                }
+                currentBridge.flushSave()
+                saveCoordinator.syncBackToSaf(latestBinding)
             }
             currentBridge.stopAndRelease()
         }
@@ -880,22 +809,16 @@ fun EmulatorScreen(
         requestGameFocus()
 
         val launchConfig = currentConfig
+        gameLayout.setUseVulkan(launchConfig.useVulkan)
         val result = withContext(Dispatchers.IO) {
-            if (isMpClient) {
+            if (firmwareMode) {
                 currentBridge.init(
                     dataDir = context.getDir("PenguinDS", android.content.Context.MODE_PRIVATE).absolutePath,
                     useJit = launchConfig.useJit,
                     firmwareUsername = launchConfig.firmwareUsername,
                 )
                 currentBridge.applySettings(launchConfig, currentBiosManager)
-                currentBridge.setRenderTarget(gameLayout)
-                val saveOut = java.io.File(saveCoordinator.getDefaultSavesPath(), "mp_client_last.sav").absolutePath
-                val err = currentBridge.mpConnectClient(
-                    hostIp = mpClientHostIp.orEmpty(),
-                    roomId = mpClientRoomId,
-                    wantSaveOnLeave = true,
-                    saveOutputPath = saveOut,
-                )
+                val err = currentBridge.bootFirmware()
                 return@withContext null to err
             }
             val uri = romUriString.toUri()
@@ -927,53 +850,11 @@ fun EmulatorScreen(
                         firmwareUsername = launchConfig.firmwareUsername,
                     )
                     currentBridge.applySettings(launchConfig, currentBiosManager)
-                    val err = if (mpHostMode) {
-                        val romFd = pfd.detachFd()
-                        val romHash = runCatching { currentBridge.capacityRomHash(romFd) }.getOrDefault(0L)
-                        val extras = runCatching { MultiplayerPlatformHelper.collectHardwareProbe(context) }.getOrDefault("{}")
-                        val thermalHint = MultiplayerPlatformHelper.readThermalStatusHint(context)
-                        val autoDelegateAudio = launchConfig.mpGuestCount.coerceIn(1, 7) >= 3
-                        val selectionRaw = runCatching {
-                            currentBridge.capacitySelectGuests(
-                                recordJson = launchConfig.mpCalibrationRecordJson.orEmpty(),
-                                romHash = romHash,
-                                videoFilter = MultiplayerCapacitySettings.videoFilterCode(launchConfig.videoFilter),
-                                netProfile = MultiplayerNetProfile.HIGH_QUALITY.nativeCode,
-                                bitrateKbps = MultiplayerCapacitySettings.HIGH_QUALITY_BITRATE_KBPS,
-                                keyframeMs = MultiplayerNetProfile.HIGH_QUALITY.keyframeMs,
-                                delegateAudioSpu = autoDelegateAudio,
-                                lowBandwidthRgb565 = launchConfig.lowBandwidthRgb565,
-                                extrasJson = extras,
-                                thermalStatusHint = thermalHint,
-                                userMaxGuests = launchConfig.mpGuestCount.coerceIn(1, 7),
-                                gameMaxPlayers = 8,
-                            )
-                        }.getOrDefault("{}")
-                        val selection = MultiplayerJsonParser.parseCapacitySelection(selectionRaw)
-                        // Si existe una calibracion valida se respeta su limite; sin calibracion UI se usa la eleccion del Host.
-                        val effectiveGuestCount = if (selection.valid && selection.measured) {
-                            selection.guests.coerceIn(1, 7)
-                        } else {
-                            launchConfig.mpGuestCount.coerceIn(1, 7)
-                        }
-                        currentBridge.mpStartHost(
-                            fd = romFd,
-                            romName = launchFileName,
-                            saveDir = saveCoordinator.getDefaultSavesPath(),
-                            savePath = binding.localPath,
-                            guestCount = effectiveGuestCount,
-                            profile = MultiplayerNetProfile.HIGH_QUALITY.nativeCode,
-                            delegateAudioSpu = effectiveGuestCount >= 3,
-                            adaptiveGuestSkip = true,
-                            allowSaveTransfer = true,
-                        )
-                    } else {
-                        currentBridge.loadRom(
-                            pfd.detachFd(),
-                            launchFileName,
-                            binding.localPath,
-                        )
-                    }
+                    val err = currentBridge.loadRom(
+                        pfd.detachFd(),
+                        launchFileName,
+                        binding.localPath,
+                    )
                     binding to err
                 } finally {
                     pfd.close()
@@ -1007,31 +888,32 @@ fun EmulatorScreen(
         if (error != null) {
             loadError = error
         } else {
+            val latestCfg = currentConfig
             activeSaveBinding = binding
             bridge.setRenderTarget(gameLayout)
             gameLayout.setGameActive(true)
             gameLayout.applyInputSettings(
-                layout = config.touchLayout,
-                opacity = config.touchOpacity,
-                controllerSkin = config.controllerSkin,
-                buttonScale = config.touchButtonScale,
-                componentScalesPortrait = config.touchComponentScalesPortrait,
-                componentScalesLandscape = config.touchComponentScalesLandscape,
-                hiddenControls = config.touchHiddenControls,
-                haptic = config.hapticFeedback,
-                leftHandedMode = config.leftHandedMode,
+                layout = latestCfg.touchLayout,
+                opacity = latestCfg.touchOpacity,
+                controllerSkin = latestCfg.controllerSkin,
+                buttonScale = latestCfg.touchButtonScale,
+                componentScalesPortrait = latestCfg.touchComponentScalesPortrait,
+                componentScalesLandscape = latestCfg.touchComponentScalesLandscape,
+                hiddenControls = latestCfg.touchHiddenControls,
+                haptic = latestCfg.hapticFeedback,
+                leftHandedMode = latestCfg.leftHandedMode,
                 swapScreensMode = swapScreens,
-                hideOnGamepad = config.hideControlsWithGamepad,
-                portraitPlacements = config.customPlacementsPortrait,
-                landscapePlacements = config.customPlacementsLandscape,
-                arrangement = config.screenArrangement,
-                rotation = config.screenRotation,
-                sizing = config.screenSizing,
-                gapPx = config.screenGapPx,
-                integerScale = config.integerScreenScale,
-                topAspect = config.topScreenAspect,
-                bottomAspect = config.bottomScreenAspect,
-                controlsMode = config.controlsScreenMode,
+                hideOnGamepad = latestCfg.hideControlsWithGamepad,
+                portraitPlacements = latestCfg.customPlacementsPortrait,
+                landscapePlacements = latestCfg.customPlacementsLandscape,
+                arrangement = latestCfg.screenArrangement,
+                rotation = latestCfg.screenRotation,
+                sizing = latestCfg.screenSizing,
+                gapPx = latestCfg.screenGapPx,
+                integerScale = latestCfg.integerScreenScale,
+                topAspect = latestCfg.topScreenAspect,
+                bottomAspect = latestCfg.bottomScreenAspect,
+                controlsMode = latestCfg.controlsScreenMode,
             )
             val latestResumeSlot = if (resumeLatestState) {
                 savestateRepo.loadSlots(gameKey, config.savestateDirectoryUri)
@@ -1048,69 +930,13 @@ fun EmulatorScreen(
                 romIdHash = DiagnosticsManager.hashRomIdentifier(romFileName, romUriString),
                 biosPresent = currentBiosManager.getStatus().hasAny,
                 jitEnabled = effectiveConfig.useJit,
-                multiplayerRole = when {
-                    mpHostMode -> "host"
-                    isMpClient -> "client"
-                    else -> "none"
-                },
+                multiplayerRole = if (isP2PActive) "p2p" else "none",
+                gameName = romFileName,
             )
             if (latestResumeSlot != null) {
                 pendingResumeSlot = latestResumeSlot
                 bridge.pause()
                 pauseOverlay = PauseOverlayState.RESUME_STATE_CONFIRM
-            }
-        }
-    }
-
-    // Control en sesion (Fase 5): pausado fuera de primer plano para no consumir CPU/IPC.
-    LaunchedEffect(lifecycleOwner, started, mpHostMode, isMpClient) {
-        if (!started || (!mpHostMode && !isMpClient)) return@LaunchedEffect
-        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (true) {
-                if (mpHostMode) {
-                    val (statusSnap, eventsJsonl) = withContext(Dispatchers.IO) {
-                        val thermalHint = MultiplayerPlatformHelper.readThermalStatusHint(context)
-                        val headroom = MultiplayerPlatformHelper.readThermalHeadroom(context)
-                        runCatching { currentBridge.mpUpdateThermalHint(thermalHint, headroom) }
-                        val st = MultiplayerJsonParser.parseHostStatus(currentBridge.mpGetHostStatusJson())
-                        val ev = runCatching { currentBridge.mpDrainSessionEventsJsonl() }.getOrDefault("")
-                        st to ev
-                    }
-                    hostHudStatus = statusSnap
-                    if (eventsJsonl.isNotBlank()) {
-                        withContext(Dispatchers.IO) {
-                            appPreferences.appendMpSessionEventsJsonl(eventsJsonl)
-                        }
-                        val lastLine = eventsJsonl.lineSequence().filter { it.isNotBlank() }.lastOrNull()
-                        if (!lastLine.isNullOrBlank()) {
-                            val notice = runCatching {
-                                val o = org.json.JSONObject(lastLine)
-                                if (isSpanishLocale) o.optString("summaryEs").ifBlank { o.optString("summary") }
-                                else o.optString("summary").ifBlank { o.optString("summaryEs") }
-                            }.getOrDefault("")
-                            if (notice.isNotBlank()) {
-                                snackbarHostState.showSnackbar(notice)
-                            }
-                        }
-                    }
-                } else {
-                    val (cliSnap, thermal) = withContext(Dispatchers.IO) {
-                        val st = MultiplayerJsonParser.parseClientStatus(currentBridge.mpGetClientStatusJson())
-                        val th = MultiplayerPlatformHelper.readThermalStatusHint(context)
-                        st to th
-                    }
-                    clientHudStatus = cliSnap
-                    clientThermalHint = thermal
-                    if (cliSnap.state == 4 || cliSnap.state == 5) {
-                        val msg = cliSnap.lastError.ifBlank {
-                            if (isSpanishLocale) "El Host cerró la sala" else "Host closed the room"
-                        }
-                        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
-                        exitGame(requestSaveOnLeave = false)
-                        break
-                    }
-                }
-                delay(if (isMpClient) 500 else 1000)
             }
         }
     }
@@ -1146,84 +972,8 @@ fun EmulatorScreen(
             )
         }
 
-        if ((mpHostMode || isMpClient) && started && !isLoading && loadError == null) {
-            val hudText = if (mpHostMode) {
-                val thermalText = when {
-                    hostHudStatus.thermalStatus >= 3 -> stringResource(R.string.mp_thermal_high)
-                    hostHudStatus.thermalStatus == 2 -> stringResource(R.string.mp_thermal_moderate)
-                    hostHudStatus.thermalStatus == 1 -> stringResource(R.string.mp_thermal_light)
-                    else -> stringResource(R.string.mp_thermal_normal)
-                }
-                val anyH264 = hostHudStatus.slots.any { it.ready && it.videoCodec == "h264" }
-                val anyFallback = hostHudStatus.slots.any { it.videoFallback }
-                val codecBase = if (anyH264) stringResource(R.string.mp_codec_h264) else stringResource(R.string.mp_codec_raw)
-                val extra = buildString {
-                    append(codecBase)
-                    if (anyFallback) append(" ").append(stringResource(R.string.mp_codec_fallback))
-                    if (!hostHudStatus.acceptJoins) append(" · ").append(stringResource(R.string.mp_hud_joins_closed))
-                }
-                val connectedNames = hostHudStatus.slots
-                    .filter { it.ready && it.clientName.isNotBlank() }
-                    .joinToString(", ") { it.clientName }
-                val hostLabel = if (connectedNames.isNotBlank()) {
-                    "Host ($connectedNames)"
-                } else {
-                    "Host ${hostHudStatus.connectedGuests}/${hostHudStatus.guestCount}"
-                }
-                stringResource(
-                    R.string.mp_hud_host_named,
-                    hostLabel,
-                    hostHudStatus.minFps,
-                    hostHudStatus.maxLatencyMs,
-                    hostHudStatus.maxLossPercent,
-                    thermalText,
-                    extra,
-                )
-            } else {
-                val thermalText = when {
-                    clientThermalHint >= 3 -> stringResource(R.string.mp_thermal_high)
-                    clientThermalHint == 2 -> stringResource(R.string.mp_thermal_moderate)
-                    clientThermalHint == 1 -> stringResource(R.string.mp_thermal_light)
-                    else -> stringResource(R.string.mp_thermal_normal)
-                }
-                val codecBase = if (clientHudStatus.videoCodec == "h264") {
-                    stringResource(R.string.mp_codec_h264)
-                } else {
-                    stringResource(R.string.mp_codec_raw)
-                }
-                val codecText = if (clientHudStatus.videoFallback) {
-                    "$codecBase ${stringResource(R.string.mp_codec_fallback)}"
-                } else {
-                    codecBase
-                }
-                val displayName = clientHudStatus.playerName
-                    .ifBlank { config.firmwareUsername }
-                    .ifBlank { "P${clientHudStatus.slot + 1}" }
-                stringResource(
-                    R.string.mp_hud_client,
-                    displayName,
-                    clientHudStatus.videoFps,
-                    clientHudStatus.rttMs,
-                    clientHudStatus.lossPercent,
-                    thermalText,
-                    codecText,
-                )
-            }
-            Text(
-                text = hudText,
-                color = PenguinDSTheme.colors.accent,
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .safeDrawingPadding()
-                    .padding(top = PenguinDSSpacing.xs)
-                    .background(Color.Black.copy(alpha = 0.65f), PenguinDSChipShape)
-                    .padding(horizontal = PenguinDSSpacing.sm, vertical = PenguinDSSpacing.xs),
-            )
-        }
-
         if (started && !isLoading && loadError == null &&
-            (micStatusCode == 2 || micStatusCode == 3 || micStatusCode == 4 || micPermissionMissing || diagStatus.isRecording)
+            (micPermissionMissing || micStatusCode == 4)
         ) {
             Column(
                 modifier = Modifier
@@ -1233,84 +983,43 @@ fun EmulatorScreen(
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (diagStatus.isRecording) {
-                    Row(
-                        modifier = Modifier
-                            .background(Color.Black.copy(alpha = 0.72f), PenguinDSChipShape)
-                            .padding(horizontal = PenguinDSSpacing.sm, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .background(Color(0xFFEF4444), CircleShape),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.diag_indicator_active),
-                            color = Color.White,
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                    }
-                }
-                if (micStatusCode == 2 || micStatusCode == 3) {
-                    Row(
-                        modifier = Modifier
-                            .background(Color.Black.copy(alpha = 0.72f), PenguinDSChipShape)
-                            .padding(horizontal = PenguinDSSpacing.sm, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .background(Color(0xFF22C55E), CircleShape),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.mic_indicator_active),
-                            color = Color.White,
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                    }
-                } else if (micPermissionMissing || micStatusCode == 4) {
-                    Row(
-                        modifier = Modifier
-                            .background(Color.Black.copy(alpha = 0.80f), PenguinDSChipShape)
-                            .padding(horizontal = PenguinDSSpacing.sm, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = stringResource(
-                                if (micPermissionMissing) R.string.mic_indicator_permission_needed
-                                else R.string.mic_indicator_fallback_error,
-                            ),
-                            color = Color(0xFFFBBF24),
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                        if (micPermissionMissing) {
-                            TextButton(
-                                onClick = {
-                                    if (micPermissionPermanentlyDenied) {
-                                        runCatching {
-                                            context.startActivity(
-                                                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                                    data = android.net.Uri.fromParts("package", context.packageName, null)
-                                                },
-                                            )
-                                        }
-                                    } else {
-                                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                Row(
+                    modifier = Modifier
+                        .background(Color.Black.copy(alpha = 0.80f), PenguinDSChipShape)
+                        .padding(horizontal = PenguinDSSpacing.sm, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(
+                            if (micPermissionMissing) R.string.mic_indicator_permission_needed
+                            else R.string.mic_indicator_fallback_error,
+                        ),
+                        color = Color(0xFFFBBF24),
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                    if (micPermissionMissing) {
+                        TextButton(
+                            onClick = {
+                                if (micPermissionPermanentlyDenied) {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                                data = android.net.Uri.fromParts("package", context.packageName, null)
+                                            },
+                                        )
                                     }
-                                },
-                            ) {
-                                Text(
-                                    text = stringResource(
-                                        if (micPermissionPermanentlyDenied) R.string.mic_action_open_settings
-                                        else R.string.mic_action_grant,
-                                    ),
-                                    style = MaterialTheme.typography.labelSmall,
-                                )
-                            }
+                                } else {
+                                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            },
+                        ) {
+                            Text(
+                                text = stringResource(
+                                    if (micPermissionPermanentlyDenied) R.string.mic_action_open_settings
+                                    else R.string.mic_action_grant,
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                            )
                         }
                     }
                 }

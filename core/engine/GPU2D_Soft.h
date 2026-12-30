@@ -63,6 +63,9 @@ private:
     u16 SpriteMinX[4] {};
     u16 SpriteMaxX[4] {};
     bool WindowChecksActive = false;
+    bool NeedSecondLayer = true;
+    bool OBJLineDirty = true;
+    bool OBJWindowDirty = true;
 
     u8* CurBGXMosaicTable;
     array2d<u8, 16, 256> MosaicTable = []() constexpr
@@ -89,17 +92,36 @@ private:
     void DrawScanline_BGOBJ(u32 line, u32* dst);
 
     static void DrawPixel(u32* dst, u16 color, u32 flag);
+    template<bool needSecond>
+    static inline void DrawPixelPre(u32* dst, u32 rgb6, u32 flag) noexcept
+    {
+        if constexpr (needSecond)
+            *(dst + 256) = *dst;
+        *dst = rgb6 | flag;
+    }
+    template<bool needSecond>
+    static inline void DrawPixel15(u32* dst, u16 color, u32 flag) noexcept
+    {
+        if constexpr (needSecond)
+            *(dst + 256) = *dst;
+        const u32 r = (color & 0x001Fu) << 1;
+        const u32 g = ((color & 0x03E0u) >> 4) | ((color & 0x8000u) >> 15);
+        const u32 b = (color & 0x7C00u) >> 9;
+        *dst = r | (g << 8) | (b << 16) | flag;
+    }
 
     void DrawBG_3D();
     template<bool mosaic> void DrawBG_Text(u32 line, u32 bgnum);
-    template<bool mosaic, bool windows> void DrawBG_TextImpl(u32 line, u32 bgnum);
+    template<bool mosaic, bool windows, bool needSecond> void DrawBG_TextImpl(u32 line, u32 bgnum);
     template<bool mosaic> void DrawBG_Affine(u32 line, u32 bgnum);
+    template<bool mosaic, bool windows, bool needSecond> void DrawBG_AffineImpl(u32 line, u32 bgnum);
     template<bool mosaic> void DrawBG_Extended(u32 line, u32 bgnum);
+    template<bool mosaic, bool windows, bool needSecond> void DrawBG_ExtendedImpl(u32 line, u32 bgnum);
     template<bool mosaic> void DrawBG_Large(u32 line);
 
     void ApplySpriteMosaicX();
     void InterleaveSprites(u32 prio);
-    template<bool windows> void InterleaveSpritesImpl(u32 prio);
+    template<bool windows, bool needSecond> void InterleaveSpritesImpl(u32 prio);
     template<bool window> void DrawSpritePixel(int color, u32 pixelattr, s32 xpos);
     template<bool window> void DrawSprite_Rotscale(u32 num, u32 boundwidth, u32 boundheight, u32 width, u32 height, s32 xpos, s32 ypos);
     template<bool window> void DrawSprite_Normal(u32 num, u32 width, u32 height, s32 xpos, s32 ypos);

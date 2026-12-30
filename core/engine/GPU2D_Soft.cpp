@@ -43,6 +43,8 @@ void SoftRenderer2D::Reset()
     memset(OBJWindow, 0, sizeof(OBJWindow));
 
     NumSprites = 0;
+    OBJLineDirty = true;
+    OBJWindowDirty = true;
 }
 
 u32 SoftRenderer2D::ColorComposite(int i, u32 val1, u32 val2) const
@@ -126,17 +128,28 @@ void SoftRenderer2D::DrawScanline(u32 line)
         // if this 2D unit is disabled in POWCNT, the output is a fixed color
         // (black for unit A, white for unit B)
         u32 fillcolor = (GPU2D.Num == 0) ? 0xFF000000 : 0xFF3F3F3F;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+        const uint32x4_t fill = vdupq_n_u32(fillcolor);
+        for (int i = 0; i < 256; i += 4)
+            vst1q_u32(&dst[i], fill);
+#else
         for (int i = 0; i < 256; i++)
             dst[i] = fillcolor;
+#endif
 
         return;
     }
 
     if (GPU2D.ForcedBlank)
     {
-        // forced blank
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+        const uint32x4_t white = vdupq_n_u32(0xFF3F3F3Fu);
+        for (int i = 0; i < 256; i += 4)
+            vst1q_u32(&dst[i], white);
+#else
         for (int i = 0; i < 256; i++)
             dst[i] = 0xFF3F3F3F;
+#endif
 
         return;
     }
@@ -308,33 +321,31 @@ void SoftRenderer2D::DrawScanlineBGMode7(u32 line)
 
 void SoftRenderer2D::DrawScanline_BGOBJ(u32 line, u32* dst)
 {
-    u64 backdrop;
-    if (GPU2D.Num)
-        backdrop = *(u16*)&GPU.Palette[0x400];
-    else
-        backdrop = *(u16*)&GPU.Palette[0];
+    const u32 blendCnt = GPU2D.BlendCnt;
+    const bool hasTarget2 = (blendCnt & 0x3F00u) != 0;
+    NeedSecondLayer = hasTarget2;
 
+    const u32 backdrop32 = GPU.PaletteRGB6[GPU2D.Num ? 512 : 0] | 0x20000000u;
     {
-        u8 r = (backdrop & 0x001F) << 1;
-        u8 g = ((backdrop & 0x03E0) >> 4) | ((backdrop & 0x8000) >> 15);
-        u8 b = (backdrop & 0x7C00) >> 9;
-
-        const u32 backdrop32 = r | (g << 8) | (b << 16) | 0x20000000;
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
         const uint32x4_t bdVec = vdupq_n_u32(backdrop32);
-        const uint32x4_t zeroVec = vdupq_n_u32(0u);
         for (int i = 0; i < 256; i += 4)
             vst1q_u32(&BGOBJLine[i], bdVec);
-        for (int i = 256; i < 512; i += 4)
-            vst1q_u32(&BGOBJLine[i], zeroVec);
+        if (hasTarget2)
+        {
+            const uint32x4_t zeroVec = vdupq_n_u32(0u);
+            for (int i = 256; i < 512; i += 4)
+                vst1q_u32(&BGOBJLine[i], zeroVec);
+        }
 #else
-        backdrop = backdrop32;
-        backdrop |= (backdrop << 32);
-
+        const u64 backdrop64 = static_cast<u64>(backdrop32) | (static_cast<u64>(backdrop32) << 32);
         for (int i = 0; i < 256; i+=2)
-            *(u64*)&BGOBJLine[i] = backdrop;
-        for (int i = 256; i < 512; i+=2)
-            *(u64*)&BGOBJLine[i] = 0;
+            *(u64*)&BGOBJLine[i] = backdrop64;
+        if (hasTarget2)
+        {
+            for (int i = 256; i < 512; i+=2)
+                *(u64*)&BGOBJLine[i] = 0;
+        }
 #endif
     }
 
@@ -360,13 +371,128 @@ void SoftRenderer2D::DrawScanline_BGOBJ(u32 line, u32* dst)
     }
 
     // color special effects
-    if (GPU2D.BlendCnt == 0)
+    const u32 blendMode = (blendCnt >> 6) & 0x3u;
+    const bool blendNoOp = (blendCnt == 0) ||
+        (!hasTarget2 && (blendMode == 0 || blendMode == 1 ||
+            ((blendMode == 2 || blendMode == 3) && GPU2D.EVY == 0)));
+    if (blendNoOp)
     {
-        // No blending/brightness effects enabled: ColorComposite() always returns val1.
+        // No blending/brightness effects can trigger on any pixel.
         memcpy(dst, BGOBJLine, 256 * sizeof(u32));
     }
     else
     {
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+        if (!hasTarget2 && (blendMode == 2 || blendMode == 3))
+        {
+            const u32 factor = GPU2D.EVY;
+            const uint32x4_t alphaFF = vdupq_n_u32(0xFF000000u);
+            const uint32x4_t vTarget1 = vdupq_n_u32(blendCnt & 0x3Fu);
+            const uint32x4_t vBit80 = vdupq_n_u32(0x80u);
+            const uint32x4_t vBit40 = vdupq_n_u32(0x40u);
+            const uint32x4_t vBit10 = vdupq_n_u32(0x10u);
+            const uint32x4_t vBit01 = vdupq_n_u32(0x01u);
+            const uint32x4_t vBit20 = vdupq_n_u32(0x20u);
+            if (factor >= 16)
+            {
+                const uint32x4_t solid = vdupq_n_u32(blendMode == 2 ? 0xFF3F3F3Fu : 0xFF000000u);
+                for (int i = 0; i < 256; i += 4)
+                {
+                    const uint32x4_t v1 = vld1q_u32(&BGOBJLine[i]);
+                    const uint32x4_t flag1 = vshrq_n_u32(v1, 24);
+                    const uint32x4_t isSpr = vtstq_u32(flag1, vBit80);
+                    const uint32x4_t is3d = vtstq_u32(flag1, vBit40);
+                    const uint32x4_t mapped = vbslq_u32(isSpr, vBit10, vbslq_u32(is3d, vBit01, flag1));
+                    const uint32x4_t hitTarget = vtstq_u32(mapped, vTarget1);
+                    if (!WindowChecksActive)
+                    {
+                        vst1q_u32(&dst[i], vbslq_u32(hitTarget, solid, v1));
+                    }
+                    else
+                    {
+                        const uint32_t w4 = WindowMask[i] | (static_cast<uint32_t>(WindowMask[i + 1]) << 8)
+                            | (static_cast<uint32_t>(WindowMask[i + 2]) << 16) | (static_cast<uint32_t>(WindowMask[i + 3]) << 24);
+                        const uint32x4_t wvec = vmovl_u16(vget_low_u16(vmovl_u8(vreinterpret_u8_u32(vdup_n_u32(w4)))));
+                        vst1q_u32(&dst[i], vbslq_u32(vandq_u32(hitTarget, vtstq_u32(wvec, vBit20)), solid, v1));
+                    }
+                }
+            }
+            else
+            {
+                const uint32x4_t maskRB = vdupq_n_u32(0x003F003Fu);
+                const uint32x4_t maskG = vdupq_n_u32(0x00003F00u);
+                const uint32x4_t biasRB = vdupq_n_u32(blendMode == 2 ? 0x00080008u : 0x00070007u);
+                const uint32x4_t biasG = vdupq_n_u32(blendMode == 2 ? 0x00000800u : 0x00000700u);
+                for (int i = 0; i < 256; i += 4)
+                {
+                    const uint32x4_t v1 = vld1q_u32(&BGOBJLine[i]);
+                    const uint32x4_t rb = vandq_u32(v1, maskRB);
+                    const uint32x4_t g = vandq_u32(v1, maskG);
+                    uint32x4_t eff;
+                    if (blendMode == 2)
+                    {
+                        const uint32x4_t drb = vandq_u32(vshrq_n_u32(vaddq_u32(vmulq_n_u32(vsubq_u32(maskRB, rb), factor), biasRB), 4), maskRB);
+                        const uint32x4_t dg = vandq_u32(vshrq_n_u32(vaddq_u32(vmulq_n_u32(vsubq_u32(maskG, g), factor), biasG), 4), maskG);
+                        eff = vorrq_u32(vorrq_u32(vaddq_u32(rb, drb), vaddq_u32(g, dg)), alphaFF);
+                    }
+                    else
+                    {
+                        const uint32x4_t drb = vandq_u32(vshrq_n_u32(vaddq_u32(vmulq_n_u32(rb, factor), biasRB), 4), maskRB);
+                        const uint32x4_t dg = vandq_u32(vshrq_n_u32(vaddq_u32(vmulq_n_u32(g, factor), biasG), 4), maskG);
+                        eff = vorrq_u32(vorrq_u32(vsubq_u32(rb, drb), vsubq_u32(g, dg)), alphaFF);
+                    }
+                    const uint32x4_t flag1 = vshrq_n_u32(v1, 24);
+                    const uint32x4_t isSpr = vtstq_u32(flag1, vBit80);
+                    const uint32x4_t is3d = vtstq_u32(flag1, vBit40);
+                    const uint32x4_t mapped = vbslq_u32(isSpr, vBit10, vbslq_u32(is3d, vBit01, flag1));
+                    const uint32x4_t hitTarget = vtstq_u32(mapped, vTarget1);
+                    if (!WindowChecksActive)
+                    {
+                        vst1q_u32(&dst[i], vbslq_u32(hitTarget, eff, v1));
+                    }
+                    else
+                    {
+                        const uint32_t w4 = WindowMask[i] | (static_cast<uint32_t>(WindowMask[i + 1]) << 8)
+                            | (static_cast<uint32_t>(WindowMask[i + 2]) << 16) | (static_cast<uint32_t>(WindowMask[i + 3]) << 24);
+                        const uint32x4_t wvec = vmovl_u16(vget_low_u16(vmovl_u8(vreinterpret_u8_u32(vdup_n_u32(w4)))));
+                        const uint32x4_t apply = vandq_u32(hitTarget, vtstq_u32(wvec, vBit20));
+                        vst1q_u32(&dst[i], vbslq_u32(apply, eff, v1));
+                    }
+                }
+            }
+            return;
+        }
+
+        u32 activeTopMask = (blendCnt & 0x3Fu);
+        if (hasTarget2 || (blendCnt & 0x11u) != 0)
+            activeTopMask |= 0xC0u;
+        const uint32x4_t activeFlag = vdupq_n_u32(activeTopMask << 24);
+        for (int i = 0; i < 256; i += 8)
+        {
+            const uint32x4_t v0 = vld1q_u32(&BGOBJLine[i]);
+            const uint32x4_t v1 = vld1q_u32(&BGOBJLine[i + 4]);
+            const uint32x4_t hit = vandq_u32(vorrq_u32(v0, v1), activeFlag);
+#if defined(__aarch64__)
+            if (vmaxvq_u32(hit) == 0)
+            {
+                vst1q_u32(&dst[i], v0);
+                vst1q_u32(&dst[i + 4], v1);
+                continue;
+            }
+#else
+            uint32x2_t pair = vorr_u32(vget_low_u32(hit), vget_high_u32(hit));
+            pair = vpmax_u32(pair, pair);
+            if (vget_lane_u32(pair, 0) == 0)
+            {
+                vst1q_u32(&dst[i], v0);
+                vst1q_u32(&dst[i + 4], v1);
+                continue;
+            }
+#endif
+            for (int k = i; k < i + 8; ++k)
+                dst[k] = ColorComposite(k, BGOBJLine[k], BGOBJLine[256 + k]);
+        }
+#else
         for (int i = 0; i < 256; i++)
         {
             u32 val1 = BGOBJLine[i];
@@ -374,6 +500,7 @@ void SoftRenderer2D::DrawScanline_BGOBJ(u32 line, u32* dst)
 
             dst[i] = ColorComposite(i, val1, val2);
         }
+#endif
     }
 }
 
@@ -391,6 +518,7 @@ void SoftRenderer2D::DrawPixel(u32* dst, u16 color, u32 flag)
 void SoftRenderer2D::DrawBG_3D()
 {
     const u32* src3d = Parent.Output3D;
+    const bool needSecond = NeedSecondLayer;
     if (!WindowChecksActive)
     {
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
@@ -412,8 +540,11 @@ void SoftRenderer2D::DrawBG_3D()
 
             uint32x4_t nz = vtstq_u32(c, alphaMask);
             uint32x4_t bg = vld1q_u32(&BGOBJLine[i]);
-            uint32x4_t oldBot = vld1q_u32(&BGOBJLine[i + 256]);
-            vst1q_u32(&BGOBJLine[i + 256], vbslq_u32(nz, bg, oldBot));
+            if (needSecond)
+            {
+                uint32x4_t oldBot = vld1q_u32(&BGOBJLine[i + 256]);
+                vst1q_u32(&BGOBJLine[i + 256], vbslq_u32(nz, bg, oldBot));
+            }
             vst1q_u32(&BGOBJLine[i], vbslq_u32(nz, vorrq_u32(c, flag3D), bg));
         }
         return;
@@ -423,7 +554,7 @@ void SoftRenderer2D::DrawBG_3D()
             u32 c = src3d[i];
             if ((c >> 24) == 0) continue;
 
-            BGOBJLine[i+256] = BGOBJLine[i];
+            if (needSecond) BGOBJLine[i+256] = BGOBJLine[i];
             BGOBJLine[i] = c | 0x40000000;
         }
         return;
@@ -436,7 +567,7 @@ void SoftRenderer2D::DrawBG_3D()
         if ((c >> 24) == 0) continue;
         if (!(WindowMask[i] & 0x01)) continue;
 
-        BGOBJLine[i+256] = BGOBJLine[i];
+        if (needSecond) BGOBJLine[i+256] = BGOBJLine[i];
         BGOBJLine[i] = c | 0x40000000;
     }
 }
@@ -445,12 +576,18 @@ template<bool mosaic>
 void SoftRenderer2D::DrawBG_Text(u32 line, u32 bgnum)
 {
     if (WindowChecksActive)
-        DrawBG_TextImpl<mosaic, true>(line, bgnum);
+    {
+        if (NeedSecondLayer) DrawBG_TextImpl<mosaic, true, true>(line, bgnum);
+        else                 DrawBG_TextImpl<mosaic, true, false>(line, bgnum);
+    }
     else
-        DrawBG_TextImpl<mosaic, false>(line, bgnum);
+    {
+        if (NeedSecondLayer) DrawBG_TextImpl<mosaic, false, true>(line, bgnum);
+        else                 DrawBG_TextImpl<mosaic, false, false>(line, bgnum);
+    }
 }
 
-template<bool mosaic, bool windows>
+template<bool mosaic, bool windows, bool needSecond>
 void SoftRenderer2D::DrawBG_TextImpl(u32 line, u32 bgnum)
 {
     // workaround for backgrounds missing on aarch64 with lto build
@@ -459,7 +596,7 @@ void SoftRenderer2D::DrawBG_TextImpl(u32 line, u32 bgnum)
     u16 bgcnt = GPU2D.BGCnt[bgnum];
 
     u32 tilesetaddr, tilemapaddr;
-    u16* pal;
+    const u32* pal6;
     u32 extpal, extpalslot;
 
     u16 xoff = GPU2D.BGXPos[bgnum];
@@ -483,14 +620,14 @@ void SoftRenderer2D::DrawBG_TextImpl(u32 line, u32 bgnum)
         tilesetaddr = ((bgcnt & 0x003C) << 12);
         tilemapaddr = ((bgcnt & 0x1F00) << 3);
 
-        pal = (u16*)&GPU.Palette[0x400];
+        pal6 = &GPU.PaletteRGB6[512];
     }
     else
     {
         tilesetaddr = ((GPU2D.DispCnt & 0x07000000) >> 8) + ((bgcnt & 0x003C) << 12);
         tilemapaddr = ((GPU2D.DispCnt & 0x38000000) >> 11) + ((bgcnt & 0x1F00) << 3);
 
-        pal = (u16*)&GPU.Palette[0];
+        pal6 = &GPU.PaletteRGB6[0];
     }
 
     // adjust Y position in tilemap
@@ -509,8 +646,6 @@ void SoftRenderer2D::DrawBG_TextImpl(u32 line, u32 bgnum)
 
     if constexpr (!mosaic)
     {
-        // Tile-based path: a tilemap entry is fetched once per 8 pixels instead of
-        // checking for tile boundaries and recomputing the tile address per pixel.
         if (bgcnt & (1<<7))
         {
             // 256-color
@@ -519,28 +654,87 @@ void SoftRenderer2D::DrawBG_TextImpl(u32 line, u32 bgnum)
             while (i < 256)
             {
                 u16 curtile = *(u16*)&bgvram[(tilemapaddr + ((xpos & 0xF8) >> 2) + ((xpos & widexmask) << 3)) & bgvrammask];
-
-                u16* curpal;
-                if (extpal) curpal = GPU2D.GetBGExtPal(extpalslot, curtile>>12);
-                else        curpal = pal;
-
                 u32 pixelsaddr = tilesetaddr + ((curtile & 0x03FF) << 6)
                                  + (((curtile & (1<<11)) ? (7-yrow) : yrow) << 3);
-                bool xflip = (curtile & (1<<10)) != 0;
-
                 u32 count = 8 - (xpos & 7);
                 if (count > (u32)(256 - i)) count = (u32)(256 - i);
 
-                for (u32 k = 0; k < count; k++, i++, xpos++)
+                const u8* rowPtr = &bgvram[pixelsaddr & bgvrammask];
+                if (count == 8)
                 {
-                    if constexpr (windows)
+                    u64 rowWord;
+                    memcpy(&rowWord, rowPtr, sizeof(rowWord));
+                    if (rowWord == 0)
                     {
-                        if (!(WindowMask[i] & bgbit)) continue;
+                        i += 8;
+                        xpos += 8;
+                        continue;
                     }
-                    u32 tilexoff = xflip ? (7 - (xpos & 7)) : (xpos & 7);
-                    u8 color = bgvram[(pixelsaddr + tilexoff) & bgvrammask];
-                    if (color)
-                        DrawPixel(&BGOBJLine[i], curpal[color], bgflag);
+
+                    if constexpr (!windows)
+                    {
+                        const bool xflip = (curtile & (1<<10)) != 0;
+                        u32* out = &BGOBJLine[i];
+                        if (!extpal)
+                        {
+                            if (!xflip)
+                            {
+                                if (rowPtr[0]) DrawPixelPre<needSecond>(out + 0, pal6[rowPtr[0]], bgflag);
+                                if (rowPtr[1]) DrawPixelPre<needSecond>(out + 1, pal6[rowPtr[1]], bgflag);
+                                if (rowPtr[2]) DrawPixelPre<needSecond>(out + 2, pal6[rowPtr[2]], bgflag);
+                                if (rowPtr[3]) DrawPixelPre<needSecond>(out + 3, pal6[rowPtr[3]], bgflag);
+                                if (rowPtr[4]) DrawPixelPre<needSecond>(out + 4, pal6[rowPtr[4]], bgflag);
+                                if (rowPtr[5]) DrawPixelPre<needSecond>(out + 5, pal6[rowPtr[5]], bgflag);
+                                if (rowPtr[6]) DrawPixelPre<needSecond>(out + 6, pal6[rowPtr[6]], bgflag);
+                                if (rowPtr[7]) DrawPixelPre<needSecond>(out + 7, pal6[rowPtr[7]], bgflag);
+                            }
+                            else
+                            {
+                                if (rowPtr[7]) DrawPixelPre<needSecond>(out + 0, pal6[rowPtr[7]], bgflag);
+                                if (rowPtr[6]) DrawPixelPre<needSecond>(out + 1, pal6[rowPtr[6]], bgflag);
+                                if (rowPtr[5]) DrawPixelPre<needSecond>(out + 2, pal6[rowPtr[5]], bgflag);
+                                if (rowPtr[4]) DrawPixelPre<needSecond>(out + 3, pal6[rowPtr[4]], bgflag);
+                                if (rowPtr[3]) DrawPixelPre<needSecond>(out + 4, pal6[rowPtr[3]], bgflag);
+                                if (rowPtr[2]) DrawPixelPre<needSecond>(out + 5, pal6[rowPtr[2]], bgflag);
+                                if (rowPtr[1]) DrawPixelPre<needSecond>(out + 6, pal6[rowPtr[1]], bgflag);
+                                if (rowPtr[0]) DrawPixelPre<needSecond>(out + 7, pal6[rowPtr[0]], bgflag);
+                            }
+                            i += 8;
+                            xpos += 8;
+                            continue;
+                        }
+                    }
+                }
+
+                const bool xflip = (curtile & (1<<10)) != 0;
+                if (!extpal)
+                {
+                    for (u32 k = 0; k < count; k++, i++, xpos++)
+                    {
+                        if constexpr (windows)
+                        {
+                            if (!(WindowMask[i] & bgbit)) continue;
+                        }
+                        u32 tilexoff = xflip ? (7 - (xpos & 7)) : (xpos & 7);
+                        u8 color = rowPtr[tilexoff];
+                        if (color)
+                            DrawPixelPre<needSecond>(&BGOBJLine[i], pal6[color], bgflag);
+                    }
+                }
+                else
+                {
+                    u16* curpal = GPU2D.GetBGExtPal(extpalslot, curtile>>12);
+                    for (u32 k = 0; k < count; k++, i++, xpos++)
+                    {
+                        if constexpr (windows)
+                        {
+                            if (!(WindowMask[i] & bgbit)) continue;
+                        }
+                        u32 tilexoff = xflip ? (7 - (xpos & 7)) : (xpos & 7);
+                        u8 color = rowPtr[tilexoff];
+                        if (color)
+                            DrawPixel15<needSecond>(&BGOBJLine[i], curpal[color], bgflag);
+                    }
                 }
             }
         }
@@ -552,14 +746,56 @@ void SoftRenderer2D::DrawBG_TextImpl(u32 line, u32 bgnum)
             while (i < 256)
             {
                 u16 curtile = *(u16*)&bgvram[(tilemapaddr + ((xpos & 0xF8) >> 2) + ((xpos & widexmask) << 3)) & bgvrammask];
-                u16* curpal = pal + ((curtile & 0xF000) >> 8);
+                const u32* curpal6 = pal6 + ((curtile & 0xF000) >> 8);
                 u32 pixelsaddr = tilesetaddr + ((curtile & 0x03FF) << 5)
                                  + (((curtile & (1<<11)) ? (7-yrow) : yrow) << 2);
-                bool xflip = (curtile & (1<<10)) != 0;
-
                 u32 count = 8 - (xpos & 7);
                 if (count > (u32)(256 - i)) count = (u32)(256 - i);
 
+                const u8* rowPtr = &bgvram[pixelsaddr & bgvrammask];
+                if (count == 8)
+                {
+                    u32 rowWord;
+                    memcpy(&rowWord, rowPtr, sizeof(rowWord));
+                    if (rowWord == 0)
+                    {
+                        i += 8;
+                        xpos += 8;
+                        continue;
+                    }
+
+                    if constexpr (!windows)
+                    {
+                        u32* out = &BGOBJLine[i];
+                        if (!(curtile & (1<<10)))
+                        {
+                            if (rowWord & 0x0000000Fu) DrawPixelPre<needSecond>(out + 0, curpal6[(rowWord      ) & 0xFu], bgflag);
+                            if (rowWord & 0x000000F0u) DrawPixelPre<needSecond>(out + 1, curpal6[(rowWord >>  4) & 0xFu], bgflag);
+                            if (rowWord & 0x00000F00u) DrawPixelPre<needSecond>(out + 2, curpal6[(rowWord >>  8) & 0xFu], bgflag);
+                            if (rowWord & 0x0000F000u) DrawPixelPre<needSecond>(out + 3, curpal6[(rowWord >> 12) & 0xFu], bgflag);
+                            if (rowWord & 0x000F0000u) DrawPixelPre<needSecond>(out + 4, curpal6[(rowWord >> 16) & 0xFu], bgflag);
+                            if (rowWord & 0x00F00000u) DrawPixelPre<needSecond>(out + 5, curpal6[(rowWord >> 20) & 0xFu], bgflag);
+                            if (rowWord & 0x0F000000u) DrawPixelPre<needSecond>(out + 6, curpal6[(rowWord >> 24) & 0xFu], bgflag);
+                            if (rowWord & 0xF0000000u) DrawPixelPre<needSecond>(out + 7, curpal6[(rowWord >> 28)       ], bgflag);
+                        }
+                        else
+                        {
+                            if (rowWord & 0xF0000000u) DrawPixelPre<needSecond>(out + 0, curpal6[(rowWord >> 28)       ], bgflag);
+                            if (rowWord & 0x0F000000u) DrawPixelPre<needSecond>(out + 1, curpal6[(rowWord >> 24) & 0xFu], bgflag);
+                            if (rowWord & 0x00F00000u) DrawPixelPre<needSecond>(out + 2, curpal6[(rowWord >> 20) & 0xFu], bgflag);
+                            if (rowWord & 0x000F0000u) DrawPixelPre<needSecond>(out + 3, curpal6[(rowWord >> 16) & 0xFu], bgflag);
+                            if (rowWord & 0x0000F000u) DrawPixelPre<needSecond>(out + 4, curpal6[(rowWord >> 12) & 0xFu], bgflag);
+                            if (rowWord & 0x00000F00u) DrawPixelPre<needSecond>(out + 5, curpal6[(rowWord >>  8) & 0xFu], bgflag);
+                            if (rowWord & 0x000000F0u) DrawPixelPre<needSecond>(out + 6, curpal6[(rowWord >>  4) & 0xFu], bgflag);
+                            if (rowWord & 0x0000000Fu) DrawPixelPre<needSecond>(out + 7, curpal6[(rowWord      ) & 0xFu], bgflag);
+                        }
+                        i += 8;
+                        xpos += 8;
+                        continue;
+                    }
+                }
+
+                const bool xflip = (curtile & (1<<10)) != 0;
                 for (u32 k = 0; k < count; k++, i++, xpos++)
                 {
                     if constexpr (windows)
@@ -567,10 +803,10 @@ void SoftRenderer2D::DrawBG_TextImpl(u32 line, u32 bgnum)
                         if (!(WindowMask[i] & bgbit)) continue;
                     }
                     u32 tilexoff = xflip ? (7 - (xpos & 7)) : (xpos & 7);
-                    u8 color = bgvram[(pixelsaddr + (tilexoff >> 1)) & bgvrammask];
+                    u8 color = rowPtr[tilexoff >> 1];
                     color = (tilexoff & 1) ? (color >> 4) : (color & 0x0F);
                     if (color)
-                        DrawPixel(&BGOBJLine[i], curpal[color], bgflag);
+                        DrawPixelPre<needSecond>(&BGOBJLine[i], curpal6[color], bgflag);
                 }
             }
         }
@@ -579,6 +815,7 @@ void SoftRenderer2D::DrawBG_TextImpl(u32 line, u32 bgnum)
     {
         u16 curtile = 0;
         u16* curpal = nullptr;
+        const u32* curpal6 = nullptr;
         u32 pixelsaddr = 0;
         u8 color;
         u32 lastxpos = xoff;
@@ -588,7 +825,7 @@ void SoftRenderer2D::DrawBG_TextImpl(u32 line, u32 bgnum)
             // 256-color (mosaic)
             curtile = *(u16*)&bgvram[(tilemapaddr + ((xoff & 0xF8) >> 2) + ((xoff & widexmask) << 3)) & bgvrammask];
             if (extpal) curpal = GPU2D.GetBGExtPal(extpalslot, curtile>>12);
-            else        curpal = pal;
+            else        curpal6 = pal6;
             pixelsaddr = tilesetaddr + ((curtile & 0x03FF) << 6)
                                      + (((curtile & (1<<11)) ? (7-yrow) : yrow) << 3);
 
@@ -600,7 +837,7 @@ void SoftRenderer2D::DrawBG_TextImpl(u32 line, u32 bgnum)
                 {
                     curtile = *(u16*)&bgvram[(tilemapaddr + ((xpos & 0xF8) >> 2) + ((xpos & widexmask) << 3)) & bgvrammask];
                     if (extpal) curpal = GPU2D.GetBGExtPal(extpalslot, curtile>>12);
-                    else        curpal = pal;
+                    else        curpal6 = pal6;
                     pixelsaddr = tilesetaddr + ((curtile & 0x03FF) << 6)
                                              + (((curtile & (1<<11)) ? (7-yrow) : yrow) << 3);
                     lastxpos = xpos;
@@ -611,7 +848,10 @@ void SoftRenderer2D::DrawBG_TextImpl(u32 line, u32 bgnum)
                     u32 tilexoff = (curtile & (1<<10)) ? (7-(xpos&0x7)) : (xpos&0x7);
                     color = bgvram[(pixelsaddr + tilexoff) & bgvrammask];
                     if (color)
-                        DrawPixel(&BGOBJLine[i], curpal[color], bgflag);
+                    {
+                        if (extpal) DrawPixel15<needSecond>(&BGOBJLine[i], curpal[color], bgflag);
+                        else        DrawPixelPre<needSecond>(&BGOBJLine[i], curpal6[color], bgflag);
+                    }
                 }
 
                 xoff++;
@@ -621,7 +861,7 @@ void SoftRenderer2D::DrawBG_TextImpl(u32 line, u32 bgnum)
         {
             // 16-color (mosaic)
             curtile = *(u16*)&bgvram[((tilemapaddr + ((xoff & 0xF8) >> 2) + ((xoff & widexmask) << 3))) & bgvrammask];
-            curpal = pal + ((curtile & 0xF000) >> 8);
+            curpal6 = pal6 + ((curtile & 0xF000) >> 8);
             pixelsaddr = tilesetaddr + ((curtile & 0x03FF) << 5)
                                      + (((curtile & (1<<11)) ? (7-yrow) : yrow) << 2);
 
@@ -632,7 +872,7 @@ void SoftRenderer2D::DrawBG_TextImpl(u32 line, u32 bgnum)
                 if ((xpos >> 3) != (lastxpos >> 3))
                 {
                     curtile = *(u16*)&bgvram[(tilemapaddr + ((xpos & 0xF8) >> 2) + ((xpos & widexmask) << 3)) & bgvrammask];
-                    curpal = pal + ((curtile & 0xF000) >> 8);
+                    curpal6 = pal6 + ((curtile & 0xF000) >> 8);
                     pixelsaddr = tilesetaddr + ((curtile & 0x03FF) << 5)
                                              + (((curtile & (1<<11)) ? (7-yrow) : yrow) << 2);
                     lastxpos = xpos;
@@ -644,7 +884,7 @@ void SoftRenderer2D::DrawBG_TextImpl(u32 line, u32 bgnum)
                     color = bgvram[(pixelsaddr + (tilexoff >> 1)) & bgvrammask];
                     color = (tilexoff & 1) ? (color >> 4) : (color & 0x0F);
                     if (color)
-                        DrawPixel(&BGOBJLine[i], curpal[color], bgflag);
+                        DrawPixelPre<needSecond>(&BGOBJLine[i], curpal6[color], bgflag);
                 }
 
                 xoff++;
@@ -653,13 +893,58 @@ void SoftRenderer2D::DrawBG_TextImpl(u32 line, u32 bgnum)
     }
 }
 
+static inline bool ClipBGAxis(s64 pos, s64 step, s64 limit, s64& lo, s64& hi) noexcept
+{
+    if (step == 0)
+        return pos >= 0 && pos < limit;
+    if (step > 0)
+    {
+        if (pos >= limit) return false;
+        if (pos < 0)
+        {
+            const s64 need = (-pos + step - 1) / step;
+            if (need > lo) lo = need;
+        }
+        const s64 maxExcl = (limit - pos + step - 1) / step;
+        if (maxExcl < hi) hi = maxExcl;
+    }
+    else
+    {
+        const s64 neg = -step;
+        if (pos < 0) return false;
+        if (pos >= limit)
+        {
+            const s64 need = (pos - (limit - 1) + neg - 1) / neg;
+            if (need > lo) lo = need;
+        }
+        const s64 maxExcl = (pos / neg) + 1;
+        if (maxExcl < hi) hi = maxExcl;
+    }
+    return lo < hi;
+}
+
 template<bool mosaic>
 void SoftRenderer2D::DrawBG_Affine(u32 line, u32 bgnum)
+{
+    if (WindowChecksActive)
+    {
+        if (NeedSecondLayer) DrawBG_AffineImpl<mosaic, true, true>(line, bgnum);
+        else                 DrawBG_AffineImpl<mosaic, true, false>(line, bgnum);
+    }
+    else
+    {
+        if (NeedSecondLayer) DrawBG_AffineImpl<mosaic, false, true>(line, bgnum);
+        else                 DrawBG_AffineImpl<mosaic, false, false>(line, bgnum);
+    }
+}
+
+template<bool mosaic, bool windows, bool needSecond>
+void SoftRenderer2D::DrawBG_AffineImpl(u32 line, u32 bgnum)
 {
     u16 bgcnt = GPU2D.BGCnt[bgnum];
 
     u32 tilesetaddr, tilemapaddr;
-    u16* pal;
+    const u32* pal6;
 
     u32 coordmask;
     u32 yshift;
@@ -671,9 +956,8 @@ void SoftRenderer2D::DrawBG_Affine(u32 line, u32 bgnum)
         case 3: coordmask = 0x3F800; yshift = 10; break;
     }
 
-    u32 overflowmask;
-    if (bgcnt & (1<<13)) overflowmask = 0;
-    else                 overflowmask = ~(coordmask | 0x7FF);
+    const bool wrap = (bgcnt & (1<<13)) != 0;
+    const u32 overflowmask = wrap ? 0u : ~(coordmask | 0x7FFu);
 
     s16 rotA = GPU2D.BGRotA[bgnum-2];
     s16 rotC = GPU2D.BGRotC[bgnum-2];
@@ -690,65 +974,109 @@ void SoftRenderer2D::DrawBG_Affine(u32 line, u32 bgnum)
         tilesetaddr = ((bgcnt & 0x003C) << 12);
         tilemapaddr = ((bgcnt & 0x1F00) << 3);
 
-        pal = (u16*)&GPU.Palette[0x400];
+        pal6 = &GPU.PaletteRGB6[512];
     }
     else
     {
         tilesetaddr = ((GPU2D.DispCnt & 0x07000000) >> 8) + ((bgcnt & 0x003C) << 12);
         tilemapaddr = ((GPU2D.DispCnt & 0x38000000) >> 11) + ((bgcnt & 0x1F00) << 3);
 
-        pal = (u16*)&GPU.Palette[0];
+        pal6 = &GPU.PaletteRGB6[0];
     }
 
-    u16 curtile;
-    u8 color;
-
     yshift -= 3;
+    const u32 bgflag = 0x01000000u << bgnum;
+    const u32 bgbit = 1u << bgnum;
 
-    for (int i = 0; i < 256; i++)
+    int iStart = 0;
+    int iEnd = 256;
+    if constexpr (!mosaic)
     {
-        if (WindowMask[i] & (1<<bgnum))
+        if (!wrap)
         {
-            s32 finalX, finalY;
-            if (mosaic)
-            {
-                int im = CurBGXMosaicTable[i];
-                finalX = rotX - (im * rotA);
-                finalY = rotY - (im * rotC);
-            }
-            else
-            {
-                finalX = rotX;
-                finalY = rotY;
-            }
-
-            if ((!((finalX|finalY) & overflowmask)))
-            {
-                curtile = bgvram[(tilemapaddr + ((((finalY & coordmask) >> 11) << yshift) + ((finalX & coordmask) >> 11))) & bgvrammask];
-
-                // draw pixel
-                u32 tilexoff = (finalX >> 8) & 0x7;
-                u32 tileyoff = (finalY >> 8) & 0x7;
-
-                color = bgvram[(tilesetaddr + (curtile << 6) + (tileyoff << 3) + tilexoff) & bgvrammask];
-
-                if (color)
-                    DrawPixel(&BGOBJLine[i], pal[color], 0x01000000<<bgnum);
-            }
+            const s64 limit = static_cast<s64>(coordmask) + 0x800;
+            s64 lo = 0, hi = 256;
+            if (!ClipBGAxis(rotX, rotA, limit, lo, hi) || !ClipBGAxis(rotY, rotC, limit, lo, hi))
+                return;
+            iStart = static_cast<int>(lo);
+            iEnd = static_cast<int>(hi);
+            rotX += static_cast<s32>(lo * rotA);
+            rotY += static_cast<s32>(lo * rotC);
         }
 
-        rotX += rotA;
-        rotY += rotC;
+        if (rotC == 0)
+        {
+            const u32 tilemapRow = tilemapaddr + (((rotY & coordmask) >> 11) << yshift);
+            const u32 tileyOff = ((rotY >> 8) & 0x7) << 3;
+            for (int i = iStart; i < iEnd; i++, rotX += rotA)
+            {
+                if constexpr (windows)
+                {
+                    if (!(WindowMask[i] & bgbit)) continue;
+                }
+                const u32 curtile = bgvram[(tilemapRow + ((rotX & coordmask) >> 11)) & bgvrammask];
+                const u32 tilexoff = (rotX >> 8) & 0x7;
+                const u8 color = bgvram[(tilesetaddr + (curtile << 6) + tileyOff + tilexoff) & bgvrammask];
+                if (color)
+                    DrawPixelPre<needSecond>(&BGOBJLine[i], pal6[color], bgflag);
+            }
+            return;
+        }
+    }
+
+    for (int i = iStart; i < iEnd; i++, rotX += rotA, rotY += rotC)
+    {
+        if constexpr (windows)
+        {
+            if (!(WindowMask[i] & bgbit)) continue;
+        }
+        s32 finalX, finalY;
+        if constexpr (mosaic)
+        {
+            int im = CurBGXMosaicTable[i];
+            finalX = rotX - (im * rotA);
+            finalY = rotY - (im * rotC);
+            if (((finalX | finalY) & overflowmask))
+                continue;
+        }
+        else
+        {
+            finalX = rotX;
+            finalY = rotY;
+        }
+
+        u16 curtile = bgvram[(tilemapaddr + ((((finalY & coordmask) >> 11) << yshift) + ((finalX & coordmask) >> 11))) & bgvrammask];
+        u32 tilexoff = (finalX >> 8) & 0x7;
+        u32 tileyoff = (finalY >> 8) & 0x7;
+        u8 color = bgvram[(tilesetaddr + (curtile << 6) + (tileyoff << 3) + tilexoff) & bgvrammask];
+
+        if (color)
+            DrawPixelPre<needSecond>(&BGOBJLine[i], pal6[color], bgflag);
     }
 }
 
 template<bool mosaic>
 void SoftRenderer2D::DrawBG_Extended(u32 line, u32 bgnum)
 {
+    if (WindowChecksActive)
+    {
+        if (NeedSecondLayer) DrawBG_ExtendedImpl<mosaic, true, true>(line, bgnum);
+        else                 DrawBG_ExtendedImpl<mosaic, true, false>(line, bgnum);
+    }
+    else
+    {
+        if (NeedSecondLayer) DrawBG_ExtendedImpl<mosaic, false, true>(line, bgnum);
+        else                 DrawBG_ExtendedImpl<mosaic, false, false>(line, bgnum);
+    }
+}
+
+template<bool mosaic, bool windows, bool needSecond>
+void SoftRenderer2D::DrawBG_ExtendedImpl(u32 line, u32 bgnum)
+{
     u16 bgcnt = GPU2D.BGCnt[bgnum];
 
     u32 tilesetaddr, tilemapaddr;
-    u16* pal;
+    const u32* pal6;
     u32 extpal;
 
     u8* bgvram;
@@ -763,10 +1091,12 @@ void SoftRenderer2D::DrawBG_Extended(u32 line, u32 bgnum)
     s32 rotX = GPU2D.BGXRefInternal[bgnum-2];
     s32 rotY = GPU2D.BGYRefInternal[bgnum-2];
 
+    const u32 bgflag = 0x01000000u << bgnum;
+    const u32 bgbit = 1u << bgnum;
+
     if (bgcnt & (1<<7))
     {
         // bitmap modes
-
         u32 xmask, ymask;
         u32 yshift;
         switch ((bgcnt >> 14) & 0x3)
@@ -777,100 +1107,161 @@ void SoftRenderer2D::DrawBG_Extended(u32 line, u32 bgnum)
             case 3: xmask = 0x1FFFF; ymask = 0x1FFFF; yshift = 9; break;
         }
 
-        u32 ofxmask, ofymask;
-        if (bgcnt & (1<<13))
-        {
-            ofxmask = 0;
-            ofymask = 0;
-        }
-        else
-        {
-            ofxmask = ~xmask;
-            ofymask = ~ymask;
-        }
+        const bool wrap = (bgcnt & (1<<13)) != 0;
+        const u32 ofxmask = wrap ? 0u : ~xmask;
+        const u32 ofymask = wrap ? 0u : ~ymask;
 
         tilemapaddr = ((bgcnt & 0x1F00) << 6);
+
+        int iStart = 0;
+        int iEnd = 256;
+        if constexpr (!mosaic)
+        {
+            if (!wrap)
+            {
+                s64 lo = 0, hi = 256;
+                if (!ClipBGAxis(rotX, rotA, static_cast<s64>(xmask) + 1, lo, hi)
+                    || !ClipBGAxis(rotY, rotC, static_cast<s64>(ymask) + 1, lo, hi))
+                    return;
+                iStart = static_cast<int>(lo);
+                iEnd = static_cast<int>(hi);
+                rotX += static_cast<s32>(lo * rotA);
+                rotY += static_cast<s32>(lo * rotC);
+            }
+        }
 
         if (bgcnt & (1<<2))
         {
             // direct color bitmap
-
-            u16 color;
-
-            for (int i = 0; i < 256; i++)
+            if constexpr (!mosaic)
             {
-                if (WindowMask[i] & (1<<bgnum))
+                if (rotC == 0)
                 {
-                    s32 finalX, finalY;
-                    if (mosaic)
+                    const u32 rowAddr = tilemapaddr + ((((rotY & ymask) >> 8) << yshift) << 1);
+                    if (rotA == 0x100 && !wrap)
                     {
-                        int im = CurBGXMosaicTable[i];
-                        finalX = rotX - (im * rotA);
-                        finalY = rotY - (im * rotC);
+                        u32 px = (rowAddr + (((rotX & xmask) >> 8) << 1)) & bgvrammask;
+                        for (int i = iStart; i < iEnd; i++, px = (px + 2) & bgvrammask)
+                        {
+                            if constexpr (windows)
+                            {
+                                if (!(WindowMask[i] & bgbit)) continue;
+                            }
+                            const u16 color = *(u16*)&bgvram[px];
+                            if (color & 0x8000)
+                                DrawPixel15<needSecond>(&BGOBJLine[i], color & 0x7FFF, bgflag);
+                        }
+                        return;
                     }
-                    else
+                    for (int i = iStart; i < iEnd; i++, rotX += rotA)
                     {
-                        finalX = rotX;
-                        finalY = rotY;
-                    }
-
-                    if (!(finalX & ofxmask) && !(finalY & ofymask))
-                    {
-                        color = *(u16*)&bgvram[(tilemapaddr + (((((finalY & ymask) >> 8) << yshift) + ((finalX & xmask) >> 8)) << 1)) & bgvrammask];
-
+                        if constexpr (windows)
+                        {
+                            if (!(WindowMask[i] & bgbit)) continue;
+                        }
+                        const u16 color = *(u16*)&bgvram[(rowAddr + (((rotX & xmask) >> 8) << 1)) & bgvrammask];
                         if (color & 0x8000)
-                            DrawPixel(&BGOBJLine[i], color & 0x7FFF, 0x01000000<<bgnum);
+                            DrawPixel15<needSecond>(&BGOBJLine[i], color & 0x7FFF, bgflag);
                     }
+                    return;
+                }
+            }
+
+            for (int i = iStart; i < iEnd; i++, rotX += rotA, rotY += rotC)
+            {
+                if constexpr (windows)
+                {
+                    if (!(WindowMask[i] & bgbit)) continue;
+                }
+                s32 finalX, finalY;
+                if constexpr (mosaic)
+                {
+                    int im = CurBGXMosaicTable[i];
+                    finalX = rotX - (im * rotA);
+                    finalY = rotY - (im * rotC);
+                    if ((finalX & ofxmask) || (finalY & ofymask))
+                        continue;
+                }
+                else
+                {
+                    finalX = rotX;
+                    finalY = rotY;
                 }
 
-                rotX += rotA;
-                rotY += rotC;
+                u16 color = *(u16*)&bgvram[(tilemapaddr + (((((finalY & ymask) >> 8) << yshift) + ((finalX & xmask) >> 8)) << 1)) & bgvrammask];
+                if (color & 0x8000)
+                    DrawPixel15<needSecond>(&BGOBJLine[i], color & 0x7FFF, bgflag);
             }
         }
         else
         {
             // 256-color bitmap
+            pal6 = GPU2D.Num ? &GPU.PaletteRGB6[512] : &GPU.PaletteRGB6[0];
 
-            if (GPU2D.Num) pal = (u16*)&GPU.Palette[0x400];
-            else           pal = (u16*)&GPU.Palette[0];
-
-            u8 color;
-
-            for (int i = 0; i < 256; i++)
+            if constexpr (!mosaic)
             {
-                if (WindowMask[i] & (1<<bgnum))
+                if (rotC == 0)
                 {
-                    s32 finalX, finalY;
-                    if (mosaic)
+                    const u32 rowAddr = tilemapaddr + (((rotY & ymask) >> 8) << yshift);
+                    if (rotA == 0x100 && !wrap)
                     {
-                        int im = CurBGXMosaicTable[i];
-                        finalX = rotX - (im * rotA);
-                        finalY = rotY - (im * rotC);
+                        u32 px = (rowAddr + ((rotX & xmask) >> 8)) & bgvrammask;
+                        for (int i = iStart; i < iEnd; i++, px = (px + 1) & bgvrammask)
+                        {
+                            if constexpr (windows)
+                            {
+                                if (!(WindowMask[i] & bgbit)) continue;
+                            }
+                            const u8 color = bgvram[px];
+                            if (color)
+                                DrawPixelPre<needSecond>(&BGOBJLine[i], pal6[color], bgflag);
+                        }
+                        return;
                     }
-                    else
+                    for (int i = iStart; i < iEnd; i++, rotX += rotA)
                     {
-                        finalX = rotX;
-                        finalY = rotY;
-                    }
-
-                    if (!(finalX & ofxmask) && !(finalY & ofymask))
-                    {
-                        color = bgvram[(tilemapaddr + (((finalY & ymask) >> 8) << yshift) + ((finalX & xmask) >> 8)) & bgvrammask];
-
+                        if constexpr (windows)
+                        {
+                            if (!(WindowMask[i] & bgbit)) continue;
+                        }
+                        const u8 color = bgvram[(rowAddr + ((rotX & xmask) >> 8)) & bgvrammask];
                         if (color)
-                            DrawPixel(&BGOBJLine[i], pal[color], 0x01000000<<bgnum);
+                            DrawPixelPre<needSecond>(&BGOBJLine[i], pal6[color], bgflag);
                     }
+                    return;
+                }
+            }
+
+            for (int i = iStart; i < iEnd; i++, rotX += rotA, rotY += rotC)
+            {
+                if constexpr (windows)
+                {
+                    if (!(WindowMask[i] & bgbit)) continue;
+                }
+                s32 finalX, finalY;
+                if constexpr (mosaic)
+                {
+                    int im = CurBGXMosaicTable[i];
+                    finalX = rotX - (im * rotA);
+                    finalY = rotY - (im * rotC);
+                    if ((finalX & ofxmask) || (finalY & ofymask))
+                        continue;
+                }
+                else
+                {
+                    finalX = rotX;
+                    finalY = rotY;
                 }
 
-                rotX += rotA;
-                rotY += rotC;
+                u8 color = bgvram[(tilemapaddr + (((finalY & ymask) >> 8) << yshift) + ((finalX & xmask) >> 8)) & bgvrammask];
+                if (color)
+                    DrawPixelPre<needSecond>(&BGOBJLine[i], pal6[color], bgflag);
             }
         }
     }
     else
     {
         // mixed affine/text mode
-
         u32 coordmask;
         u32 yshift;
         switch ((bgcnt >> 14) & 0x3)
@@ -881,41 +1272,216 @@ void SoftRenderer2D::DrawBG_Extended(u32 line, u32 bgnum)
             case 3: coordmask = 0x3F800; yshift = 10; break;
         }
 
-        u32 overflowmask;
-        if (bgcnt & (1<<13)) overflowmask = 0;
-        else                 overflowmask = ~(coordmask | 0x7FF);
+        const bool wrap = (bgcnt & (1<<13)) != 0;
+        const u32 overflowmask = wrap ? 0u : ~(coordmask | 0x7FFu);
 
         if (GPU2D.Num)
         {
             tilesetaddr = ((bgcnt & 0x003C) << 12);
             tilemapaddr = ((bgcnt & 0x1F00) << 3);
 
-            pal = (u16*)&GPU.Palette[0x400];
+            pal6 = &GPU.PaletteRGB6[512];
         }
         else
         {
             tilesetaddr = ((GPU2D.DispCnt & 0x07000000) >> 8) + ((bgcnt & 0x003C) << 12);
             tilemapaddr = ((GPU2D.DispCnt & 0x38000000) >> 11) + ((bgcnt & 0x1F00) << 3);
 
-            pal = (u16*)&GPU.Palette[0];
+            pal6 = &GPU.PaletteRGB6[0];
         }
-
-        u16 curtile;
-        u16* curpal;
-        u8 color;
 
         yshift -= 3;
 
-        for (int i = 0; i < 256; i++)
+        int iStart = 0;
+        int iEnd = 256;
+        if constexpr (!mosaic)
         {
-            if (WindowMask[i] & (1<<bgnum))
+            if (!wrap)
             {
+                const s64 limit = static_cast<s64>(coordmask) + 0x800;
+                s64 lo = 0, hi = 256;
+                if (!ClipBGAxis(rotX, rotA, limit, lo, hi) || !ClipBGAxis(rotY, rotC, limit, lo, hi))
+                    return;
+                iStart = static_cast<int>(lo);
+                iEnd = static_cast<int>(hi);
+                rotX += static_cast<s32>(lo * rotA);
+                rotY += static_cast<s32>(lo * rotC);
+            }
+
+            if (rotC == 0)
+            {
+                const u32 tilemapRow = tilemapaddr + ((((rotY & coordmask) >> 11) << yshift) << 1);
+                const u32 baseTy = (rotY >> 8) & 0x7;
+
+                // Fast unrolled tile-row path for unscaled, unrotated Mode 5 extended tilemaps (e.g. NSMB).
+                if (rotA == 0x100)
+                {
+                    int i = iStart;
+                    u32 pxPos = static_cast<u32>(rotX >> 8);
+                    while (i < iEnd)
+                    {
+                        const u32 tileX = (pxPos << 8) & coordmask;
+                        const u16 curtile = *(u16*)&bgvram[(tilemapRow + ((tileX >> 11) << 1)) & bgvrammask];
+                        const u32 tileyoff = (curtile & (1<<11)) ? (7 - baseTy) : baseTy;
+                        const u8* rowPtr = &bgvram[(tilesetaddr + ((curtile & 0x03FF) << 6) + (tileyoff << 3)) & bgvrammask];
+                        u32 count = 8 - (pxPos & 7);
+                        if (count > static_cast<u32>(iEnd - i)) count = static_cast<u32>(iEnd - i);
+
+                        if (count == 8)
+                        {
+                            u64 rowWord;
+                            memcpy(&rowWord, rowPtr, sizeof(rowWord));
+                            if (rowWord == 0)
+                            {
+                                i += 8;
+                                pxPos += 8;
+                                continue;
+                            }
+                        }
+
+                        const bool xflip = (curtile & (1<<10)) != 0;
+                        if (extpal)
+                        {
+                            const u16* curpal = GPU2D.GetBGExtPal(bgnum, curtile >> 12);
+                            if (count == 8 && !windows)
+                            {
+                                u32* out = &BGOBJLine[i];
+                                if (!xflip)
+                                {
+                                    if (rowPtr[0]) DrawPixel15<needSecond>(out + 0, curpal[rowPtr[0]], bgflag);
+                                    if (rowPtr[1]) DrawPixel15<needSecond>(out + 1, curpal[rowPtr[1]], bgflag);
+                                    if (rowPtr[2]) DrawPixel15<needSecond>(out + 2, curpal[rowPtr[2]], bgflag);
+                                    if (rowPtr[3]) DrawPixel15<needSecond>(out + 3, curpal[rowPtr[3]], bgflag);
+                                    if (rowPtr[4]) DrawPixel15<needSecond>(out + 4, curpal[rowPtr[4]], bgflag);
+                                    if (rowPtr[5]) DrawPixel15<needSecond>(out + 5, curpal[rowPtr[5]], bgflag);
+                                    if (rowPtr[6]) DrawPixel15<needSecond>(out + 6, curpal[rowPtr[6]], bgflag);
+                                    if (rowPtr[7]) DrawPixel15<needSecond>(out + 7, curpal[rowPtr[7]], bgflag);
+                                }
+                                else
+                                {
+                                    if (rowPtr[7]) DrawPixel15<needSecond>(out + 0, curpal[rowPtr[7]], bgflag);
+                                    if (rowPtr[6]) DrawPixel15<needSecond>(out + 1, curpal[rowPtr[6]], bgflag);
+                                    if (rowPtr[5]) DrawPixel15<needSecond>(out + 2, curpal[rowPtr[5]], bgflag);
+                                    if (rowPtr[4]) DrawPixel15<needSecond>(out + 3, curpal[rowPtr[4]], bgflag);
+                                    if (rowPtr[3]) DrawPixel15<needSecond>(out + 4, curpal[rowPtr[3]], bgflag);
+                                    if (rowPtr[2]) DrawPixel15<needSecond>(out + 5, curpal[rowPtr[2]], bgflag);
+                                    if (rowPtr[1]) DrawPixel15<needSecond>(out + 6, curpal[rowPtr[1]], bgflag);
+                                    if (rowPtr[0]) DrawPixel15<needSecond>(out + 7, curpal[rowPtr[0]], bgflag);
+                                }
+                                i += 8;
+                                pxPos += 8;
+                                continue;
+                            }
+                            for (u32 k = 0; k < count; k++, i++, pxPos++)
+                            {
+                                if constexpr (windows)
+                                {
+                                    if (!(WindowMask[i] & bgbit)) continue;
+                                }
+                                const u32 tx = xflip ? (7 - (pxPos & 7)) : (pxPos & 7);
+                                const u8 color = rowPtr[tx];
+                                if (color) DrawPixel15<needSecond>(&BGOBJLine[i], curpal[color], bgflag);
+                            }
+                        }
+                        else
+                        {
+                            if (count == 8 && !windows)
+                            {
+                                u32* out = &BGOBJLine[i];
+                                if (!xflip)
+                                {
+                                    if (rowPtr[0]) DrawPixelPre<needSecond>(out + 0, pal6[rowPtr[0]], bgflag);
+                                    if (rowPtr[1]) DrawPixelPre<needSecond>(out + 1, pal6[rowPtr[1]], bgflag);
+                                    if (rowPtr[2]) DrawPixelPre<needSecond>(out + 2, pal6[rowPtr[2]], bgflag);
+                                    if (rowPtr[3]) DrawPixelPre<needSecond>(out + 3, pal6[rowPtr[3]], bgflag);
+                                    if (rowPtr[4]) DrawPixelPre<needSecond>(out + 4, pal6[rowPtr[4]], bgflag);
+                                    if (rowPtr[5]) DrawPixelPre<needSecond>(out + 5, pal6[rowPtr[5]], bgflag);
+                                    if (rowPtr[6]) DrawPixelPre<needSecond>(out + 6, pal6[rowPtr[6]], bgflag);
+                                    if (rowPtr[7]) DrawPixelPre<needSecond>(out + 7, pal6[rowPtr[7]], bgflag);
+                                }
+                                else
+                                {
+                                    if (rowPtr[7]) DrawPixelPre<needSecond>(out + 0, pal6[rowPtr[7]], bgflag);
+                                    if (rowPtr[6]) DrawPixelPre<needSecond>(out + 1, pal6[rowPtr[6]], bgflag);
+                                    if (rowPtr[5]) DrawPixelPre<needSecond>(out + 2, pal6[rowPtr[5]], bgflag);
+                                    if (rowPtr[4]) DrawPixelPre<needSecond>(out + 3, pal6[rowPtr[4]], bgflag);
+                                    if (rowPtr[3]) DrawPixelPre<needSecond>(out + 4, pal6[rowPtr[3]], bgflag);
+                                    if (rowPtr[2]) DrawPixelPre<needSecond>(out + 5, pal6[rowPtr[2]], bgflag);
+                                    if (rowPtr[1]) DrawPixelPre<needSecond>(out + 6, pal6[rowPtr[1]], bgflag);
+                                    if (rowPtr[0]) DrawPixelPre<needSecond>(out + 7, pal6[rowPtr[0]], bgflag);
+                                }
+                                i += 8;
+                                pxPos += 8;
+                                continue;
+                            }
+                            for (u32 k = 0; k < count; k++, i++, pxPos++)
+                            {
+                                if constexpr (windows)
+                                {
+                                    if (!(WindowMask[i] & bgbit)) continue;
+                                }
+                                const u32 tx = xflip ? (7 - (pxPos & 7)) : (pxPos & 7);
+                                const u8 color = rowPtr[tx];
+                                if (color) DrawPixelPre<needSecond>(&BGOBJLine[i], pal6[color], bgflag);
+                            }
+                        }
+                    }
+                    return;
+                }
+
+                if (!extpal)
+                {
+                    u32 lastTileX = ~0u;
+                    const u8* rowPtr = nullptr;
+                    bool xflip = false;
+                    for (int i = iStart; i < iEnd; i++, rotX += rotA)
+                    {
+                        if constexpr (windows)
+                        {
+                            if (!(WindowMask[i] & bgbit)) continue;
+                        }
+                        const u32 tileX = (rotX & coordmask) >> 11;
+                        if (tileX != lastTileX)
+                        {
+                            lastTileX = tileX;
+                            const u16 curtile = *(u16*)&bgvram[(tilemapRow + (tileX << 1)) & bgvrammask];
+                            xflip = (curtile & (1<<10)) != 0;
+                            const u32 tileyoff = (curtile & (1<<11)) ? (7 - baseTy) : baseTy;
+                            rowPtr = &bgvram[(tilesetaddr + ((curtile & 0x03FF) << 6) + (tileyoff << 3)) & bgvrammask];
+                        }
+                        const u32 tilexoff = xflip ? (7 - ((rotX >> 8) & 0x7)) : ((rotX >> 8) & 0x7);
+                        const u8 color = rowPtr[tilexoff];
+                        if (color)
+                            DrawPixelPre<needSecond>(&BGOBJLine[i], pal6[color], bgflag);
+                    }
+                    return;
+                }
+            }
+        }
+
+        // General rotated/scaled mixed affine/text mode with per-tile cache & hoisted extpal check.
+        u32 lastTileIdx = ~0u;
+        const u8* tileBase = nullptr;
+        const u16* curpal = nullptr;
+        bool xflip = false;
+        bool yflip = false;
+
+        if (!extpal)
+        {
+            for (int i = iStart; i < iEnd; i++, rotX += rotA, rotY += rotC)
+            {
+                if constexpr (windows)
+                {
+                    if (!(WindowMask[i] & bgbit)) continue;
+                }
                 s32 finalX, finalY;
-                if (mosaic)
+                if constexpr (mosaic)
                 {
                     int im = CurBGXMosaicTable[i];
                     finalX = rotX - (im * rotA);
                     finalY = rotY - (im * rotC);
+                    if (((finalX | finalY) & overflowmask))
+                        continue;
                 }
                 else
                 {
@@ -923,29 +1489,67 @@ void SoftRenderer2D::DrawBG_Extended(u32 line, u32 bgnum)
                     finalY = rotY;
                 }
 
-                if ((!((finalX|finalY) & overflowmask)))
+                const u32 tileIdx = (((finalY & coordmask) >> 11) << yshift) + ((finalX & coordmask) >> 11);
+                if (tileIdx != lastTileIdx)
                 {
-                    curtile = *(u16*)&bgvram[(tilemapaddr + (((((finalY & coordmask) >> 11) << yshift) + ((finalX & coordmask) >> 11)) << 1)) & bgvrammask];
-
-                    if (extpal) curpal = GPU2D.GetBGExtPal(bgnum, curtile>>12);
-                    else        curpal = pal;
-
-                    // draw pixel
-                    u32 tilexoff = (finalX >> 8) & 0x7;
-                    u32 tileyoff = (finalY >> 8) & 0x7;
-
-                    if (curtile & (1<<10)) tilexoff = 7-tilexoff;
-                    if (curtile & (1<<11)) tileyoff = 7-tileyoff;
-
-                    color = bgvram[(tilesetaddr + ((curtile & 0x03FF) << 6) + (tileyoff << 3) + tilexoff) & bgvrammask];
-
-                    if (color)
-                        DrawPixel(&BGOBJLine[i], curpal[color], 0x01000000<<bgnum);
+                    lastTileIdx = tileIdx;
+                    const u16 curtile = *(u16*)&bgvram[(tilemapaddr + (tileIdx << 1)) & bgvrammask];
+                    xflip = (curtile & (1<<10)) != 0;
+                    yflip = (curtile & (1<<11)) != 0;
+                    tileBase = &bgvram[(tilesetaddr + ((curtile & 0x03FF) << 6)) & bgvrammask];
                 }
-            }
+                u32 tilexoff = (finalX >> 8) & 0x7;
+                u32 tileyoff = (finalY >> 8) & 0x7;
+                if (xflip) tilexoff = 7 - tilexoff;
+                if (yflip) tileyoff = 7 - tileyoff;
 
-            rotX += rotA;
-            rotY += rotC;
+                const u8 color = tileBase[(tileyoff << 3) + tilexoff];
+                if (color)
+                    DrawPixelPre<needSecond>(&BGOBJLine[i], pal6[color], bgflag);
+            }
+        }
+        else
+        {
+            for (int i = iStart; i < iEnd; i++, rotX += rotA, rotY += rotC)
+            {
+                if constexpr (windows)
+                {
+                    if (!(WindowMask[i] & bgbit)) continue;
+                }
+                s32 finalX, finalY;
+                if constexpr (mosaic)
+                {
+                    int im = CurBGXMosaicTable[i];
+                    finalX = rotX - (im * rotA);
+                    finalY = rotY - (im * rotC);
+                    if (((finalX | finalY) & overflowmask))
+                        continue;
+                }
+                else
+                {
+                    finalX = rotX;
+                    finalY = rotY;
+                }
+
+                const u32 tileIdx = (((finalY & coordmask) >> 11) << yshift) + ((finalX & coordmask) >> 11);
+                if (tileIdx != lastTileIdx)
+                {
+                    lastTileIdx = tileIdx;
+                    const u16 curtile = *(u16*)&bgvram[(tilemapaddr + (tileIdx << 1)) & bgvrammask];
+                    xflip = (curtile & (1<<10)) != 0;
+                    yflip = (curtile & (1<<11)) != 0;
+                    tileBase = &bgvram[(tilesetaddr + ((curtile & 0x03FF) << 6)) & bgvrammask];
+                    curpal = GPU2D.GetBGExtPal(bgnum, curtile >> 12);
+                }
+                u32 tilexoff = (finalX >> 8) & 0x7;
+                u32 tileyoff = (finalY >> 8) & 0x7;
+                if (xflip) tilexoff = 7 - tilexoff;
+                if (yflip) tileyoff = 7 - tileyoff;
+
+                const u8 color = tileBase[(tileyoff << 3) + tilexoff];
+                if (color)
+                    DrawPixel15<needSecond>(&BGOBJLine[i], curpal[color], bgflag);
+            }
         }
     }
 }
@@ -1111,18 +1715,19 @@ void SoftRenderer2D::ApplySpriteMosaicX()
     }
 }
 
-template<bool windows>
+template<bool windows, bool needSecond>
 void SoftRenderer2D::InterleaveSpritesImpl(u32 prio)
 {
     u32 attrmask = (prio << 16) | OBJ_IsOpaque;
-    u16* pal = (u16*)&GPU.Palette[GPU2D.Num ? 0x600 : 0x200];
+    const u32* pal6 = &GPU.PaletteRGB6[GPU2D.Num ? 768 : 256];
     u16* extpal = GPU2D.GetOBJExtPal();
     const u32 start = SpriteMinX[prio];
     const u32 end = SpriteMaxX[prio];
 
     for (u32 i = start; i <= end; i++)
     {
-        if ((OBJLine[i] & OBJ_OpaPrioMask) != attrmask)
+        const u32 pixel = OBJLine[i];
+        if ((pixel & OBJ_OpaPrioMask) != attrmask)
             continue;
         if constexpr (windows)
         {
@@ -1130,17 +1735,12 @@ void SoftRenderer2D::InterleaveSpritesImpl(u32 prio)
                 continue;
         }
 
-        u16 color;
-        u32 pixel = OBJLine[i];
-
         if (pixel & OBJ_DirectColor)
-            color = pixel & 0x7FFF;
+            DrawPixel15<needSecond>(&BGOBJLine[i], static_cast<u16>(pixel & 0x7FFF), pixel & 0xFF000000);
         else if (pixel & OBJ_StandardPal)
-            color = pal[pixel & 0xFF];
+            DrawPixelPre<needSecond>(&BGOBJLine[i], pal6[pixel & 0xFF], pixel & 0xFF000000);
         else
-            color = extpal[pixel & 0xFFF];
-
-        DrawPixel(&BGOBJLine[i], color, pixel & 0xFF000000);
+            DrawPixel15<needSecond>(&BGOBJLine[i], extpal[pixel & 0xFFF], pixel & 0xFF000000);
     }
 }
 
@@ -1150,9 +1750,15 @@ void SoftRenderer2D::InterleaveSprites(u32 prio)
         return;
 
     if (WindowChecksActive)
-        InterleaveSpritesImpl<true>(prio);
+    {
+        if (NeedSecondLayer) InterleaveSpritesImpl<true, true>(prio);
+        else                 InterleaveSpritesImpl<true, false>(prio);
+    }
     else
-        InterleaveSpritesImpl<false>(prio);
+    {
+        if (NeedSecondLayer) InterleaveSpritesImpl<false, true>(prio);
+        else                 InterleaveSpritesImpl<false, false>(prio);
+    }
 }
 
 #define DoDrawSprite(type, ...) \
@@ -1192,8 +1798,16 @@ void SoftRenderer2D::DrawSprites(u32 line)
         SpriteMinX[p] = 256;
         SpriteMaxX[p] = 0;
     }
-    memset(OBJLine, 0, sizeof(OBJLine));
-    memset(OBJWindow, 0, sizeof(OBJWindow));
+    if (OBJLineDirty)
+    {
+        memset(OBJLine, 0, sizeof(OBJLine));
+        OBJLineDirty = false;
+    }
+    if (OBJWindowDirty)
+    {
+        memset(OBJWindow, 0, sizeof(OBJWindow));
+        OBJWindowDirty = false;
+    }
 
     if (!GPU2D.OBJEnable)
         return;
@@ -1257,6 +1871,11 @@ void SoftRenderer2D::DrawSprites(u32 line)
         }
         else
             ypos = (line - ypos) & 0xFF;
+
+        if (iswin)
+            OBJWindowDirty = true;
+        else
+            OBJLineDirty = true;
 
         if (sprtype & 1)
             DoDrawSprite(Rotscale, sprnum, boundwidth, boundheight, width, height, xpos, ypos);
@@ -1420,6 +2039,66 @@ void SoftRenderer2D::DrawSprite_Rotscale(u32 num, u32 boundwidth, u32 boundheigh
 
     u16 color = 0; // transparent in all cases
 
+    const u32 bgPrioAttr = pixelattr & OBJ_BGPrioMask;
+    const u32 transSet = pixelattr & (OBJ_IsSprite | OBJ_Mosaic | OBJ_BGPrioMask);
+    u32 drawnMinX = 256, drawnMaxX = 0;
+    bool drewOpaque = false;
+    auto commitBounds = [&]() noexcept
+    {
+        if constexpr (!window)
+        {
+            if (drewOpaque)
+            {
+                const u32 prio = (pixelattr >> 16) & 0x3;
+                const u8 bit = static_cast<u8>(1u << prio);
+                if (!(SpritePrioMask & bit))
+                {
+                    SpritePrioMask |= bit;
+                    SpriteMinX[prio] = static_cast<u16>(drawnMinX);
+                    SpriteMaxX[prio] = static_cast<u16>(drawnMaxX);
+                }
+                else
+                {
+                    if (drawnMinX < SpriteMinX[prio]) SpriteMinX[prio] = static_cast<u16>(drawnMinX);
+                    if (drawnMaxX > SpriteMaxX[prio]) SpriteMaxX[prio] = static_cast<u16>(drawnMaxX);
+                }
+            }
+        }
+    };
+    auto putPx = [&](u32 c, s32 x) noexcept
+    {
+        if constexpr (window)
+        {
+            if (c) OBJWindow[x] = 1;
+        }
+        else
+        {
+            const u32 oldpx = OBJLine[x];
+            const bool oldOpa = (oldpx & OBJ_IsOpaque) != 0;
+            if (c)
+            {
+                if (!oldOpa || bgPrioAttr < (oldpx & OBJ_BGPrioMask))
+                {
+                    OBJLine[x] = c | pixelattr;
+                    if (!drewOpaque)
+                    {
+                        drewOpaque = true;
+                        drawnMinX = drawnMaxX = static_cast<u32>(x);
+                    }
+                    else
+                    {
+                        if (static_cast<u32>(x) < drawnMinX) drawnMinX = static_cast<u32>(x);
+                        if (static_cast<u32>(x) > drawnMaxX) drawnMaxX = static_cast<u32>(x);
+                    }
+                }
+            }
+            else if (!oldOpa)
+            {
+                OBJLine[x] = (oldpx & ~(OBJ_Mosaic | OBJ_BGPrioMask)) | transSet;
+            }
+        }
+    };
+
     if (spritemode == 3)
     {
         u32 alpha = attrib[2] >> 12;
@@ -1432,17 +2111,9 @@ void SoftRenderer2D::DrawSprite_Rotscale(u32 num, u32 boundwidth, u32 boundheigh
         if (GPU2D.DispCnt & 0x40)
         {
             if (GPU2D.DispCnt & 0x20)
-            {
-                // 'reserved'
-                // draws nothing
-
                 return;
-            }
-            else
-            {
-                pixelsaddr = tilenum << (7 + ((GPU2D.DispCnt >> 22) & 0x1));
-                ytilefactor = ((width >> 8) * 2);
-            }
+            pixelsaddr = tilenum << (7 + ((GPU2D.DispCnt >> 22) & 0x1));
+            ytilefactor = ((width >> 8) * 2);
         }
         else
         {
@@ -1458,16 +2129,24 @@ void SoftRenderer2D::DrawSprite_Rotscale(u32 num, u32 boundwidth, u32 boundheigh
             }
         }
 
-        for (; xoff < boundwidth;)
+        if (rotC == 0)
         {
-            color = *(u16*)&objvram[(pixelsaddr + ((rotY >> 8) * ytilefactor) + ((rotX >> 8) << 1)) & objvrammask];
-            DrawSpritePixel<window>((color&0x8000) ? color : -1, pixelattr, xpos);
-
-            rotX += rotA;
-            rotY += rotC;
-            xoff++;
-            xpos++;
+            const u32 rowBase = pixelsaddr + static_cast<u32>((rotY >> 8) * static_cast<s32>(ytilefactor));
+            for (; xoff < boundwidth; xoff++, xpos++, rotX += rotA)
+            {
+                color = *(u16*)&objvram[(rowBase + ((rotX >> 8) << 1)) & objvrammask];
+                putPx((color & 0x8000) ? color : 0u, xpos);
+            }
         }
+        else
+        {
+            for (; xoff < boundwidth; xoff++, xpos++, rotX += rotA, rotY += rotC)
+            {
+                color = *(u16*)&objvram[(pixelsaddr + ((rotY >> 8) * ytilefactor) + ((rotX >> 8) << 1)) & objvrammask];
+                putPx((color & 0x8000) ? color : 0u, xpos);
+            }
+        }
+        commitBounds();
     }
     else
     {
@@ -1491,7 +2170,6 @@ void SoftRenderer2D::DrawSprite_Rotscale(u32 num, u32 boundwidth, u32 boundheigh
         if (attrib[0] & (1<<13))
         {
             // 256-color
-
             if (!window)
             {
                 if (!(GPU2D.DispCnt & (1<<31)))
@@ -1500,16 +2178,32 @@ void SoftRenderer2D::DrawSprite_Rotscale(u32 num, u32 boundwidth, u32 boundheigh
                     pixelattr |= ((attrib[2] & 0xF000) >> 4);
             }
 
-            for (; xoff < boundwidth;)
+            if (rotC == 0)
             {
-                color = objvram[(pixelsaddr + ((rotY>>11)*ytilefactor) + ((rotY&0x700)>>5) + ((rotX>>11)*64) + ((rotX&0x700)>>8)) & objvrammask];
-                DrawSpritePixel<window>(color ? color : -1, pixelattr, xpos);
-
-                rotX += rotA;
-                rotY += rotC;
-                xoff++;
-                xpos++;
+                const u32 yBase = pixelsaddr + ((rotY >> 11) * ytilefactor) + ((rotY & 0x700) >> 5);
+                for (; xoff < boundwidth; xoff++, xpos++, rotX += rotA)
+                {
+                    color = objvram[(yBase + ((rotX >> 11) * 64) + ((rotX & 0x700) >> 8)) & objvrammask];
+                    putPx(color, xpos);
+                }
             }
+            else
+            {
+                s32 lastTileKey = -1;
+                const u8* tileBase = nullptr;
+                for (; xoff < boundwidth; xoff++, xpos++, rotX += rotA, rotY += rotC)
+                {
+                    const s32 tileKey = ((rotY >> 11) << 8) | (rotX >> 11);
+                    if (tileKey != lastTileKey)
+                    {
+                        lastTileKey = tileKey;
+                        tileBase = &objvram[(pixelsaddr + ((rotY >> 11) * ytilefactor) + ((rotX >> 11) * 64)) & objvrammask];
+                    }
+                    color = tileBase[((rotY & 0x700) >> 5) + ((rotX & 0x700) >> 8)];
+                    putPx(color, xpos);
+                }
+            }
+            commitBounds();
         }
         else
         {
@@ -1520,21 +2214,34 @@ void SoftRenderer2D::DrawSprite_Rotscale(u32 num, u32 boundwidth, u32 boundheigh
                 pixelattr |= ((attrib[2] & 0xF000) >> 8);
             }
 
-            for (; xoff < boundwidth;)
+            if (rotC == 0)
             {
-                color = objvram[(pixelsaddr + ((rotY>>11)*ytilefactor) + ((rotY&0x700)>>6) + ((rotX>>11)*32) + ((rotX&0x700)>>9)) & objvrammask];
-                if (rotX & 0x100)
-                    color >>= 4;
-                else
-                    color &= 0x0F;
-
-                DrawSpritePixel<window>(color ? color : -1, pixelattr, xpos);
-
-                rotX += rotA;
-                rotY += rotC;
-                xoff++;
-                xpos++;
+                const u32 yBase = pixelsaddr + ((rotY >> 11) * ytilefactor) + ((rotY & 0x700) >> 6);
+                for (; xoff < boundwidth; xoff++, xpos++, rotX += rotA)
+                {
+                    color = objvram[(yBase + ((rotX >> 11) * 32) + ((rotX & 0x700) >> 9)) & objvrammask];
+                    color = (rotX & 0x100) ? (color >> 4) : (color & 0x0F);
+                    putPx(color, xpos);
+                }
             }
+            else
+            {
+                s32 lastTileKey = -1;
+                const u8* tileBase = nullptr;
+                for (; xoff < boundwidth; xoff++, xpos++, rotX += rotA, rotY += rotC)
+                {
+                    const s32 tileKey = ((rotY >> 11) << 8) | (rotX >> 11);
+                    if (tileKey != lastTileKey)
+                    {
+                        lastTileKey = tileKey;
+                        tileBase = &objvram[(pixelsaddr + ((rotY >> 11) * ytilefactor) + ((rotX >> 11) * 32)) & objvrammask];
+                    }
+                    color = tileBase[((rotY & 0x700) >> 6) + ((rotX & 0x700) >> 9)];
+                    color = (rotX & 0x100) ? (color >> 4) : (color & 0x0F);
+                    putPx(color, xpos);
+                }
+            }
+            commitBounds();
         }
     }
 }
@@ -1581,10 +2288,81 @@ void SoftRenderer2D::DrawSprite_Normal(u32 num, u32 width, u32 height, s32 xpos,
 
     u16 color = 0; // transparent in all cases
 
+    const u32 bgPrioAttr = pixelattr & OBJ_BGPrioMask;
+    const u32 transSet = pixelattr & (OBJ_IsSprite | OBJ_Mosaic | OBJ_BGPrioMask);
+    u32 drawnMinX = 256, drawnMaxX = 0;
+    bool drewOpaque = false;
+    auto commitBounds = [&]() noexcept
+    {
+        if constexpr (!window)
+        {
+            if (drewOpaque)
+            {
+                const u32 prio = (pixelattr >> 16) & 0x3;
+                const u8 bit = static_cast<u8>(1u << prio);
+                if (!(SpritePrioMask & bit))
+                {
+                    SpritePrioMask |= bit;
+                    SpriteMinX[prio] = static_cast<u16>(drawnMinX);
+                    SpriteMaxX[prio] = static_cast<u16>(drawnMaxX);
+                }
+                else
+                {
+                    if (drawnMinX < SpriteMinX[prio]) SpriteMinX[prio] = static_cast<u16>(drawnMinX);
+                    if (drawnMaxX > SpriteMaxX[prio]) SpriteMaxX[prio] = static_cast<u16>(drawnMaxX);
+                }
+            }
+        }
+    };
+    auto putPx = [&](u32 c, s32 x) noexcept
+    {
+        if constexpr (window)
+        {
+            if (c) OBJWindow[x] = 1;
+        }
+        else
+        {
+            const u32 oldpx = OBJLine[x];
+            const bool oldOpa = (oldpx & OBJ_IsOpaque) != 0;
+            if (c)
+            {
+                if (!oldOpa || bgPrioAttr < (oldpx & OBJ_BGPrioMask))
+                {
+                    OBJLine[x] = c | pixelattr;
+                    if (!drewOpaque)
+                    {
+                        drewOpaque = true;
+                        drawnMinX = drawnMaxX = static_cast<u32>(x);
+                    }
+                    else
+                    {
+                        if (static_cast<u32>(x) < drawnMinX) drawnMinX = static_cast<u32>(x);
+                        if (static_cast<u32>(x) > drawnMaxX) drawnMaxX = static_cast<u32>(x);
+                    }
+                }
+            }
+            else if (!oldOpa)
+            {
+                OBJLine[x] = (oldpx & ~(OBJ_Mosaic | OBJ_BGPrioMask)) | transSet;
+            }
+        }
+    };
+    auto fillTrans8 = [&](s32 x) noexcept
+    {
+        if constexpr (!window)
+        {
+            for (int k = 0; k < 8; k++)
+            {
+                const u32 oldpx = OBJLine[x + k];
+                if (!(oldpx & OBJ_IsOpaque))
+                    OBJLine[x + k] = (oldpx & ~(OBJ_Mosaic | OBJ_BGPrioMask)) | transSet;
+            }
+        }
+    };
+
     if (spritemode == 3)
     {
         // bitmap sprite
-
         u32 alpha = attrib[2] >> 12;
         if (!alpha) return;
         alpha++;
@@ -1595,17 +2373,9 @@ void SoftRenderer2D::DrawSprite_Normal(u32 num, u32 width, u32 height, s32 xpos,
         if (GPU2D.DispCnt & 0x40)
         {
             if (GPU2D.DispCnt & 0x20)
-            {
-                // 'reserved'
-                // draws nothing
-
                 return;
-            }
-            else
-            {
-                pixelsaddr <<= (7 + ((GPU2D.DispCnt >> 22) & 0x1));
-                pixelsaddr += (ypos * width * 2);
-            }
+            pixelsaddr <<= (7 + ((GPU2D.DispCnt >> 22) & 0x1));
+            pixelsaddr += (ypos * width * 2);
         }
         else
         {
@@ -1622,7 +2392,6 @@ void SoftRenderer2D::DrawSprite_Normal(u32 num, u32 width, u32 height, s32 xpos,
         }
 
         s32 pixelstride;
-
         if (attrib[1] & (1<<12)) // xflip
         {
             pixelsaddr += ((width-1) << 1);
@@ -1635,17 +2404,12 @@ void SoftRenderer2D::DrawSprite_Normal(u32 num, u32 width, u32 height, s32 xpos,
             pixelstride = 2;
         }
 
-        for (; xoff < xend;)
+        for (; xoff < xend; xoff++, xpos++, pixelsaddr += pixelstride)
         {
             color = *(u16*)&objvram[pixelsaddr & objvrammask];
-
-            pixelsaddr += pixelstride;
-
-            DrawSpritePixel<window>((color&0x8000) ? color : -1, pixelattr, xpos);
-
-            xoff++;
-            xpos++;
+            putPx((color & 0x8000) ? color : 0u, xpos);
         }
+        commitBounds();
     }
     else
     {
@@ -1668,7 +2432,6 @@ void SoftRenderer2D::DrawSprite_Normal(u32 num, u32 width, u32 height, s32 xpos,
             // 256-color
             pixelsaddr <<= 5;
             pixelsaddr += ((ypos & 0x7) << 3);
-            s32 pixelstride;
 
             if (!window)
             {
@@ -1684,27 +2447,83 @@ void SoftRenderer2D::DrawSprite_Normal(u32 num, u32 width, u32 height, s32 xpos,
                 pixelsaddr += ((width-1) & 0x7);
                 pixelsaddr -= ((xoff & wmask) << 3);
                 pixelsaddr -= (xoff & 0x7);
-                pixelstride = -1;
+
+                while (xoff < xend)
+                {
+                    if ((xoff & 0x7) == 0 && (xend - xoff) >= 8)
+                    {
+                        const u8* rowPtr = &objvram[(pixelsaddr - 7) & objvrammask];
+                        u64 rowWord;
+                        memcpy(&rowWord, rowPtr, sizeof(rowWord));
+                        if (rowWord == 0)
+                        {
+                            fillTrans8(xpos);
+                        }
+                        else
+                        {
+                            putPx(rowPtr[7], xpos + 0);
+                            putPx(rowPtr[6], xpos + 1);
+                            putPx(rowPtr[5], xpos + 2);
+                            putPx(rowPtr[4], xpos + 3);
+                            putPx(rowPtr[3], xpos + 4);
+                            putPx(rowPtr[2], xpos + 5);
+                            putPx(rowPtr[1], xpos + 6);
+                            putPx(rowPtr[0], xpos + 7);
+                        }
+                        xoff += 8;
+                        xpos += 8;
+                        pixelsaddr -= 64;
+                        continue;
+                    }
+                    color = objvram[pixelsaddr & objvrammask];
+                    putPx(color, xpos);
+                    pixelsaddr--;
+                    xoff++;
+                    xpos++;
+                    if (!(xoff & 0x7)) pixelsaddr -= 56;
+                }
             }
             else
             {
                 pixelsaddr += ((xoff & wmask) << 3);
                 pixelsaddr += (xoff & 0x7);
-                pixelstride = 1;
+
+                while (xoff < xend)
+                {
+                    if ((xoff & 0x7) == 0 && (xend - xoff) >= 8)
+                    {
+                        const u8* rowPtr = &objvram[pixelsaddr & objvrammask];
+                        u64 rowWord;
+                        memcpy(&rowWord, rowPtr, sizeof(rowWord));
+                        if (rowWord == 0)
+                        {
+                            fillTrans8(xpos);
+                        }
+                        else
+                        {
+                            putPx(rowPtr[0], xpos + 0);
+                            putPx(rowPtr[1], xpos + 1);
+                            putPx(rowPtr[2], xpos + 2);
+                            putPx(rowPtr[3], xpos + 3);
+                            putPx(rowPtr[4], xpos + 4);
+                            putPx(rowPtr[5], xpos + 5);
+                            putPx(rowPtr[6], xpos + 6);
+                            putPx(rowPtr[7], xpos + 7);
+                        }
+                        xoff += 8;
+                        xpos += 8;
+                        pixelsaddr += 64;
+                        continue;
+                    }
+                    color = objvram[pixelsaddr & objvrammask];
+                    putPx(color, xpos);
+                    pixelsaddr++;
+                    xoff++;
+                    xpos++;
+                    if (!(xoff & 0x7)) pixelsaddr += 56;
+                }
             }
-
-            for (; xoff < xend;)
-            {
-                color = objvram[pixelsaddr & objvrammask];
-
-                pixelsaddr += pixelstride;
-
-                DrawSpritePixel<window>(color ? color : -1, pixelattr, xpos);
-
-                xoff++;
-                xpos++;
-                if (!(xoff & 0x7)) pixelsaddr += (56 * pixelstride);
-            }
+            commitBounds();
         }
         else
         {
@@ -1718,9 +2537,6 @@ void SoftRenderer2D::DrawSprite_Normal(u32 num, u32 width, u32 height, s32 xpos,
                 pixelattr |= ((attrib[2] & 0xF000) >> 8);
             }
 
-            // TODO: optimize VRAM access!!
-            // TODO: do xflip better? the 'two pixels per byte' thing makes it a bit shitty
-
             if (attrib[1] & (1<<12)) // xflip
             {
                 pixelsaddr += (((width-1) & wmask) << 2);
@@ -1728,13 +2544,35 @@ void SoftRenderer2D::DrawSprite_Normal(u32 num, u32 width, u32 height, s32 xpos,
                 pixelsaddr -= ((xoff & wmask) << 2);
                 pixelsaddr -= ((xoff & 0x7) >> 1);
 
-                for (; xoff < xend;)
+                while (xoff < xend)
                 {
+                    if ((xoff & 0x7) == 0 && (xend - xoff) >= 8)
+                    {
+                        u32 rowWord;
+                        memcpy(&rowWord, &objvram[(pixelsaddr - 3) & objvrammask], sizeof(rowWord));
+                        if (rowWord == 0)
+                        {
+                            fillTrans8(xpos);
+                        }
+                        else
+                        {
+                            putPx((rowWord >> 28)       , xpos + 0);
+                            putPx((rowWord >> 24) & 0xFu, xpos + 1);
+                            putPx((rowWord >> 20) & 0xFu, xpos + 2);
+                            putPx((rowWord >> 16) & 0xFu, xpos + 3);
+                            putPx((rowWord >> 12) & 0xFu, xpos + 4);
+                            putPx((rowWord >>  8) & 0xFu, xpos + 5);
+                            putPx((rowWord >>  4) & 0xFu, xpos + 6);
+                            putPx((rowWord      ) & 0xFu, xpos + 7);
+                        }
+                        xoff += 8;
+                        xpos += 8;
+                        pixelsaddr -= 32;
+                        continue;
+                    }
                     if (xoff & 0x1) { color = objvram[pixelsaddr & objvrammask] & 0x0F; pixelsaddr--; }
                     else              color = objvram[pixelsaddr & objvrammask] >> 4;
-
-                    DrawSpritePixel<window>(color ? color : -1, pixelattr, xpos);
-
+                    putPx(color, xpos);
                     xoff++;
                     xpos++;
                     if (!(xoff & 0x7)) pixelsaddr -= 28;
@@ -1745,18 +2583,41 @@ void SoftRenderer2D::DrawSprite_Normal(u32 num, u32 width, u32 height, s32 xpos,
                 pixelsaddr += ((xoff & wmask) << 2);
                 pixelsaddr += ((xoff & 0x7) >> 1);
 
-                for (; xoff < xend;)
+                while (xoff < xend)
                 {
+                    if ((xoff & 0x7) == 0 && (xend - xoff) >= 8)
+                    {
+                        u32 rowWord;
+                        memcpy(&rowWord, &objvram[pixelsaddr & objvrammask], sizeof(rowWord));
+                        if (rowWord == 0)
+                        {
+                            fillTrans8(xpos);
+                        }
+                        else
+                        {
+                            putPx((rowWord      ) & 0xFu, xpos + 0);
+                            putPx((rowWord >>  4) & 0xFu, xpos + 1);
+                            putPx((rowWord >>  8) & 0xFu, xpos + 2);
+                            putPx((rowWord >> 12) & 0xFu, xpos + 3);
+                            putPx((rowWord >> 16) & 0xFu, xpos + 4);
+                            putPx((rowWord >> 20) & 0xFu, xpos + 5);
+                            putPx((rowWord >> 24) & 0xFu, xpos + 6);
+                            putPx((rowWord >> 28)       , xpos + 7);
+                        }
+                        xoff += 8;
+                        xpos += 8;
+                        pixelsaddr += 32;
+                        continue;
+                    }
                     if (xoff & 0x1) { color = objvram[pixelsaddr & objvrammask] >> 4; pixelsaddr++; }
                     else              color = objvram[pixelsaddr & objvrammask] & 0x0F;
-
-                    DrawSpritePixel<window>(color ? color : -1, pixelattr, xpos);
-
+                    putPx(color, xpos);
                     xoff++;
                     xpos++;
                     if (!(xoff & 0x7)) pixelsaddr += 28;
                 }
             }
+            commitBounds();
         }
     }
 }

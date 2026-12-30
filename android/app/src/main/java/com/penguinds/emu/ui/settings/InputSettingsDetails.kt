@@ -63,6 +63,7 @@ import com.penguinds.emu.data.TouchLayoutProfile
 import com.penguinds.emu.ui.emulator.input.GamepadInputMapper
 import com.penguinds.emu.ui.theme.PenguinDSCard
 import com.penguinds.emu.ui.theme.PenguinDSDestructiveConfirmDialog
+import com.penguinds.emu.ui.theme.PenguinDSDialogButtonRow
 import com.penguinds.emu.ui.theme.PenguinDSMaxWidthContainer
 import com.penguinds.emu.ui.theme.PenguinDSModalDialog
 import com.penguinds.emu.ui.theme.PenguinDSPrimaryButton
@@ -165,20 +166,7 @@ fun ControlLayoutSettingsScreen(
                                                         text = { Text(stringResource(R.string.settings_input_layout_recenter)) },
                                                         onClick = {
                                                             menuLayoutId = null
-                                                            viewModel.updateTouchLayoutProfiles { profiles, activeId ->
-                                                                val next = profiles.map {
-                                                                    if (it.id == TouchLayoutProfile.DEFAULT_ID) {
-                                                                        it.copy(
-                                                                            opacity = if (it.opacity.isFinite()) it.opacity.coerceIn(0.15f, 1f) else 0.45f,
-                                                                            buttonScale = if (it.buttonScale.isFinite()) it.buttonScale.coerceIn(0.5f, 2f) else 1f,
-                                                                            hiddenControls = it.hiddenControls,
-                                                                            portraitPlacements = com.penguinds.emu.ui.emulator.layout.ControlsLayoutCalculator.sanitizePlacements(it.portraitPlacements),
-                                                                            landscapePlacements = com.penguinds.emu.ui.emulator.layout.ControlsLayoutCalculator.sanitizePlacements(it.landscapePlacements),
-                                                                        )
-                                                                    } else it
-                                                                }
-                                                                next to activeId
-                                                            }
+                                                            viewModel.recenterActiveTouchLayout()
                                                         },
                                                     )
                                                     DropdownMenuItem(
@@ -261,32 +249,22 @@ fun ControlLayoutSettingsScreen(
                     label = { Text(stringResource(R.string.settings_input_layout_name)) },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                androidx.compose.foundation.layout.Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
-                ) {
-                    PenguinDSSecondaryButton(
-                        text = stringResource(R.string.action_cancel),
-                        onClick = { renameLayoutId = null },
-                        outlined = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    PenguinDSPrimaryButton(
-                        text = stringResource(R.string.action_save),
-                        enabled = renameValue.isNotBlank(),
-                        onClick = {
-                            val trimmed = renameValue.trim()
-                            viewModel.updateTouchLayoutProfiles { profiles, activeId ->
-                                val renamed = profiles.map {
-                                    if (it.id == profile.id) it.copy(name = trimmed) else it
-                                }
-                                renamed to activeId
+                PenguinDSDialogButtonRow(
+                    cancelLabel = stringResource(R.string.action_cancel),
+                    confirmLabel = stringResource(R.string.action_save),
+                    confirmEnabled = renameValue.isNotBlank(),
+                    onCancel = { renameLayoutId = null },
+                    onConfirm = {
+                        val trimmed = renameValue.trim()
+                        viewModel.updateTouchLayoutProfiles { profiles, activeId ->
+                            val renamed = profiles.map {
+                                if (it.id == profile.id) it.copy(name = trimmed) else it
                             }
-                            renameLayoutId = null
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+                            renamed to activeId
+                        }
+                        renameLayoutId = null
+                    },
+                )
             }
         }
     }
@@ -578,16 +556,10 @@ fun KeyMappingSettingsScreen(
                         )
                     }
                 }
-                FlowRow(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm, Alignment.End),
                     verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
                 ) {
-                    PenguinDSSecondaryButton(
-                        text = stringResource(R.string.action_cancel),
-                        onClick = { mappingButton = null },
-                        outlined = true,
-                    )
                     PenguinDSSecondaryButton(
                         text = stringResource(R.string.settings_input_key_clear),
                         onClick = {
@@ -595,11 +567,14 @@ fun KeyMappingSettingsScreen(
                             mappingButton = null
                         },
                         outlined = true,
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                    PenguinDSPrimaryButton(
-                        text = stringResource(R.string.action_accept),
-                        enabled = pendingKeyCode != KeyEvent.KEYCODE_UNKNOWN,
-                        onClick = {
+                    PenguinDSDialogButtonRow(
+                        cancelLabel = stringResource(R.string.action_cancel),
+                        confirmLabel = stringResource(R.string.action_accept),
+                        confirmEnabled = pendingKeyCode != KeyEvent.KEYCODE_UNKNOWN,
+                        onCancel = { mappingButton = null },
+                        onConfirm = {
                             if (pendingKeyCode != KeyEvent.KEYCODE_UNKNOWN) {
                                 viewModel.setKeyMapping(activeButton, pendingKeyCode)
                             }

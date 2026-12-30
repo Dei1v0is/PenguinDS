@@ -10,7 +10,11 @@ import com.penguinds.emu.EmulatorBridge
 import com.penguinds.emu.NativeEmulatorBridge
 import com.penguinds.emu.PerformanceSnapshot
 import com.penguinds.emu.data.AppPreferences
+import com.penguinds.emu.data.ApkInstallResult
 import com.penguinds.emu.data.AudioInterpolationMode
+import com.penguinds.emu.data.UpdateManifest
+import com.penguinds.emu.data.UpdateNotifier
+import com.penguinds.emu.data.UpdateService
 import com.penguinds.emu.data.AudioBitDepthMode
 import com.penguinds.emu.data.AudioLatencyMode
 import com.penguinds.emu.data.BiosFileKind
@@ -23,18 +27,9 @@ import com.penguinds.emu.data.FirmwareLanguage
 import com.penguinds.emu.data.FrameSkipMode
 import com.penguinds.emu.data.FpsCounterPosition
 import com.penguinds.emu.data.MicSourceMode
-import com.penguinds.emu.data.MultiplayerCapacitySettings
 import com.penguinds.emu.data.MultiplayerJsonParser
-import com.penguinds.emu.data.MultiplayerNetProfile
 import com.penguinds.emu.data.MultiplayerPlatformHelper
-import com.penguinds.emu.data.MultiplayerRole
 import com.penguinds.emu.data.HardwareSummary
-import com.penguinds.emu.data.BenchmarkStatusSnapshot
-import com.penguinds.emu.data.CalibrationValidation
-import com.penguinds.emu.data.CapacityBenchmarkRequest
-import com.penguinds.emu.data.CapacityGateResult
-import com.penguinds.emu.data.CapacitySelectionSnapshot
-import com.penguinds.emu.data.CapacityStartResult
 import com.penguinds.emu.data.RomCache
 import com.penguinds.emu.data.RendererCapabilityProbe
 import com.penguinds.emu.data.SaveCoordinator
@@ -138,6 +133,22 @@ sealed interface SettingsMessage {
     data object TouchLayoutRecentered : SettingsMessage
 }
 
+sealed interface UpdateUiState {
+    data object Idle : UpdateUiState
+    data object Checking : UpdateUiState
+    data class UpToDate(val installedVersion: String) : UpdateUiState
+    data object NoRelease : UpdateUiState
+    data class Available(val manifest: UpdateManifest) : UpdateUiState
+    data class Downloading(val manifest: UpdateManifest, val progressPercent: Int?) : UpdateUiState
+    data class ReadyToInstall(
+        val manifest: UpdateManifest,
+        val apkPath: String,
+        val needsPermission: Boolean = false,
+        val installFailed: Boolean = false,
+    ) : UpdateUiState
+    data class Error(val message: String, val manifest: UpdateManifest? = null) : UpdateUiState
+}
+
 class SettingsViewModel(
     application: Application,
     private val bridge: EmulatorBridge,
@@ -166,6 +177,14 @@ class SettingsViewModel(
 
     private val _messages = MutableSharedFlow<SettingsMessage>()
     val messages: SharedFlow<SettingsMessage> = _messages.asSharedFlow()
+
+    private val _updateState = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
+    val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
+
+    private val _promptUpdateManifest = MutableStateFlow<UpdateManifest?>(null)
+    val promptUpdateManifest: StateFlow<UpdateManifest?> = _promptUpdateManifest.asStateFlow()
+
+    private var updateJob: kotlinx.coroutines.Job? = null
 
     val isSustainedPerformanceSupported: Boolean = runCatching {
         val pm = application.getSystemService(PowerManager::class.java)
@@ -209,42 +228,22 @@ class SettingsViewModel(
                     _isConfigLoaded.value = true
                 }
         }
+        viewModelScope.launch {
+            preferences.config
+                .map { it.receiveUpdates }
+                .distinctUntilChanged()
+                .collect { enabled ->
+                    if (enabled) {
+                        UpdateNotifier.schedulePeriodicCheck(application)
+                    } else {
+                        UpdateNotifier.cancelPeriodicCheck(application)
+                    }
+                }
+        }
     }
 
     fun setThemeMode(mode: ThemeMode) = launchUpdate {
         preferences.setThemeMode(mode)
-    }
-
-    fun setMpRole(role: MultiplayerRole) = launchUpdate {
-        preferences.setMpRole(role)
-    }
-
-    fun setMpGuestCount(count: Int) = launchUpdate {
-        preferences.setMpGuestCount(count)
-    }
-
-    fun setMpNetProfile(profile: MultiplayerNetProfile) = launchUpdate {
-        preferences.setMpNetProfile(profile)
-    }
-
-    fun setMpDelegateAudioSpu(enabled: Boolean) = launchUpdate {
-        preferences.setMpDelegateAudioSpu(enabled)
-    }
-
-    fun setMpAdaptiveGuestSkip(enabled: Boolean) = launchUpdate {
-        preferences.setMpAdaptiveGuestSkip(enabled)
-    }
-
-    fun setMpAllowSaveTransfer(enabled: Boolean) = launchUpdate {
-        preferences.setMpAllowSaveTransfer(enabled)
-    }
-
-    fun setMpWantSaveOnLeave(enabled: Boolean) = launchUpdate {
-        preferences.setMpWantSaveOnLeave(enabled)
-    }
-
-    fun setMpLastHostIp(ip: String) = launchUpdate {
-        preferences.setMpLastHostIp(ip)
     }
 
     fun setMpLastRom(uri: String?, name: String?) = launchUpdate {
@@ -265,328 +264,148 @@ class SettingsViewModel(
         MultiplayerJsonParser.parseHardware(raw)
     }
 
-    private fun videoFilterCode(config: PenguinDSConfig): Int =
-        MultiplayerCapacitySettings.videoFilterCode(config.videoFilter)
-
-    private fun bitrateKbpsFor(profile: MultiplayerNetProfile): Int =
-        MultiplayerCapacitySettings.bitrateKbps(profile)
-
-    private suspend fun collectExtras(): String = runCatching {
-        MultiplayerPlatformHelper.collectHardwareProbe(getApplication())
-    }.getOrDefault("{}")
-
-    private suspend fun romHashFor(uriString: String?): Long {
-        if (uriString.isNullOrBlank()) return 0L
-        if (!bridge.isAvailable) return 0L
-        return runCatching {
-            getApplication<Application>().contentResolver
-                .openFileDescriptor(Uri.parse(uriString), "r")
-                ?.use { pfd -> bridge.capacityRomHash(pfd.fd) } ?: 0L
-        }.getOrDefault(0L)
-    }
-
-    suspend fun validateCalibration(
-        config: PenguinDSConfig = this.config.value,
-    ): CalibrationValidation = withContext(Dispatchers.IO) {
-        if (!bridge.isAvailable) return@withContext CalibrationValidation()
-        val extras = collectExtras()
-        val hint = MultiplayerPlatformHelper.readThermalStatusHint(getApplication())
-        val hash = romHashFor(config.mpLastRomUri)
-        val raw = runCatching {
-            bridge.capacityValidateCalibration(
-                recordJson = config.mpCalibrationRecordJson.orEmpty(),
-                romHash = hash,
-                videoFilter = videoFilterCode(config),
-                netProfile = config.mpNetProfile.nativeCode,
-                bitrateKbps = bitrateKbpsFor(config.mpNetProfile),
-                keyframeMs = config.mpNetProfile.keyframeMs,
-                delegateAudioSpu = config.mpDelegateAudioSpu,
-                lowBandwidthRgb565 = config.lowBandwidthRgb565,
-                extrasJson = extras,
-                thermalStatusHint = hint,
-            )
-        }.getOrDefault("{}")
-        MultiplayerJsonParser.parseCalibrationValidation(raw)
-    }
-
-    suspend fun loadCapacitySelection(
-        config: PenguinDSConfig = this.config.value,
-    ): CapacitySelectionSnapshot = withContext(Dispatchers.IO) {
-        if (!bridge.isAvailable) return@withContext CapacitySelectionSnapshot()
-        val extras = collectExtras()
-        val hint = MultiplayerPlatformHelper.readThermalStatusHint(getApplication())
-        val hash = romHashFor(config.mpLastRomUri)
-        val raw = runCatching {
-            bridge.capacitySelectGuests(
-                recordJson = config.mpCalibrationRecordJson.orEmpty(),
-                romHash = hash,
-                videoFilter = videoFilterCode(config),
-                netProfile = config.mpNetProfile.nativeCode,
-                bitrateKbps = bitrateKbpsFor(config.mpNetProfile),
-                keyframeMs = config.mpNetProfile.keyframeMs,
-                delegateAudioSpu = config.mpDelegateAudioSpu,
-                lowBandwidthRgb565 = config.lowBandwidthRgb565,
-                extrasJson = extras,
-                thermalStatusHint = hint,
-                userMaxGuests = config.mpGuestCount,
-                gameMaxPlayers = 8,
-            )
-        }.getOrDefault("{}")
-        MultiplayerJsonParser.parseCapacitySelection(raw)
-    }
-
-    suspend fun checkCalibrationGate(): CapacityGateResult = withContext(Dispatchers.IO) {
-        if (!bridge.isAvailable) {
-            return@withContext CapacityGateResult(
-                allowed = false,
-                reasonCode = "unavailable",
-                reasonEs = "Calibracion no disponible en este build.",
-                reasonEn = "Calibration unavailable in this build.",
-            )
-        }
-        val app = getApplication<Application>()
-        val (batteryPercent, charging) = MultiplayerPlatformHelper.readBatteryStatus(app)
-        val batterySaver = runCatching {
-            app.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true
-        }.getOrDefault(false)
-        val hint = MultiplayerPlatformHelper.readThermalStatusHint(app)
-        val active = bridge.isEmulationActive() ||
-            runCatching { bridge.mpIsHostActive() }.getOrDefault(false) ||
-            runCatching { bridge.mpIsClientActive() }.getOrDefault(false)
-        val raw = runCatching {
-            bridge.capacityCheckGate(charging, batteryPercent, batterySaver, hint, active)
-        }.getOrDefault("{}")
-        MultiplayerJsonParser.parseGateResult(raw)
-    }
-
-    suspend fun startCalibration(): CapacityStartResult = withContext(Dispatchers.IO) {
-        if (!bridge.isAvailable) {
-            return@withContext CapacityStartResult(
-                ok = false,
-                reasonCode = "unavailable",
-                reasonEs = "Calibracion no disponible en este build.",
-                reasonEn = "Calibration unavailable in this build.",
-            )
-        }
-        val cfg = config.value
-        if (cfg.mpLastRomUri.isNullOrBlank()) {
-            return@withContext CapacityStartResult(
-                ok = false,
-                reasonCode = "no_rom",
-                reasonEs = "Elige una ROM antes de calibrar.",
-                reasonEn = "Choose a ROM before calibrating.",
-            )
-        }
-        val gate = checkCalibrationGate()
-        if (!gate.allowed) {
-            return@withContext CapacityStartResult(
-                ok = false,
-                reasonCode = gate.reasonCode,
-                reasonEs = gate.reasonEs,
-                reasonEn = gate.reasonEn,
-            )
-        }
-        val app = getApplication<Application>()
-        val (batteryPercent, charging) = MultiplayerPlatformHelper.readBatteryStatus(app)
-        val batterySaver = runCatching {
-            app.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true
-        }.getOrDefault(false)
-        val hint = MultiplayerPlatformHelper.readThermalStatusHint(app)
-        val headroom = MultiplayerPlatformHelper.readThermalHeadroom(app)
-        val extras = collectExtras()
-        val pfd = runCatching {
-            app.contentResolver.openFileDescriptor(Uri.parse(cfg.mpLastRomUri), "r")
-        }.getOrNull()
-        if (pfd == null) {
-            return@withContext CapacityStartResult(
-                ok = false,
-                reasonCode = "rom_open",
-                reasonEs = "No se pudo abrir la ROM seleccionada.",
-                reasonEn = "Could not open the selected ROM.",
-            )
-        }
-        // El fd se transfiere al nativo (que lo cierra); detachFd evita doble cierre.
-        val fd = pfd.detachFd()
-        pfd.close()
-        val singlePlayerActive = bridge.isEmulationActive() ||
-            runCatching { bridge.mpIsHostActive() }.getOrDefault(false) ||
-            runCatching { bridge.mpIsClientActive() }.getOrDefault(false)
-        val request = CapacityBenchmarkRequest(
-            fd = fd,
-            romName = cfg.mpLastRomName.orEmpty().ifBlank { "game.nds" },
-            saveDir = defaultSavesPath,
-            userMaxGuests = cfg.mpGuestCount.coerceIn(1, 7),
-            gameMaxPlayers = 8,
-            maxGuests = 7,
-            netProfile = cfg.mpNetProfile.nativeCode,
-            bitrateKbps = bitrateKbpsFor(cfg.mpNetProfile),
-            keyframeMs = cfg.mpNetProfile.keyframeMs,
-            delegateAudioSpu = cfg.mpDelegateAudioSpu,
-            videoFilter = videoFilterCode(cfg),
-            lowBandwidthRgb565 = cfg.lowBandwidthRgb565,
-            warmupSec = -1,
-            stepSec = -1,
-            confirmSec = -1,
-            radioProbeMs = -1,
-            thermalStatusHint = hint,
-            extrasJson = extras,
-            batterySaver = batterySaver,
-            batteryPercent = batteryPercent,
-            charging = charging,
-            singlePlayerActive = singlePlayerActive,
-            thermalHeadroom = headroom,
-            notes = "rom=" + cfg.mpLastRomName.orEmpty(),
-        )
-        val raw = runCatching { bridge.capacityStartBenchmark(request) }.getOrDefault("{}")
-        MultiplayerJsonParser.parseStartResult(raw)
-    }
-
-    @Volatile
-    private var lastPersistedCalibrationRecord: String? = null
-
-    suspend fun pollBenchmarkStatus(): BenchmarkStatusSnapshot = withContext(Dispatchers.IO) {
-        if (!bridge.isAvailable) return@withContext BenchmarkStatusSnapshot()
-        val app = getApplication<Application>()
-        val hint = MultiplayerPlatformHelper.readThermalStatusHint(app)
-        val headroom = MultiplayerPlatformHelper.readThermalHeadroom(app)
-        val batterySaver = runCatching {
-            app.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true
-        }.getOrDefault(false)
-        runCatching { bridge.capacityUpdateThermalHint(hint, headroom, batterySaver) }
-        val raw = runCatching { bridge.capacityGetBenchmarkStatusJson() }.getOrDefault("{}")
-        val status = MultiplayerJsonParser.parseBenchmarkStatus(raw)
-        if (status.done && status.recordJson.isNotBlank() &&
-            status.recordJson != lastPersistedCalibrationRecord
-        ) {
-            lastPersistedCalibrationRecord = status.recordJson
-            preferences.setMpCalibrationRecord(status.recordJson)
-        }
-        status
-    }
-
-    fun cancelCalibration() {
-        if (bridge.isAvailable) runCatching { bridge.capacityCancelBenchmark() }
-    }
-
-    fun stopCalibration() {
-        if (bridge.isAvailable) runCatching { bridge.capacityStopBenchmark() }
-    }
-
-    suspend fun buildDiagnosticsJson(): String = withContext(Dispatchers.IO) {
-        val cfg = config.value
-        val app = getApplication<Application>()
-        val extras = collectExtras()
-        val hint = MultiplayerPlatformHelper.readThermalStatusHint(app)
-        val hash = romHashFor(cfg.mpLastRomUri)
-        val hwRaw = runCatching { bridge.getHardwareSummaryJsonExt(hint, extras) }.getOrDefault("{}")
-        val validationRaw = runCatching {
-            bridge.capacityValidateCalibration(
-                recordJson = cfg.mpCalibrationRecordJson.orEmpty(),
-                romHash = hash,
-                videoFilter = videoFilterCode(cfg),
-                netProfile = cfg.mpNetProfile.nativeCode,
-                bitrateKbps = bitrateKbpsFor(cfg.mpNetProfile),
-                keyframeMs = cfg.mpNetProfile.keyframeMs,
-                delegateAudioSpu = cfg.mpDelegateAudioSpu,
-                lowBandwidthRgb565 = cfg.lowBandwidthRgb565,
-                extrasJson = extras,
-                thermalStatusHint = hint,
-            )
-        }.getOrDefault("{}")
-        val selectionRaw = runCatching {
-            bridge.capacitySelectGuests(
-                recordJson = cfg.mpCalibrationRecordJson.orEmpty(),
-                romHash = hash,
-                videoFilter = videoFilterCode(cfg),
-                netProfile = cfg.mpNetProfile.nativeCode,
-                bitrateKbps = bitrateKbpsFor(cfg.mpNetProfile),
-                keyframeMs = cfg.mpNetProfile.keyframeMs,
-                delegateAudioSpu = cfg.mpDelegateAudioSpu,
-                lowBandwidthRgb565 = cfg.lowBandwidthRgb565,
-                extrasJson = extras,
-                thermalStatusHint = hint,
-                userMaxGuests = cfg.mpGuestCount,
-                gameMaxPlayers = 8,
-            )
-        }.getOrDefault("{}")
-        val benchmarkRaw = runCatching { bridge.capacityGetBenchmarkStatusJson() }.getOrDefault("{}")
-        val appVersion = runCatching {
-            app.packageManager.getPackageInfo(app.packageName, 0).versionName.orEmpty()
-        }.getOrDefault("")
-        val root = org.json.JSONObject()
-        root.put("generatedAtMs", System.currentTimeMillis())
-        root.put("appVersion", appVersion)
-        root.put("hardware", org.json.JSONObject(hwRaw))
-        root.put("calibrationRecord", cfg.mpCalibrationRecordJson?.takeIf { it.isNotBlank() }
-            ?.let { runCatching { org.json.JSONObject(it) }.getOrNull() } ?: org.json.JSONObject.NULL)
-        root.put("calibrationValidation", org.json.JSONObject(validationRaw))
-        root.put("selection", org.json.JSONObject(selectionRaw))
-        root.put("benchmarkStatus", org.json.JSONObject(benchmarkRaw))
-        val events = org.json.JSONArray()
-        cfg.mpSessionEventsJsonl.lineSequence().filter { it.isNotBlank() }.forEach { line ->
-            runCatching { org.json.JSONObject(line) }.getOrNull()?.let { events.put(it) }
-        }
-        root.put("sessionEvents", events)
-        val cfgObj = org.json.JSONObject()
-        cfgObj.put("mpGuestCount", cfg.mpGuestCount)
-        cfgObj.put("mpNetProfile", cfg.mpNetProfile.nativeCode)
-        cfgObj.put("mpDelegateAudioSpu", cfg.mpDelegateAudioSpu)
-        cfgObj.put("mpAdaptiveGuestSkip", cfg.mpAdaptiveGuestSkip)
-        cfgObj.put("mpAllowSaveTransfer", cfg.mpAllowSaveTransfer)
-        cfgObj.put("videoFilter", cfg.videoFilter.name)
-        cfgObj.put("lowBandwidthRgb565", cfg.lowBandwidthRgb565)
-        cfgObj.put("threadedRender", cfg.threadedRender)
-        cfgObj.put("depth16Bit", cfg.depth16Bit)
-        cfgObj.put("frameSkipMode", cfg.frameSkipMode.name)
-        cfgObj.put("maxConsecutiveFrameSkips", cfg.maxConsecutiveFrameSkips)
-        cfgObj.put("adaptivePerformance", cfg.adaptivePerformance)
-        cfgObj.put("useJit", cfg.useJit)
-        cfgObj.put("romName", cfg.mpLastRomName.orEmpty())
-        root.put("config", cfgObj)
-        val json = root.toString(2)
-        preferences.setMpDiagnosticsJson(json)
-        json
-    }
-
-    suspend fun buildDiagnosticsCsv(): String = withContext(Dispatchers.IO) {
-        val app = getApplication<Application>()
-        val extras = collectExtras()
-        val hint = MultiplayerPlatformHelper.readThermalStatusHint(app)
-        val hardwareCsv = runCatching { bridge.capacityHardwareCsv(extras, hint) }.getOrDefault("")
-        val cfg = config.value
-        val eventsCsv = StringBuilder()
-        eventsCsv.append("\ntimestamp_ms,event,bitrate_kbps,resolution_level,accept_joins,guest_slot,min_fps,frame_p95_ms,thermal_status,encoder_queue,latency_ms,loss_percent,active_guests\n")
-        cfg.mpSessionEventsJsonl.lineSequence().filter { it.isNotBlank() }.forEach { line ->
-            runCatching {
-                val o = org.json.JSONObject(line)
-                eventsCsv.append(o.optLong("tsMs", 0L)).append(',')
-                eventsCsv.append(o.optString("kind", "")).append(',')
-                eventsCsv.append(o.optInt("bitrateKbps", 0)).append(',')
-                eventsCsv.append(o.optInt("resolutionLevel", 0)).append(',')
-                eventsCsv.append(if (o.optBoolean("acceptJoins", true)) 1 else 0).append(',')
-                eventsCsv.append(o.optInt("guestSlot", 0)).append(',')
-                eventsCsv.append(o.optDouble("minFps", 0.0)).append(',')
-                eventsCsv.append(o.optDouble("frameP95Ms", 0.0)).append(',')
-                eventsCsv.append(o.optInt("thermalStatus", 0)).append(',')
-                eventsCsv.append(o.optInt("encoderQueue", 0)).append(',')
-                eventsCsv.append(o.optDouble("latencyMs", 0.0)).append(',')
-                eventsCsv.append(o.optDouble("lossPercent", 0.0)).append(',')
-                eventsCsv.append(o.optInt("activeGuests", 0)).append('\n')
-            }
-        }
-        val csv = hardwareCsv + eventsCsv.toString()
-        preferences.setMpDiagnosticsJson(csv)
-        csv
-    }
-
     fun getBridge(): EmulatorBridge = bridge
 
     fun setReceiveUpdates(enabled: Boolean) = launchUpdate {
         preferences.setReceiveUpdates(enabled)
+        if (enabled) {
+            UpdateNotifier.schedulePeriodicCheck(getApplication())
+        } else {
+            UpdateNotifier.cancelPeriodicCheck(getApplication())
+        }
     }
 
     suspend fun claimDailyUpdateCheck(nowMillis: Long = System.currentTimeMillis()): Boolean =
         preferences.claimDailyUpdateCheck(nowMillis)
+
+    private fun installedVersionName(): String = runCatching {
+        val app = getApplication<Application>()
+        app.packageManager.getPackageInfo(app.packageName, 0).versionName.orEmpty()
+    }.getOrDefault("")
+
+    fun checkForUpdates(manual: Boolean = true, showPromptIfAvailable: Boolean = !manual) {
+        if (updateJob?.isActive == true) return
+        val current = _updateState.value
+        if (current is UpdateUiState.Downloading) return
+
+        updateJob = viewModelScope.launch {
+            val app = getApplication<Application>()
+            if (manual) {
+                _updateState.value = UpdateUiState.Checking
+            }
+            try {
+                val installedVersion = installedVersionName()
+                val preferredAbi = android.os.Build.SUPPORTED_ABIS.firstOrNull()
+                val manifest = withContext(Dispatchers.IO) {
+                    if (UpdateService.MANIFEST_URL.isNotBlank()) {
+                        UpdateService.fetchManifest(UpdateService.MANIFEST_URL)
+                    } else {
+                        UpdateService.fetchLatestGitHubRelease(preferredAbi = preferredAbi)
+                    }
+                }
+                if (manifest == null) {
+                    if (manual) _updateState.value = UpdateUiState.NoRelease
+                    return@launch
+                }
+                if (UpdateService.isNewerVersion(manifest.version, installedVersion)) {
+                    val cachedApk = UpdateService.apkFileForVersion(app, manifest.version)
+                    if (cachedApk.exists() && cachedApk.length() > 0L) {
+                        _updateState.value = UpdateUiState.ReadyToInstall(
+                            manifest = manifest,
+                            apkPath = cachedApk.absolutePath,
+                        )
+                    } else {
+                        _updateState.value = UpdateUiState.Available(manifest)
+                    }
+                    if (showPromptIfAvailable) {
+                        _promptUpdateManifest.value = manifest
+                    }
+                    val lastNotified = preferences.getLastNotifiedUpdateVersion()
+                    if (!manual && lastNotified != manifest.version) {
+                        UpdateNotifier.showUpdateNotification(app, manifest)
+                        preferences.setLastNotifiedUpdateVersion(manifest.version)
+                    }
+                } else {
+                    if (manual) {
+                        _updateState.value = UpdateUiState.UpToDate(installedVersion)
+                    }
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                android.util.Log.w("PenguinDS", "No se pudo comprobar si hay actualizaciones.", error)
+                if (manual) {
+                    _updateState.value = UpdateUiState.Error(
+                        message = error.localizedMessage ?: error.javaClass.simpleName,
+                    )
+                }
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate(manifest: UpdateManifest) {
+        if (updateJob?.isActive == true && _updateState.value is UpdateUiState.Downloading) return
+        val app = getApplication<Application>()
+        _updateState.value = UpdateUiState.Downloading(manifest, progressPercent = null)
+        _promptUpdateManifest.value = manifest
+
+        updateJob = viewModelScope.launch {
+            try {
+                val destFile = UpdateService.apkFileForVersion(app, manifest.version)
+                withContext(Dispatchers.IO) {
+                    UpdateService.clearStaleApks(app, keepFileName = destFile.name)
+                    UpdateService.downloadApkToFile(manifest, destFile) { downloaded, total ->
+                        val pct = if (total > 0L) {
+                            ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
+                        } else {
+                            null
+                        }
+                        _updateState.value = UpdateUiState.Downloading(manifest, pct)
+                    }
+                }
+                val installResult = UpdateService.installApk(app, destFile)
+                _updateState.value = UpdateUiState.ReadyToInstall(
+                    manifest = manifest,
+                    apkPath = destFile.absolutePath,
+                    needsPermission = installResult == ApkInstallResult.NEEDS_PERMISSION,
+                    installFailed = installResult == ApkInstallResult.FAILED,
+                )
+                if (installResult == ApkInstallResult.STARTED) {
+                    _promptUpdateManifest.value = null
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                android.util.Log.w("PenguinDS", "Error al descargar la actualización.", error)
+                _updateState.value = UpdateUiState.Error(
+                    message = error.localizedMessage ?: error.javaClass.simpleName,
+                    manifest = manifest,
+                )
+            }
+        }
+    }
+
+    fun installDownloadedUpdate() {
+        val state = _updateState.value as? UpdateUiState.ReadyToInstall ?: return
+        val app = getApplication<Application>()
+        val file = java.io.File(state.apkPath)
+        if (!file.exists() || file.length() == 0L) {
+            downloadAndInstallUpdate(state.manifest)
+            return
+        }
+        val result = UpdateService.installApk(app, file)
+        _updateState.value = state.copy(
+            needsPermission = result == ApkInstallResult.NEEDS_PERMISSION,
+            installFailed = result == ApkInstallResult.FAILED,
+        )
+        if (result == ApkInstallResult.STARTED) {
+            _promptUpdateManifest.value = null
+        }
+    }
+
+    fun dismissUpdatePrompt() {
+        _promptUpdateManifest.value = null
+    }
 
     fun setSustainedPerformanceMode(enabled: Boolean) = launchUpdate {
         preferences.setSustainedPerformanceMode(enabled)
@@ -697,6 +516,10 @@ class SettingsViewModel(
         preferences.setSyncRtc(enabled)
     }
 
+    fun setHardware3D(enabled: Boolean) = launchUpdate {
+        preferences.setHardware3D(enabled)
+    }
+
     fun setThreadedRender(enabled: Boolean) = launchUpdate {
         preferences.setThreadedRender(enabled)
     }
@@ -711,6 +534,10 @@ class SettingsViewModel(
 
     fun setLowBandwidthRgb565(enabled: Boolean) = launchUpdate {
         preferences.setLowBandwidthRgb565(enabled)
+    }
+
+    fun setUseVulkan(enabled: Boolean) = launchUpdate {
+        preferences.setUseVulkan(enabled)
     }
 
     fun setAdaptivePerformance(enabled: Boolean) = launchUpdate {
@@ -914,6 +741,10 @@ class SettingsViewModel(
 
     fun setDiagnosticsMaxSizeMb(sizeMb: Int) = launchUpdate {
         preferences.setDiagnosticsMaxSizeMb(sizeMb)
+    }
+
+    fun setDiagnosticsIncludeGameName(enabled: Boolean) = launchUpdate {
+        preferences.setDiagnosticsIncludeGameName(enabled)
     }
 
     private fun launchUpdate(block: suspend () -> Unit) {

@@ -321,7 +321,7 @@ fun PenguinDSPrimaryButton(
                 onClick = onClick,
             )
             .padding(
-                horizontal = PenguinDSSpacing.lg,
+                horizontal = PenguinDSSpacing.md,
                 vertical = if (minHeight < PenguinDSDimens.MinTouchTarget) 4.dp else PenguinDSSpacing.md,
             ),
         contentAlignment = Alignment.Center,
@@ -366,7 +366,7 @@ fun PenguinDSSecondaryButton(
                 contentColor = extendedColors.accent,
                 disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
             ),
-            contentPadding = PaddingValues(horizontal = PenguinDSSpacing.lg, vertical = PenguinDSSpacing.md),
+            contentPadding = PaddingValues(horizontal = PenguinDSSpacing.md, vertical = PenguinDSSpacing.md),
             modifier = modifier.heightIn(min = PenguinDSDimens.MinTouchTarget),
         ) {
             ButtonLabelRow(
@@ -392,7 +392,7 @@ fun PenguinDSSecondaryButton(
                 disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
                 disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
             ),
-            contentPadding = PaddingValues(horizontal = PenguinDSSpacing.lg, vertical = PenguinDSSpacing.md),
+            contentPadding = PaddingValues(horizontal = PenguinDSSpacing.md, vertical = PenguinDSSpacing.md),
             modifier = modifier.heightIn(min = PenguinDSDimens.MinTouchTarget),
         ) {
             ButtonLabelRow(
@@ -436,7 +436,7 @@ fun PenguinDSDestructiveButton(
             disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
             disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
         ),
-        contentPadding = PaddingValues(horizontal = PenguinDSSpacing.lg, vertical = PenguinDSSpacing.md),
+        contentPadding = PaddingValues(horizontal = PenguinDSSpacing.md, vertical = PenguinDSSpacing.md),
         modifier = modifier.heightIn(min = PenguinDSDimens.MinTouchTarget),
     ) {
         ButtonLabelRow(
@@ -1144,6 +1144,88 @@ fun PenguinDSActionDialog(
  * - Una frase con la consecuencia
  * - Botones Cancelar + acción destructiva en rojo (nunca Sí/No)
  */
+/**
+ * Fila adaptativa de botones para diálogos: usa 2 columnas en pantallas normales y apila
+ * verticalmente a ancho completo cuando el ancho es compacto, la fuente del sistema es grande
+ * o las etiquetas son largas, evitando que "Aceptar" / "Cancelar" se corten o rompan en otros teléfonos.
+ */
+@Composable
+fun PenguinDSDialogButtonRow(
+    cancelLabel: String,
+    confirmLabel: String,
+    onCancel: () -> Unit,
+    onConfirm: () -> Unit,
+    modifier: Modifier = Modifier,
+    cancelEnabled: Boolean = true,
+    confirmEnabled: Boolean = true,
+    destructive: Boolean = false,
+    cancelModifier: Modifier = Modifier,
+    confirmModifier: Modifier = Modifier,
+) {
+    val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val longestChars = maxOf(cancelLabel.length, confirmLabel.length)
+        val stackVertically = maxWidth < 260.dp || fontScale >= 1.25f || (maxWidth < 320.dp && longestChars > 11)
+        if (stackVertically) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
+            ) {
+                if (destructive) {
+                    PenguinDSDestructiveButton(
+                        text = confirmLabel,
+                        onClick = onConfirm,
+                        enabled = confirmEnabled,
+                        modifier = confirmModifier.fillMaxWidth(),
+                    )
+                } else {
+                    PenguinDSPrimaryButton(
+                        text = confirmLabel,
+                        onClick = onConfirm,
+                        enabled = confirmEnabled,
+                        modifier = confirmModifier.fillMaxWidth(),
+                    )
+                }
+                PenguinDSSecondaryButton(
+                    text = cancelLabel,
+                    onClick = onCancel,
+                    enabled = cancelEnabled,
+                    outlined = true,
+                    modifier = cancelModifier.fillMaxWidth(),
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
+            ) {
+                PenguinDSSecondaryButton(
+                    text = cancelLabel,
+                    onClick = onCancel,
+                    enabled = cancelEnabled,
+                    outlined = true,
+                    modifier = cancelModifier.weight(1f),
+                )
+                if (destructive) {
+                    PenguinDSDestructiveButton(
+                        text = confirmLabel,
+                        onClick = onConfirm,
+                        enabled = confirmEnabled,
+                        modifier = confirmModifier.weight(1f),
+                    )
+                } else {
+                    PenguinDSPrimaryButton(
+                        text = confirmLabel,
+                        onClick = onConfirm,
+                        enabled = confirmEnabled,
+                        modifier = confirmModifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PenguinDSDestructiveConfirmDialog(
@@ -1219,42 +1301,13 @@ fun PenguinDSDestructiveConfirmDialog(
 
             Spacer(modifier = Modifier.height(PenguinDSSpacing.xl))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
-            ) {
-                OutlinedButton(
-                    onClick = onDismiss,
-                    shape = PenguinDSButtonShape,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    contentPadding = PaddingValues(horizontal = PenguinDSSpacing.sm, vertical = PenguinDSSpacing.md),
-                    modifier = Modifier.weight(1f).heightIn(min = PenguinDSDimens.MinTouchTarget),
-                ) {
-                    Text(
-                        text = cancelLabel,
-                        style = MaterialTheme.typography.labelLarge,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-                Button(
-                    onClick = onConfirm,
-                    shape = PenguinDSButtonShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError,
-                    ),
-                    contentPadding = PaddingValues(horizontal = PenguinDSSpacing.sm, vertical = PenguinDSSpacing.md),
-                    modifier = Modifier.weight(1f).heightIn(min = PenguinDSDimens.MinTouchTarget),
-                ) {
-                    Text(
-                        text = confirmLabel,
-                        style = MaterialTheme.typography.labelLarge,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-            }
+            PenguinDSDialogButtonRow(
+                cancelLabel = cancelLabel,
+                confirmLabel = confirmLabel,
+                onCancel = onDismiss,
+                onConfirm = onConfirm,
+                destructive = true,
+            )
         }
     }
 }

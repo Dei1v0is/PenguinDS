@@ -1,31 +1,16 @@
 package com.penguinds.emu.data
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
 import androidx.compose.runtime.Immutable
+import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONArray
 import org.json.JSONObject
-
-enum class MultiplayerRole {
-    SINGLE,
-    HOST,
-    CLIENT,
-}
-
-enum class MultiplayerNetProfile(val nativeCode: Int, val keyframeMs: Int) {
-    LIGHT(0, 2000),
-    BALANCED(1, 1500),
-    HIGH_QUALITY(2, 1000),
-    ;
-
-    companion object {
-        fun fromCode(code: Int): MultiplayerNetProfile =
-            entries.firstOrNull { it.nativeCode == code } ?: LIGHT
-    }
-}
 
 @Immutable
 data class HardwareSummary(
@@ -76,219 +61,6 @@ data class HardwareSummary(
     val localIp: String = "127.0.0.1",
     val recommendationEs: String = "",
     val recommendationEn: String = "",
-)
-
-@Immutable
-data class HostSlotSnapshot(
-    val slot: Int,
-    val connected: Boolean,
-    val ready: Boolean,
-    val clientIp: String,
-    val clientName: String = "",
-    val rttMs: Float,
-    val fps: Float,
-    val kbps: Float,
-    val skippedFrames: Int,
-    val unackedFrames: Int,
-    val videoCodec: String = "raw",
-    val audioCodec: String = "adpcm",
-    val videoFallback: Boolean = false,
-    val audioFallback: Boolean = false,
-    val encoderName: String = "",
-    val convertMs: Float = 0f,
-    val h264Frames: Int = 0,
-    val videoError: String = "",
-)
-
-@Immutable
-data class HostStatusSnapshot(
-    val running: Boolean = false,
-    val guestCount: Int = 0,
-    val connectedGuests: Int = 0,
-    val profile: Int = 0,
-    val keyframeMs: Int = 2000,
-    val delegateAudioSpu: Boolean = false,
-    val adaptiveGuestSkip: Boolean = true,
-    val localIp: String = "",
-    val romName: String = "",
-    val acceptJoins: Boolean = true,
-    val governorLoadStage: Int = 0,
-    val governorBitrateKbps: Int = 2500,
-    val governorLastNotice: String = "",
-    val governorLastNoticeEs: String = "",
-    val minFps: Float = 0f,
-    val frameP95Ms: Float = 0f,
-    val maxLatencyMs: Float = 0f,
-    val maxLossPercent: Float = 0f,
-    val thermalStatus: Int = 0,
-    val slots: List<HostSlotSnapshot> = emptyList(),
-)
-
-@Immutable
-data class DiscoveredRoomInfo(
-    val hostIp: String,
-    val hostName: String = "",
-    val roomId: Long,
-    val session: Long,
-    val romHash: Long,
-    val freeSlots: Int,
-    val keyframeMs: Int,
-    val profile: Int,
-)
-
-@Immutable
-data class ClientStatusSnapshot(
-    val state: Int = 0,
-    val hostIp: String = "",
-    val hostName: String = "",
-    val playerName: String = "",
-    val slot: Int = 0,
-    val rttMs: Float = 0f,
-    val videoFps: Float = 0f,
-    val kbps: Float = 0f,
-    val lastFrameId: Long = 0L,
-    val keyframeRequests: Long = 0L,
-    val audioDelegatedSpu: Boolean = false,
-    val saveTransferred: Boolean = false,
-    val lastError: String = "",
-    val lossPercent: Float = 0f,
-    val videoCodec: String = "raw",
-    val audioCodec: String = "adpcm",
-    val videoFallback: Boolean = false,
-    val audioFallback: Boolean = false,
-    val decoderName: String = "",
-    val h264Frames: Int = 0,
-    val videoError: String = "",
-)
-
-@Immutable
-data class CapacityBenchmarkRequest(
-    val fd: Int,
-    val romName: String,
-    val saveDir: String,
-    val userMaxGuests: Int,
-    val gameMaxPlayers: Int,
-    val maxGuests: Int,
-    val netProfile: Int,
-    val bitrateKbps: Int,
-    val keyframeMs: Int,
-    val delegateAudioSpu: Boolean,
-    val videoFilter: Int,
-    val lowBandwidthRgb565: Boolean,
-    val warmupSec: Int = -1,
-    val stepSec: Int = -1,
-    val confirmSec: Int = -1,
-    val radioProbeMs: Int = -1,
-    val thermalStatusHint: Int = -1,
-    val extrasJson: String = "{}",
-    val batterySaver: Boolean = false,
-    val batteryPercent: Float = 100f,
-    val charging: Boolean = true,
-    val singlePlayerActive: Boolean = false,
-    val thermalHeadroom: Float = -1f,
-    val notes: String = "",
-)
-
-@Immutable
-data class CapacityGateResult(
-    val allowed: Boolean = false,
-    val reasonCode: String = "",
-    val reasonEs: String = "",
-    val reasonEn: String = "",
-)
-
-@Immutable
-data class CapacityStartResult(
-    val ok: Boolean = false,
-    val reasonCode: String = "",
-    val reasonEs: String = "",
-    val reasonEn: String = "",
-)
-
-@Immutable
-data class BenchmarkStatusSnapshot(
-    val running: Boolean = false,
-    val finished: Boolean = false,
-    val done: Boolean = false,
-    val failed: Boolean = false,
-    val cancelled: Boolean = false,
-    val phase: String = "idle",
-    val currentLevel: Int = 0,
-    val chosenLevel: Int = 0,
-    val measuredGuests: Int = 0,
-    val failedMetric: String = "",
-    val messageEs: String = "",
-    val messageEn: String = "",
-    val phaseProgress01: Double = 0.0,
-    val overallProgress01: Double = 0.0,
-    val elapsedMs: Long = 0L,
-    val activeGuests: Int = 0,
-    val minFps: Float = 0f,
-    val frameP95Ms: Float = 0f,
-    val frameP99Ms: Float = 0f,
-    val thermalStatus: Int = 0,
-    val maxTempC: Float = 0f,
-    val availableMemMiB: Int = 0,
-    val rssMiB: Int = 0,
-    val cpuPercent: Float = 0f,
-    val encoderOpenFailures: Int = 0,
-    val encoderCapacity: Int = 0,
-    val encoderFallbackUsed: Boolean = false,
-    val radioCapacity: Int = 0,
-    val simulatedLossPercent: Float = 0f,
-    val simulatedLatencyMs: Int = 0,
-    val recordJson: String = "",
-    val logText: String = "",
-)
-
-@Immutable
-data class CalibrationValidation(
-    val valid: Boolean = false,
-    val parsed: Boolean = false,
-    val reason: String = "sin_calibracion",
-    val measuredGuests: Int = 0,
-    val cpuCapacity: Int = 0,
-    val ramCapacity: Int = 0,
-    val encoderCapacity: Int = 0,
-    val radioCapacity: Int = 0,
-    val thermalCapacity: Int = 0,
-    val limitingFactor: Int = 0,
-    val confirmSeconds: Int = 0,
-    val timestampMs: Long = 0L,
-    val observedMinFps: Float = 0f,
-    val observedP95Ms: Float = 0f,
-    val observedMaxTempC: Float = 0f,
-    val observedThermalStatus: Int = 0,
-    val availableEncoders: Int = 0,
-    val encoderFallbackUsed: Boolean = false,
-    val romHash: Long = 0L,
-)
-
-@Immutable
-data class CapacitySelectionSnapshot(
-    val valid: Boolean = false,
-    val reason: String = "sin_calibracion",
-    val measured: Boolean = false,
-    val guests: Int = 2,
-    val limitingFactor: Int = 8,
-    val limitingName: String = "uncalibrated",
-    val limitingNameEs: String = "calibrando",
-    val userLimit: Int = 7,
-    val gameLimit: Int = 7,
-    val effectiveEncoderLimit: Int = 7,
-    val encoderFallbackUsed: Boolean = false,
-    val requiresConfirmation: Boolean = false,
-    val measuredGuests: Int = 0,
-    val cpuCapacity: Int = 0,
-    val ramCapacity: Int = 0,
-    val encoderCapacity: Int = 0,
-    val radioCapacity: Int = 0,
-    val thermalCapacity: Int = 0,
-    val confirmSeconds: Int = 0,
-    val timestampMs: Long = 0L,
-    val observedMinFps: Float = 0f,
-    val observedP95Ms: Float = 0f,
-    val observedMaxTempC: Float = 0f,
 )
 
 object MultiplayerJsonParser {
@@ -348,240 +120,6 @@ object MultiplayerJsonParser {
             recommendationEn = o.optString("recommendationEn", ""),
         )
     }.getOrDefault(HardwareSummary())
-
-    fun parseHostStatus(json: String): HostStatusSnapshot = runCatching {
-        val o = JSONObject(json)
-        val arr = o.optJSONArray("slots") ?: JSONArray()
-        val slots = buildList {
-            for (i in 0 until arr.length()) {
-                val s = arr.optJSONObject(i) ?: continue
-                add(
-                    HostSlotSnapshot(
-                        slot = s.optInt("slot", i + 1),
-                        connected = s.optBoolean("connected", false),
-                        ready = s.optBoolean("ready", false),
-                        clientIp = s.optString("clientIp", ""),
-                        clientName = s.optString("clientName", ""),
-                        rttMs = s.optDouble("rttMs", 0.0).toFloat(),
-                        fps = s.optDouble("fps", 0.0).toFloat(),
-                        kbps = s.optDouble("kbps", 0.0).toFloat(),
-                        skippedFrames = s.optInt("skippedFrames", 0),
-                        unackedFrames = s.optInt("unackedFrames", 0),
-                        videoCodec = s.optString("videoCodec", "raw"),
-                        audioCodec = s.optString("audioCodec", "adpcm"),
-                        videoFallback = s.optBoolean("videoFallback", false),
-                        audioFallback = s.optBoolean("audioFallback", false),
-                        encoderName = s.optString("encoderName", ""),
-                        convertMs = s.optDouble("convertMs", 0.0).toFloat(),
-                        h264Frames = s.optInt("h264Frames", 0),
-                        videoError = s.optString("videoError", ""),
-                    ),
-                )
-            }
-        }
-        HostStatusSnapshot(
-            running = o.optBoolean("running", false),
-            guestCount = o.optInt("guestCount", 0),
-            connectedGuests = o.optInt("connectedGuests", 0),
-            profile = o.optInt("profile", 0),
-            keyframeMs = o.optInt("keyframeMs", 2000),
-            delegateAudioSpu = o.optBoolean("delegateAudioSpu", false),
-            adaptiveGuestSkip = o.optBoolean("adaptiveGuestSkip", true),
-            localIp = o.optString("localIp", ""),
-            romName = o.optString("romName", ""),
-            acceptJoins = o.optBoolean("acceptJoins", true),
-            governorLoadStage = o.optInt("governorLoadStage", 0),
-            governorBitrateKbps = o.optInt("governorBitrateKbps", 2500),
-            governorLastNotice = o.optString("governorLastNotice", ""),
-            governorLastNoticeEs = o.optString("governorLastNoticeEs", ""),
-            minFps = o.optDouble("minFps", 0.0).toFloat(),
-            frameP95Ms = o.optDouble("frameP95Ms", 0.0).toFloat(),
-            maxLatencyMs = o.optDouble("maxLatencyMs", 0.0).toFloat(),
-            maxLossPercent = o.optDouble("maxLossPercent", 0.0).toFloat(),
-            thermalStatus = o.optInt("thermalStatus", 0),
-            slots = slots,
-        )
-    }.getOrDefault(HostStatusSnapshot())
-
-    private fun parseU64AsLong(o: JSONObject, key: String): Long {
-        val raw = o.optString(key, "").trim()
-        if (raw.isEmpty()) return 0L
-        return raw.toLongOrNull() ?: raw.toULongOrNull()?.toLong() ?: o.optLong(key, 0L)
-    }
-
-    fun parseDiscoveredRooms(json: String): List<DiscoveredRoomInfo> = runCatching {
-        val arr = JSONArray(json)
-        buildList {
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                add(
-                    DiscoveredRoomInfo(
-                        hostIp = o.optString("hostIp", ""),
-                        hostName = o.optString("hostName", ""),
-                        roomId = parseU64AsLong(o, "roomId"),
-                        session = o.optLong("session", 0L),
-                        romHash = parseU64AsLong(o, "romHash"),
-                        freeSlots = o.optInt("freeSlots", 0),
-                        keyframeMs = o.optInt("keyframeMs", 1500),
-                        profile = o.optInt("profile", 0),
-                    ),
-                )
-            }
-        }
-    }.getOrDefault(emptyList())
-
-    fun parseClientStatus(json: String): ClientStatusSnapshot = runCatching {
-        val o = JSONObject(json)
-        ClientStatusSnapshot(
-            state = o.optInt("state", 0),
-            hostIp = o.optString("hostIp", ""),
-            hostName = o.optString("hostName", ""),
-            playerName = o.optString("playerName", ""),
-            slot = o.optInt("slot", 0),
-            rttMs = o.optDouble("rttMs", 0.0).toFloat(),
-            videoFps = o.optDouble("videoFps", 0.0).toFloat(),
-            kbps = o.optDouble("kbps", 0.0).toFloat(),
-            lastFrameId = o.optLong("lastFrameId", 0L),
-            keyframeRequests = o.optLong("keyframeRequests", 0L),
-            audioDelegatedSpu = o.optBoolean("audioDelegatedSpu", false),
-            saveTransferred = o.optBoolean("saveTransferred", false),
-            lastError = o.optString("lastError", ""),
-            lossPercent = o.optDouble("lossPercent", 0.0).toFloat(),
-            videoCodec = o.optString("videoCodec", "raw"),
-            audioCodec = o.optString("audioCodec", "adpcm"),
-            videoFallback = o.optBoolean("videoFallback", false),
-            audioFallback = o.optBoolean("audioFallback", false),
-            decoderName = o.optString("decoderName", ""),
-            h264Frames = o.optInt("h264Frames", 0),
-            videoError = o.optString("videoError", ""),
-        )
-    }.getOrDefault(ClientStatusSnapshot())
-
-    fun parseGateResult(json: String): CapacityGateResult = runCatching {
-        val o = JSONObject(json)
-        CapacityGateResult(
-            allowed = o.optBoolean("allowed", false),
-            reasonCode = o.optString("reasonCode", ""),
-            reasonEs = o.optString("reasonEs", ""),
-            reasonEn = o.optString("reasonEn", ""),
-        )
-    }.getOrDefault(CapacityGateResult())
-
-    fun parseStartResult(json: String): CapacityStartResult = runCatching {
-        val o = JSONObject(json)
-        CapacityStartResult(
-            ok = o.optBoolean("ok", false),
-            reasonCode = o.optString("reasonCode", ""),
-            reasonEs = o.optString("reasonEs", ""),
-            reasonEn = o.optString("reasonEn", ""),
-        )
-    }.getOrDefault(CapacityStartResult())
-
-    fun parseBenchmarkStatus(json: String): BenchmarkStatusSnapshot = runCatching {
-        val o = JSONObject(json)
-        BenchmarkStatusSnapshot(
-            running = o.optBoolean("running", false),
-            finished = o.optBoolean("finished", false),
-            done = o.optBoolean("done", false),
-            failed = o.optBoolean("failed", false),
-            cancelled = o.optBoolean("cancelled", false),
-            phase = o.optString("phase", "idle"),
-            currentLevel = o.optInt("currentLevel", 0),
-            chosenLevel = o.optInt("chosenLevel", 0),
-            measuredGuests = o.optInt("measuredGuests", 0),
-            failedMetric = o.optString("failedMetric", ""),
-            messageEs = o.optString("messageEs", ""),
-            messageEn = o.optString("messageEn", ""),
-            phaseProgress01 = o.optDouble("phaseProgress01", 0.0),
-            overallProgress01 = o.optDouble("overallProgress01", 0.0),
-            elapsedMs = o.optLong("elapsedMs", 0L),
-            activeGuests = o.optInt("activeGuests", 0),
-            minFps = o.optDouble("minFps", 0.0).toFloat(),
-            frameP95Ms = o.optDouble("frameP95Ms", 0.0).toFloat(),
-            frameP99Ms = o.optDouble("frameP99Ms", 0.0).toFloat(),
-            thermalStatus = o.optInt("thermalStatus", 0),
-            maxTempC = o.optDouble("maxTempC", 0.0).toFloat(),
-            availableMemMiB = o.optInt("availableMemMiB", 0),
-            rssMiB = o.optInt("rssMiB", 0),
-            cpuPercent = o.optDouble("cpuPercent", 0.0).toFloat(),
-            encoderOpenFailures = o.optInt("encoderOpenFailures", 0),
-            encoderCapacity = o.optInt("encoderCapacity", 0),
-            encoderFallbackUsed = o.optBoolean("encoderFallbackUsed", false),
-            radioCapacity = o.optInt("radioCapacity", 0),
-            simulatedLossPercent = o.optDouble("simulatedLossPercent", 0.0).toFloat(),
-            simulatedLatencyMs = o.optInt("simulatedLatencyMs", 0),
-            recordJson = o.optString("recordJson", ""),
-            logText = o.optString("logText", ""),
-        )
-    }.getOrDefault(BenchmarkStatusSnapshot())
-
-    fun parseCalibrationValidation(json: String): CalibrationValidation = runCatching {
-        val o = JSONObject(json)
-        CalibrationValidation(
-            valid = o.optBoolean("valid", false),
-            parsed = o.optBoolean("parsed", false),
-            reason = o.optString("reason", "sin_calibracion"),
-            measuredGuests = o.optInt("measuredGuests", 0),
-            cpuCapacity = o.optInt("cpuCapacity", 0),
-            ramCapacity = o.optInt("ramCapacity", 0),
-            encoderCapacity = o.optInt("encoderCapacity", 0),
-            radioCapacity = o.optInt("radioCapacity", 0),
-            thermalCapacity = o.optInt("thermalCapacity", 0),
-            limitingFactor = o.optInt("limitingFactor", 0),
-            confirmSeconds = o.optInt("confirmSeconds", 0),
-            timestampMs = o.optLong("timestampMs", 0L),
-            observedMinFps = o.optDouble("observedMinFps", 0.0).toFloat(),
-            observedP95Ms = o.optDouble("observedP95Ms", 0.0).toFloat(),
-            observedMaxTempC = o.optDouble("observedMaxTempC", 0.0).toFloat(),
-            observedThermalStatus = o.optInt("observedThermalStatus", 0),
-            availableEncoders = o.optInt("availableEncoders", 0),
-            encoderFallbackUsed = o.optBoolean("encoderFallbackUsed", false),
-            romHash = o.optLong("romHash", 0L),
-        )
-    }.getOrDefault(CalibrationValidation())
-
-    fun parseCapacitySelection(json: String): CapacitySelectionSnapshot = runCatching {
-        val o = JSONObject(json)
-        CapacitySelectionSnapshot(
-            valid = o.optBoolean("valid", false),
-            reason = o.optString("reason", "sin_calibracion"),
-            measured = o.optBoolean("measured", false),
-            guests = o.optInt("guests", 2).coerceIn(1, 7),
-            limitingFactor = o.optInt("limitingFactor", 8),
-            limitingName = o.optString("limitingName", "uncalibrated"),
-            limitingNameEs = o.optString("limitingNameEs", "calibrando"),
-            userLimit = o.optInt("userLimit", 7),
-            gameLimit = o.optInt("gameLimit", 7),
-            effectiveEncoderLimit = o.optInt("effectiveEncoderLimit", 7),
-            encoderFallbackUsed = o.optBoolean("encoderFallbackUsed", false),
-            requiresConfirmation = o.optBoolean("requiresConfirmation", false),
-            measuredGuests = o.optInt("measuredGuests", 0),
-            cpuCapacity = o.optInt("cpuCapacity", 0),
-            ramCapacity = o.optInt("ramCapacity", 0),
-            encoderCapacity = o.optInt("encoderCapacity", 0),
-            radioCapacity = o.optInt("radioCapacity", 0),
-            thermalCapacity = o.optInt("thermalCapacity", 0),
-            confirmSeconds = o.optInt("confirmSeconds", 0),
-            timestampMs = o.optLong("timestampMs", 0L),
-            observedMinFps = o.optDouble("observedMinFps", 0.0).toFloat(),
-            observedP95Ms = o.optDouble("observedP95Ms", 0.0).toFloat(),
-            observedMaxTempC = o.optDouble("observedMaxTempC", 0.0).toFloat(),
-        )
-    }.getOrDefault(CapacitySelectionSnapshot())
-}
-
-object MultiplayerCapacitySettings {
-    const val MAX_GUESTS = 7
-    const val MAX_PLAYERS = 8
-    const val HIGH_QUALITY_BITRATE_KBPS = 4500
-
-    fun bitrateKbps(@Suppress("UNUSED_PARAMETER") profile: MultiplayerNetProfile): Int =
-        HIGH_QUALITY_BITRATE_KBPS
-
-    fun keyframeMs(profile: MultiplayerNetProfile): Int = profile.keyframeMs
-
-    fun videoFilterCode(filter: VideoFilterMode): Int =
-        if (filter == VideoFilterMode.NEAREST) 1 else 0
 }
 
 object MultiplayerPlatformHelper {
@@ -649,7 +187,9 @@ object MultiplayerPlatformHelper {
         var decoderMaxInstances = 0
         var decoderLowLatency = false
         var encoderName = ""
+        var encoderFallbackName = ""
         var decoderName = ""
+        var decoderFallbackName = ""
         runCatching {
             val infos = android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).codecInfos
             for (info in infos) {
@@ -665,6 +205,9 @@ object MultiplayerPlatformHelper {
                         !n.startsWith("c2.google.") && !n.contains("software") && !n.contains("ffmpeg")
                 }
                 val caps = runCatching { info.getCapabilitiesForType(matchedType) }.getOrNull()
+                val supportsDsSize = runCatching {
+                    caps?.videoCapabilities?.isSizeSupported(256, 384) ?: true
+                }.getOrDefault(true)
                 // CodecCapabilities.getMaxSupportedInstances(): API 23+ (minSdk es 26)
                 val maxInst = runCatching { caps?.maxSupportedInstances ?: 0 }.getOrDefault(0).coerceAtLeast(0)
                 // CodecCapabilities.FEATURE_LowLatency: API 30+ (isFeatureSupported: API 21+)
@@ -675,21 +218,25 @@ object MultiplayerPlatformHelper {
                     ++totalEncoders
                     if (hw) {
                         ++hwEncoders
-                        if (encoderName.isBlank()) encoderName = info.name
-                        if (maxInst > encoderMaxInstances) encoderMaxInstances = maxInst
+                        if (supportsDsSize && encoderName.isBlank()) encoderName = info.name
+                        if (encoderFallbackName.isBlank()) encoderFallbackName = info.name
+                        if (supportsDsSize && maxInst > encoderMaxInstances) encoderMaxInstances = maxInst
                     }
-                    if (encoderName.isBlank()) encoderName = info.name
+                    if (encoderFallbackName.isBlank()) encoderFallbackName = info.name
                 } else {
                     ++totalDecoders
                     if (hw) {
                         ++hwDecoders
-                        if (decoderName.isBlank()) decoderName = info.name
-                        if (maxInst > decoderMaxInstances) decoderMaxInstances = maxInst
-                        if (lowLat) decoderLowLatency = true
+                        if (supportsDsSize && decoderName.isBlank()) decoderName = info.name
+                        if (decoderFallbackName.isBlank()) decoderFallbackName = info.name
+                        if (supportsDsSize && maxInst > decoderMaxInstances) decoderMaxInstances = maxInst
+                        if (lowLat && supportsDsSize) decoderLowLatency = true
                     }
-                    if (decoderName.isBlank()) decoderName = info.name
+                    if (decoderFallbackName.isBlank()) decoderFallbackName = info.name
                 }
             }
+            if (encoderName.isBlank()) encoderName = encoderFallbackName
+            if (decoderName.isBlank()) decoderName = decoderFallbackName
         }
         val o = JSONObject()
         o.put("deviceModel", "${Build.MANUFACTURER.orEmpty()} ${Build.MODEL.orEmpty()}".trim())
@@ -709,25 +256,105 @@ object MultiplayerPlatformHelper {
         return o.toString()
     }
 
-    fun acquireMulticastLock(context: Context): WifiManager.MulticastLock? = runCatching {
-        val wm = context.applicationContext.getSystemService(WifiManager::class.java) ?: return null
-        wm.createMulticastLock("penguinds_lan_mp").apply {
-            setReferenceCounted(false)
-            acquire()
-        }
-    }.getOrNull()
+    private val wifiBindRefCount = AtomicInteger(0)
+    private val multicastLockLock = Any()
+    private var sharedMulticastLock: WifiManager.MulticastLock? = null
+    private var multicastLockRefCount = 0
+    private val wifiLockLock = Any()
+    private var sharedWifiLock: WifiManager.WifiLock? = null
+    private var wifiLockRefCount = 0
 
-    fun acquireLowLatencyWifiLock(context: Context): WifiManager.WifiLock? = runCatching {
-        val wm = context.applicationContext.getSystemService(WifiManager::class.java) ?: return null
+    /**
+     * En Android, un hotspot/Wi-Fi sin acceso a internet suele marcarse como no validado
+     * y el sistema puede desviar paquetes UDP locales hacia datos moviles.
+     * Vincula el proceso a la red TRANSPORT_WIFI activa mediante contador de referencias.
+     */
+    fun acquireWifiNetworkBinding(context: Context): Boolean = runCatching {
+        val cm = context.applicationContext.getSystemService(ConnectivityManager::class.java)
+            ?: return false
+        @Suppress("DEPRECATION")
+        val wifiNetwork = cm.allNetworks.firstOrNull { net ->
+            val caps = cm.getNetworkCapabilities(net)
+            caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+        } ?: return false
+        if (cm.bindProcessToNetwork(wifiNetwork)) {
+            wifiBindRefCount.incrementAndGet()
+            true
+        } else {
+            false
+        }
+    }.getOrDefault(false)
+
+    fun releaseWifiNetworkBinding(context: Context) {
+        val remaining = wifiBindRefCount.updateAndGet { cur -> if (cur > 0) cur - 1 else 0 }
+        if (remaining > 0) return
+        runCatching {
+            val cm = context.applicationContext.getSystemService(ConnectivityManager::class.java)
+            cm?.bindProcessToNetwork(null)
+        }
+    }
+
+    fun acquireMulticastLock(context: Context): WifiManager.MulticastLock? = synchronized(multicastLockLock) {
+        val current = sharedMulticastLock
+        if (current != null && current.isHeld) {
+            multicastLockRefCount++
+            return current
+        }
+        val wm = runCatching { context.applicationContext.getSystemService(WifiManager::class.java) }.getOrNull()
+            ?: return null
+        val lock = runCatching {
+            wm.createMulticastLock("penguinds_lan_mp").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }.getOrNull() ?: return null
+        sharedMulticastLock = lock
+        multicastLockRefCount = 1
+        lock
+    }
+
+    fun releaseMulticastLock() = synchronized(multicastLockLock) {
+        if (multicastLockRefCount > 0) multicastLockRefCount--
+        if (multicastLockRefCount == 0) {
+            runCatching {
+                if (sharedMulticastLock?.isHeld == true) sharedMulticastLock?.release()
+            }
+            sharedMulticastLock = null
+        }
+    }
+
+    fun acquireLowLatencyWifiLock(context: Context): WifiManager.WifiLock? = synchronized(wifiLockLock) {
+        val current = sharedWifiLock
+        if (current != null && current.isHeld) {
+            wifiLockRefCount++
+            return current
+        }
+        val wm = runCatching { context.applicationContext.getSystemService(WifiManager::class.java) }.getOrNull()
+            ?: return null
         val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             WifiManager.WIFI_MODE_FULL_LOW_LATENCY
         } else {
             @Suppress("DEPRECATION")
             WifiManager.WIFI_MODE_FULL_HIGH_PERF
         }
-        wm.createWifiLock(mode, "penguinds_lan_low_latency").apply {
-            setReferenceCounted(false)
-            acquire()
+        val lock = runCatching {
+            wm.createWifiLock(mode, "penguinds_lan_low_latency").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }.getOrNull() ?: return null
+        sharedWifiLock = lock
+        wifiLockRefCount = 1
+        lock
+    }
+
+    fun releaseLowLatencyWifiLock() = synchronized(wifiLockLock) {
+        if (wifiLockRefCount > 0) wifiLockRefCount--
+        if (wifiLockRefCount == 0) {
+            runCatching {
+                if (sharedWifiLock?.isHeld == true) sharedWifiLock?.release()
+            }
+            sharedWifiLock = null
         }
-    }.getOrNull()
+    }
 }

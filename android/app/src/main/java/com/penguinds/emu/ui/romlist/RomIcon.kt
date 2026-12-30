@@ -17,7 +17,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -32,14 +31,15 @@ import com.penguinds.emu.ui.theme.PenguinDSTheme
 
 /**
  * Portada original de Nintendo DS obtenida en línea (GameTDB / Libretro) y cacheada en disco.
- * Mientras descarga o si no hay conexión, muestra el icono real integrado en la ROM.
+ * Muestra siempre la portada completa sin recortar (ContentScale.Fit) o el placeholder por defecto;
+ * no carga ni muestra iconos embebidos antiguos de la ROM.
  */
 @Composable
 fun RomIcon(
-    iconCacheKey: String?,
+    @Suppress("UNUSED_PARAMETER") iconCacheKey: String?,
     contentDescription: String?,
-    getMemoryIcon: (String?) -> ImageBitmap?,
-    loadIcon: suspend (String?) -> ImageBitmap?,
+    @Suppress("UNUSED_PARAMETER") getMemoryIcon: (String?) -> ImageBitmap?,
+    @Suppress("UNUSED_PARAMETER") loadIcon: suspend (String?) -> ImageBitmap?,
     modifier: Modifier = Modifier,
     size: Dp = PenguinDSDimens.RowIconContainer,
     rom: RomEntry? = null,
@@ -49,72 +49,49 @@ fun RomIcon(
     width: Dp = if (rom != null) (size * 1.11f) else size,
     height: Dp = size,
 ) {
-    var coverBitmap by remember(rom?.uriString, rom?.gameCode) {
+    val romKey = rom?.uriString
+    val gameCodeKey = rom?.gameCode
+    var coverBitmap by remember(romKey, gameCodeKey, retryEpoch) {
         mutableStateOf(rom?.let(getMemoryCover))
     }
-    var iconBitmap by remember(iconCacheKey) {
-        mutableStateOf(getMemoryIcon(iconCacheKey))
-    }
 
-    LaunchedEffect(rom?.uriString, rom?.gameCode, retryEpoch) {
-        if (rom != null && coverBitmap == null) {
-            coverBitmap = loadCover(rom)
-        }
-    }
-
-    LaunchedEffect(iconCacheKey) {
-        if (iconBitmap == null && iconCacheKey != null) {
-            iconBitmap = loadIcon(iconCacheKey)
+    LaunchedEffect(romKey, gameCodeKey, retryEpoch) {
+        if (rom != null) {
+            val cached = getMemoryCover(rom)
+            coverBitmap = cached ?: loadCover(rom)
+        } else {
+            coverBitmap = null
         }
     }
 
     val shape = RoundedCornerShape(8.dp)
     val loadedCover = coverBitmap
-    val loadedIcon = iconBitmap
 
     Box(
         modifier = modifier
             .size(width = width, height = height)
             .clip(shape)
-            .background(
-                if (loadedCover != null) Color.White else PenguinDSTheme.colors.gameIconSurface,
-            )
+            .background(PenguinDSTheme.colors.gameIconSurface)
             .border(1.dp, PenguinDSTheme.colors.gameIconBorder, shape),
         contentAlignment = Alignment.Center,
     ) {
-        when {
-            loadedCover != null -> {
-                Image(
-                    bitmap = loadedCover,
-                    contentDescription = contentDescription,
-                    contentScale = ContentScale.Crop,
-                    filterQuality = FilterQuality.Medium,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-
-            loadedIcon != null -> {
-                Image(
-                    bitmap = loadedIcon,
-                    contentDescription = contentDescription,
-                    contentScale = ContentScale.Fit,
-                    filterQuality = FilterQuality.None,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(PenguinDSSpacing.xs),
-                )
-            }
-
-            else -> {
-                Image(
-                    painter = painterResource(id = R.drawable.ic_rom_placeholder),
-                    contentDescription = contentDescription,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(PenguinDSSpacing.sm),
-                )
-            }
+        if (loadedCover != null) {
+            Image(
+                bitmap = loadedCover,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Fit,
+                filterQuality = FilterQuality.Medium,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Image(
+                painter = painterResource(id = R.drawable.ic_rom_placeholder),
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(PenguinDSSpacing.sm),
+            )
         }
     }
 }

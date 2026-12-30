@@ -10,14 +10,13 @@
 #include <memory>
 #include <mutex>
 #include "RomBuffer.h"
+#include "GameCompat.h"
 #include <string>
 #include <thread>
 
 namespace melonDS { class NDS; }
 
 namespace penguinds {
-
-class NiFiHub;
 
 constexpr int kScreenW = 256;
 constexpr int kScreenH = 192;
@@ -56,6 +55,7 @@ struct Config {
 
     bool useJit = true;                      // activo en arm64 cuando JIT_ENABLED esta definido
     bool syncRtc = true;                     // sincronizar reloj RTC con la hora del sistema
+    bool hardware3D = true;                  // 3D por hardware OpenGL ES 3.0 (respaldo automatico a SoftRenderer3D)
     bool threadedRender = true;              // renderer 3D por software en hilo aparte
     bool disableEdgeMarking = false;         // conservar el pase de contornos por defecto
     bool depth16Bit = false;                 // buffer de profundidad 3D de 16 bits (ahorro en gama baja)
@@ -105,6 +105,11 @@ public:
                  const std::string& romName, const std::string& savePath,
                  std::string& error);
 
+    // Arranca el menu oficial de la Nintendo DS (incluye Descarga DS / DS Download Play)
+    // sin cartucho insertado. Requiere BIOS ARM9/ARM7 nativas y firmware arrancable.
+    bool BootFirmware(std::string& error);
+    const char* GetLoadedGameCode() const noexcept { return gameCode_; }
+
     // Reinicia la consola (como pulsar el boton de reset).
     void Reset();
     // Marca la consola como "encendida"; Start() ya lo hace. Util en el runner headless.
@@ -137,27 +142,27 @@ public:
     void TouchDown(int x, int y) {
         touchX_.store(x, std::memory_order_relaxed);
         touchY_.store(y, std::memory_order_relaxed);
+        pendingTapX_.store(x, std::memory_order_relaxed);
+        pendingTapY_.store(y, std::memory_order_relaxed);
+        pendingTap_.store(true, std::memory_order_release);
         touching_.store(true, std::memory_order_release);
     }
     void TouchUp() { touching_.store(false, std::memory_order_release); }
     void SetLidClosed(bool closed) { lidClosed_.store(closed, std::memory_order_release); }
 
-    // --- Multijugador offline (Ni-Fi en RAM / control de invitado) ---
-    void SetNiFiHub(NiFiHub* hub, int slot) noexcept {
-        nifiSlot_.store(slot, std::memory_order_relaxed);
-        nifiHub_.store(hub, std::memory_order_release);
-    }
-    NiFiHub* GetNiFiHub() const noexcept { return nifiHub_.load(std::memory_order_acquire); }
-    int GetNiFiSlot() const noexcept { return nifiSlot_.load(std::memory_order_relaxed); }
+    // --- Multijugador / helpers de sesion ---
     void SetClientSkipRequest(bool skip) noexcept { clientSkipRequested_.store(skip, std::memory_order_release); }
     bool ReadSpuRegisterSnapshot(uint8_t out[264]);
     bool ReadSaveBytes(std::vector<uint8_t>& out);
     bool ReplaceSaveBytes(const uint8_t* data, uint32_t size);
     const std::string& GetSavePath() const noexcept { return savePath_; }
     void SetDelegateAudioSpu(bool enabled) noexcept;
-    // Ajusta temporalmente render 3D del Host (Depth16 + sin edge marking) en SoCs con <=2 cores
-    // rapidos o salas con multiples invitados, sin modificar las preferencias guardadas del usuario.
+    // Ajusta temporalmente render 3D del Host (Depth16 + sin edge marking + auto-skip max 1)
+    // en SoCs con <=2 cores rapidos o salas con multiples invitados, sin alterar preferencias guardadas.
     void SetHostMultiplayerBoost(bool enabled) noexcept;
+    // Despierta al hilo de emulacion si esta durmiendo en PaceFrame() (p. ej. al llegar un CMD Ni-Fi).
+    // No altera el ritmo promedio de 59.8261 Hz porque nextFrameNs_ avanza con normalidad.
+    void WakeFromPace() noexcept;
 
     // --- Audio (llamado desde el hilo de audio) ---
     void SetAudioActive(bool active, int bufferFrames);
@@ -207,6 +212,7 @@ public:
         uint64_t jitResets = 0;
         uint64_t jitCompileTimeNs = 0;
         bool jitEnabled = false;
+        bool jitFastMem = false;
     };
     CoreDiagCounters GetDiagCounters() noexcept;
 
@@ -233,6 +239,9 @@ private:
     int adaptiveLevel_ = 0;
     int adaptiveSlowFrames_ = 0;
     int adaptiveFastFrames_ = 0;
+    int adaptiveCooldown_ = 0;
+    int adaptiveDwellNeeded_ = 120;
+    int adaptiveProbeLeft_ = 0;
     size_t texCacheBudgetBytes_ = 8 * 1024 * 1024;
     size_t texCacheMaxEntries_ = 4096;
     size_t texCacheRecycleMaxEntries_ = 32;
@@ -261,6 +270,8 @@ private:
     std::mutex ndsMutex_;       // protege el reemplazo de nds_ frente al hilo de audio
     std::mutex emuStepMutex_;   // serializa un frame frente a Reset / Savestate / FlushSave
     std::string romName_;
+    char gameCode_[5]{};
+    GameCompatHints gameCompat_{};
 
     std::mutex lifecycleMutex_; // serializa Start()/Stop() frente al hilo de emulacion
     std::thread thread_;
@@ -272,16 +283,20 @@ private:
     std::mutex pauseMutex_;
     std::condition_variable pauseCv_;
     std::condition_variable pauseAckCv_;
+    std::mutex paceMutex_;
+    std::condition_variable paceCv_;
+    std::atomic<uint64_t> paceWakeSeq_{0};
+    std::atomic<bool> paceWakePending_{false};
 
     std::atomic<uint32_t> buttons_{0};
     std::atomic<int> touchX_{0}, touchY_{0};
     std::atomic<bool> touching_{false};
+    std::atomic<int> pendingTapX_{0}, pendingTapY_{0};
+    std::atomic<bool> pendingTap_{false};
     std::atomic<bool> lidClosed_{false};
     bool wasTouching_ = false;
     bool wasLidClosed_ = false;
 
-    std::atomic<NiFiHub*> nifiHub_{nullptr};
-    std::atomic<int> nifiSlot_{0};
     std::atomic<bool> clientSkipRequested_{false};
     std::atomic<bool> delegateAudioSpu_{false};
     std::atomic<bool> hostMpBoost_{false};
@@ -294,6 +309,8 @@ private:
     MicActiveCallback micActiveCb_;
     std::mutex micMutex_;
     uint32_t noiseState_ = 0x12345678u;
+    int32_t blowLp_ = 0;
+    uint32_t blowPhase_ = 0;
 
     // Estado de audio (el hilo de emulacion nunca se bloquea esperando al hilo de audio)
     std::atomic<bool> audioActive_{false};
@@ -331,9 +348,16 @@ private:
     std::atomic<float> currentSkippedPercent_{0.0f};
 
     // Guardado
+    void FlushDirtySaveIfDue(bool force = false);
+    bool FlushDirtySaveLocked();
     std::string savePath_;
     std::mutex saveMutex_;
     uint32_t saveFileLen_ = 0;
+    bool saveDirty_ = false;
+    uint32_t saveDirtyMin_ = 0;
+    uint32_t saveDirtyMax_ = 0;
+    int64_t saveFirstDirtyNs_ = 0;
+    int64_t saveLastWriteNs_ = 0;
 };
 
 } // namespace penguinds

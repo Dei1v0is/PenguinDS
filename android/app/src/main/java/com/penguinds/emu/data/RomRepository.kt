@@ -105,6 +105,23 @@ class RomRepository(
         )
     }
 
+    private fun isDiagnosticDirectory(name: String): Boolean {
+        val lower = name.lowercase()
+        return lower.startsWith("penguinds-diag-") || lower == "diagnostics_exports"
+    }
+
+    private fun isDiagnosticArchiveName(name: String): Boolean {
+        val lower = name.lowercase()
+        return lower.endsWith(".zip") &&
+            (lower.startsWith("penguinds-diag-") || lower.startsWith("penguinds_diag_"))
+    }
+
+    private fun readZipNdsHeader(uri: Uri): ByteArray? = runCatching {
+        appContext.contentResolver.openInputStream(uri)?.use { input ->
+            RomArchiveResolver.readFirstNdsHeader(input)
+        }
+    }.getOrNull()
+
     private fun scanFileRecursive(
         directory: File,
         previousByUri: Map<String, RomEntry>,
@@ -117,13 +134,14 @@ class RomRepository(
             ?: throw SecurityException("Unable to access ROM directory: ${directory.absolutePath}")
         children.forEach { child ->
             if (child.isDirectory) {
-                if (!child.name.startsWith(".")) {
+                if (!child.name.startsWith(".") && !isDiagnosticDirectory(child.name)) {
                     scanFileRecursive(child, previousByUri, depth + 1, out, onFound)
                 }
                 return@forEach
             }
             val isArchive = child.name.endsWith(".zip", ignoreCase = true)
             if (!child.name.endsWith(".nds", ignoreCase = true) && !isArchive) return@forEach
+            if (isArchive && isDiagnosticArchiveName(child.name)) return@forEach
             appendRomEntry(
                 uri = Uri.fromFile(child),
                 fileName = child.name,
@@ -169,7 +187,7 @@ class RomRepository(
                 val mime = cursor.getString(mimeCol) ?: ""
 
                 if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                    if (!displayName.startsWith(".")) {
+                    if (!displayName.startsWith(".") && !isDiagnosticDirectory(displayName)) {
                         scanTreeRecursive(treeUri, docId, previousByUri, depth + 1, out, onFound)
                     }
                     continue
@@ -177,6 +195,7 @@ class RomRepository(
 
                 val isArchive = displayName.endsWith(".zip", ignoreCase = true)
                 if (!displayName.endsWith(".nds", ignoreCase = true) && !isArchive) continue
+                if (isArchive && isDiagnosticArchiveName(displayName)) continue
 
                 val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
                 val sizeBytes = if (!cursor.isNull(sizeCol)) cursor.getLong(sizeCol) else 0L
@@ -206,18 +225,23 @@ class RomRepository(
         val uriString = uri.toString()
         val actualSizeBytes = resolveRomSize(uri, sizeBytes)
         val cached = previousByUri[uriString]
+        val isArchive = fileName.endsWith(".zip", ignoreCase = true)
         if (cached != null &&
+            !isDiagnosticArchiveName(cached.fileName) &&
             cached.lastModified == lastModified &&
             cached.sizeBytes == actualSizeBytes &&
-            (cached.iconCacheKey == null || cache.hasIcon(cached.iconCacheKey))
+            (cached.iconCacheKey == null || cache.hasIcon(cached.iconCacheKey)) &&
+            (!isArchive || cached.gameCode.isNotBlank())
         ) {
             out.add(cached)
             onFound(out.size)
             return
         }
 
-        val isArchive = fileName.endsWith(".zip", ignoreCase = true)
-        val parsed = if (isArchive) null else {
+        val zipHeader = if (isArchive) readZipNdsHeader(uri) ?: return else null
+        val parsed = if (isArchive) {
+            zipHeader?.let { NdsBannerParser.parseHeaderBytes(it, fileName) }
+        } else {
             NdsBannerParser.parse(appContext.contentResolver, uri, fileName)
         }
         val iconKey = if (parsed?.iconBitmap != null) {
@@ -231,8 +255,8 @@ class RomRepository(
             RomEntry(
                 uriString = uriString,
                 fileName = fileName,
-                title = parsed?.title ?: fileName.substringBeforeLast('.'),
-                subtitle = parsed?.subtitle ?: appContext.getString(R.string.rom_archive_subtitle),
+                title = if (isArchive) fileName.substringBeforeLast('.') else (parsed?.title ?: fileName.substringBeforeLast('.')),
+                subtitle = if (isArchive) "" else parsed?.subtitle.orEmpty(),
                 gameCode = parsed?.gameCode.orEmpty(),
                 sizeBytes = actualSizeBytes,
                 lastModified = lastModified,

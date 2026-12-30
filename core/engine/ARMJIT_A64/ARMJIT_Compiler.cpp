@@ -736,8 +736,8 @@ JitBlockEntry Compiler::CompileBlock(ARM* cpu, bool thumb, FetchedInstr instrs[]
     RegCache = RegisterCache<Compiler, ARM64Reg>(this, instrs, instrsCount, true);
     CPSRDirty = false;
 
-    if (hasMemInstr)
-        MOVP2R(RMemBase, Num == 0 ? NDS.JIT.Memory.FastMem9Start : NDS.JIT.Memory.FastMem7Start);
+    // RMemBase (x26) is hoisted into ARM_DispatchLoop and initialized once per slice.
+    (void)hasMemInstr;
 
     for (int i = 0; i < instrsCount; i++)
     {

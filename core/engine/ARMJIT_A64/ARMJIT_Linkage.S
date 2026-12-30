@@ -26,21 +26,30 @@
 
 .p2align 4,,15
 
+// Persistent AArch64 dispatch loop:
+// void ARM_DispatchLoop(ARM* cpu, JitBlockEntry entry, u64* tsPtr, u64* targetPtr, const u8* codeBase, void* fastMemBase)
+// Saves x19..x30 and initializes RMemBase (x26) ONCE per slice, chaining consecutive
+// JIT blocks directly via FastBlockLookup until StopExecution != 0, *tsPtr >= *targetPtr,
+// region change, or lookup miss (falls back to C++ compiler).
 #ifdef __APPLE__
-.global _ARM_Dispatch
-_ARM_Dispatch:
+.global _ARM_DispatchLoop
+_ARM_DispatchLoop:
 #else
-.global ARM_Dispatch
-ARM_Dispatch:
+.global ARM_DispatchLoop
+ARM_DispatchLoop:
 #endif
-    stp x19, x20, [sp, #-96]!
+    sub sp, sp, #128
+    stp x19, x20, [sp, #0]
     stp x21, x22, [sp, #16]
     stp x23, x24, [sp, #32]
     stp x25, x26, [sp, #48]
     stp x27, x28, [sp, #64]
     stp x29, x30, [sp, #80]
+    stp x2,  x3,  [sp, #96]
+    str x4,       [sp, #112]
 
     mov RCPU, x0
+    mov x26, x5
     ldr RCycles, [RCPU, ARM_Cycles_offset]
     ldr RCPSR, [RCPU, ARM_CPSR_offset]
 
@@ -55,16 +64,55 @@ _ARM_Ret:
 .global ARM_Ret
 ARM_Ret:
 #endif
-    str RCycles, [RCPU, ARM_Cycles_offset]
+    ldp x2, x3, [sp, #96]          // x2 = tsPtr, x3 = targetPtr
+    ldr x9, [x2]
+    add x9, x9, w28, sxtw          // curTs += Cycles
+    mov w28, wzr
+    str x9, [x2]
+    str wzr, [RCPU, ARM_Cycles_offset]
     str RCPSR, [RCPU, ARM_CPSR_offset]
 
+    ldr w10, [RCPU, ARM_StopExecution_offset]
+    cbnz w10, .Ldispatch_exit
+
+    ldr x11, [x3]                  // live target (handles Reschedule() mid-block)
+    cmp x9, x11
+    b.hs .Ldispatch_exit
+
+    ldr w10, [RCPU, ARM_R15_offset]
+    mov w11, #4
+    mov w12, #2
+    tst RCPSR, #0x20
+    csel w11, w12, w11, ne
+    sub w10, w10, w11              // instrAddr = R[15] - (Thumb ? 2 : 4)
+
+    ldr w11, [RCPU, ARM_FastBlockLookupStart_offset]
+    ldr w12, [RCPU, ARM_FastBlockLookupSize_offset]
+    sub w13, w10, w11              // offset = instrAddr - Start
+    cmp w13, w12
+    b.hs .Ldispatch_exit
+
+    ldr x14, [RCPU, ARM_FastBlockLookup_offset]
+    lsr w13, w13, #1
+    ldr x14, [x14, x13, lsl #3]    // entry = FastBlockLookup[offset / 2]
+    ldr w15, [RCPU, ARM_Num_offset]
+    orr w10, w10, w15              // addr | num
+    lsr x16, x14, #32
+    cmp w16, w10
+    b.ne .Ldispatch_exit
+
+    ldr x4, [sp, #112]             // codeBase
+    add x1, x4, w14, uxtw
+    br x1
+
+.Ldispatch_exit:
     ldp x29, x30, [sp, #80]
     ldp x27, x28, [sp, #64]
     ldp x25, x26, [sp, #48]
     ldp x23, x24, [sp, #32]
     ldp x21, x22, [sp, #16]
-    ldp x19, x20, [sp], #96
-
+    ldp x19, x20, [sp, #0]
+    add sp, sp, #128
     ret
 
 .p2align 4,,15

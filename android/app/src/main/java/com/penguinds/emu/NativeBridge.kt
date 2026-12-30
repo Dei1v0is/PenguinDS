@@ -53,6 +53,13 @@ object NativeBridge {
 
     external fun setFirmwareUsername(username: String)
     external fun setVideoFilterLinear(linear: Boolean)
+    external fun setHardware3D(enabled: Boolean)
+    external fun isVulkanSupported(): Boolean
+    external fun setUseVulkan(enabled: Boolean)
+    external fun onVkSurfaceCreated(surface: android.view.Surface, width: Int, height: Int): Boolean
+    external fun onVkSurfaceChanged(width: Int, height: Int)
+    external fun onVkSurfaceDestroyed()
+    external fun onVkDrawFrame(): Boolean
     external fun setLowBandwidthRgb565(enabled: Boolean)
     external fun setShaderCacheInfo(cacheDir: String, appVersion: String)
     external fun setupScreenLayout(
@@ -108,6 +115,9 @@ object NativeBridge {
     /** @return null si se cargo bien, o un mensaje de error. Toma posesion del fd (lo cierra). */
     external fun loadRom(fd: Int, romName: String, savePath: String): String?
 
+    /** Arranca el firmware oficial DS (Descarga DS / DS Download Play) sin ROM. */
+    external fun bootFirmware(): String?
+
     /** Registra el GameLayout con metodo `requestRender()` para notificar nuevos frames desde C++. */
     external fun setRenderTarget(target: GameLayout?)
 
@@ -134,102 +144,26 @@ object NativeBridge {
     external fun setFastForward(on: Boolean)
     external fun getHardwareSummaryJson(thermalStatusHint: Int): String
     external fun getHardwareSummaryJsonExt(thermalStatusHint: Int, extrasJson: String): String
-    external fun capacityRomHash(fd: Int): Long
-    external fun capacityCheckGate(
-        charging: Boolean,
-        batteryPercent: Float,
-        batterySaver: Boolean,
-        thermalStatus: Int,
-        singlePlayerActive: Boolean,
-    ): String
-    external fun capacityStartBenchmark(
-        fd: Int,
-        romName: String,
-        saveDir: String,
-        userMaxGuests: Int,
-        gameMaxPlayers: Int,
-        maxGuests: Int,
-        netProfile: Int,
-        bitrateKbps: Int,
-        keyframeMs: Int,
-        delegateAudioSpu: Boolean,
-        videoFilter: Int,
-        lowBandwidthRgb565: Boolean,
-        warmupSec: Int,
-        stepSec: Int,
-        confirmSec: Int,
-        radioProbeMs: Int,
-        thermalStatusHint: Int,
-        extrasJson: String,
-        batterySaver: Boolean,
-        batteryPercent: Float,
-        charging: Boolean,
-        singlePlayerActive: Boolean,
-        thermalHeadroom: Float,
-        notes: String,
-    ): String
-    external fun capacityCancelBenchmark()
-    external fun capacityStopBenchmark()
-    external fun capacityUpdateThermalHint(
-        thermalStatus: Int,
-        headroom: Float,
-        batterySaver: Boolean,
-    )
-    external fun capacityGetBenchmarkStatusJson(): String
-    external fun capacityValidateCalibration(
-        recordJson: String,
-        romHash: Long,
-        videoFilter: Int,
-        netProfile: Int,
-        bitrateKbps: Int,
-        keyframeMs: Int,
-        delegateAudioSpu: Boolean,
-        lowBandwidthRgb565: Boolean,
-        extrasJson: String,
-        thermalStatusHint: Int,
-    ): String
-    external fun capacitySelectGuests(
-        recordJson: String,
-        romHash: Long,
-        videoFilter: Int,
-        netProfile: Int,
-        bitrateKbps: Int,
-        keyframeMs: Int,
-        delegateAudioSpu: Boolean,
-        lowBandwidthRgb565: Boolean,
-        extrasJson: String,
-        thermalStatusHint: Int,
-        userMaxGuests: Int,
-        gameMaxPlayers: Int,
-    ): String
-    external fun capacityHardwareCsv(extrasJson: String, thermalStatusHint: Int): String
-    external fun mpStartHost(
-        fd: Int,
-        romName: String,
-        saveDir: String,
-        savePath: String,
-        guestCount: Int,
-        profile: Int,
-        delegateAudioSpu: Boolean,
-        adaptiveGuestSkip: Boolean,
-        allowSaveTransfer: Boolean,
-    ): String?
-    external fun mpStopHost()
-    external fun mpIsHostActive(): Boolean
-    external fun mpGetHostStatusJson(): String
-    external fun mpUpdateThermalHint(thermalStatus: Int, headroom: Float)
-    external fun mpDrainSessionEventsJsonl(): String
-    external fun mpStartDiscovery()
-    external fun mpGetDiscoveredRoomsJson(): String
-    external fun mpConnectClient(
+    external fun p2pStartHost(
+        playerName: String,
+        maxPlayers: Int,
+        localAddr: Long,
+        ownerAddr: Long,
+        ifIndex: Int,
+    ): Int
+    external fun p2pStartClient(
+        playerName: String,
         hostIp: String,
-        roomId: Long,
-        wantSaveOnLeave: Boolean,
-        saveOutputPath: String,
-    ): String?
-    external fun mpDisconnectClient(requestSave: Boolean)
-    external fun mpIsClientActive(): Boolean
-    external fun mpGetClientStatusJson(): String
+        localAddr: Long,
+        ownerAddr: Long,
+        ifIndex: Int,
+    ): Int
+    external fun p2pStartDiscovery(): Int
+    external fun p2pCancelConnect(cancel: Boolean)
+    external fun p2pStop()
+    external fun p2pKick(playerId: Int): Boolean
+    external fun p2pIsActive(): Boolean
+    external fun p2pGetSnapshotJson(): String
     external fun diagSetEnabled(enabled: Boolean)
     external fun diagInstallCrashHandler(crashLogPath: String): Boolean
     external fun diagRecordEvent(kind: Int, code: Int, tag: String, detail: String)

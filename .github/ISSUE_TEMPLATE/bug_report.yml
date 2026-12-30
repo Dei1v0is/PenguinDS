@@ -1,0 +1,70 @@
+name: Reporte de error
+description: Reporta fallos gráficos, audio, micrófono, rendimiento o multijugador (permite adjuntar logs ZIP y capturas).
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Usa este formulario para reportar un error en PenguinDS.
+        Puedes exportar el archivo de diagnóstico (`.zip`) desde **Configuración > Diagnóstico y soporte** y arrastrarlo directamente en la casilla de archivos adjuntos o en los comentarios.
+        No subas ROMs, BIOS ni archivos con derechos de autor.
+
+  - type: input
+    id: app_version
+    attributes:
+      label: Versión de PenguinDS
+      placeholder: "Ej. 0.1.7"
+    validations:
+      required: true
+
+  - type: input
+    id: device
+    attributes:
+      label: Teléfono, procesador y versión de Android
+      placeholder: "Ej. Redmi Note 12 / Snapdragon 685 / Android 14"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: backend
+    attributes:
+      label: Backend de video y opciones activas
+      multiple: true
+      options:
+        - Vulkan (SPIR-V)
+        - OpenGL ES 3.0
+        - 3D por hardware (GLES 3.0)
+        - 3D por software
+        - JIT ARM64
+        - Multijugador local (P2P / Descarga DS)
+        - Micrófono del dispositivo
+    validations:
+      required: false
+
+  - type: input
+    id: scene
+    attributes:
+      label: Situación o modo afectado
+      placeholder: "Ej. Carrera 3D, pantalla táctil, sala local con 3 jugadores"
+    validations:
+      required: false
+
+  - type: textarea
+    id: description
+    attributes:
+      label: ¿Qué ocurrió?
+      description: Describe el problema, qué esperabas que pasara y los pasos para reproducirlo.
+    validations:
+      required: true
+
+  - type: textarea
+    id: attachments
+    attributes:
+      label: Registros (.zip) y capturas de pantalla
+      description: |
+        Arrastra aquí tus capturas de pantalla o el archivo `.zip` generado por **Diagnóstico y soporte**.
+        También puedes pegar fragmentos relevantes del logcat.
+      placeholder: "Arrastra y suelta aquí tus archivos .zip, .png o .jpg"
+    validations:
+      required: false

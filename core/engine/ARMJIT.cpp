@@ -58,6 +58,13 @@ using Platform::LogLevel;
 static_assert(offsetof(ARM, CPSR) == ARM_CPSR_offset, "");
 static_assert(offsetof(ARM, Cycles) == ARM_Cycles_offset, "");
 static_assert(offsetof(ARM, StopExecution) == ARM_StopExecution_offset, "");
+#if defined(__aarch64__)
+static_assert(offsetof(ARM, Num) == ARM_Num_offset, "");
+static_assert(offsetof(ARM, R[15]) == ARM_R15_offset, "");
+static_assert(offsetof(ARM, FastBlockLookupStart) == ARM_FastBlockLookupStart_offset, "");
+static_assert(offsetof(ARM, FastBlockLookupSize) == ARM_FastBlockLookupSize_offset, "");
+static_assert(offsetof(ARM, FastBlockLookup) == ARM_FastBlockLookup_offset, "");
+#endif
 
 
 #define JIT_DEBUGPRINT(msg, ...)
@@ -629,7 +636,7 @@ ARMJIT::ARMJIT(melonDS::NDS& nds, std::optional<JITArgs> jit) noexcept :
         NDS(nds),
         Memory(nds),
         JITCompiler(nds),
-        MaxBlockSize(jit.has_value() ? std::clamp(jit->MaxBlockSize, 1u, 32u) : 32),
+        MaxBlockSize(jit.has_value() ? std::clamp(jit->MaxBlockSize, 1u, 64u) : 48),
         LiteralOptimizations(jit.has_value() ? jit->LiteralOptimizations : false),
         BranchOptimizations(jit.has_value() ? jit->BranchOptimizations : false),
         FastMemory((jit.has_value() ? jit->FastMemory : false) && ARMJIT_Memory::IsFastMemSupported())
@@ -657,7 +664,7 @@ void ARMJIT::SetJITArgs(JITArgs args) noexcept
     if (!LookupTablesAllocated)
         AllocateLookupTables();
     args.FastMemory = args.FastMemory && ARMJIT_Memory::IsFastMemSupported();
-    args.MaxBlockSize = std::clamp(args.MaxBlockSize, 1u, 32u);
+    args.MaxBlockSize = std::clamp(args.MaxBlockSize, 1u, 64u);
 
     if (MaxBlockSize != args.MaxBlockSize
         || LiteralOptimizations != args.LiteralOptimizations
@@ -1200,6 +1207,7 @@ void ARMJIT::InvalidateByAddr(u32 localAddr) noexcept
 
 void ARMJIT::CheckAndInvalidateITCM() noexcept
 {
+    if (!CodeIndexITCM) return;
     for (u32 i = 0; i < ITCMPhysicalSize; i+=512)
     {
         if (CodeIndexITCM[i / 512].Code)
@@ -1218,6 +1226,7 @@ void ARMJIT::CheckAndInvalidateITCM() noexcept
 
 void ARMJIT::CheckAndInvalidateWVRAM(int bank) noexcept
 {
+    if (!CodeIndexARM7WVRAM) return;
     u32 start = bank == 1 ? 0x20000 : 0;
     for (u32 i = start; i < start+0x20000; i+=512)
     {

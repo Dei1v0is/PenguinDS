@@ -27,6 +27,8 @@
 namespace melonDS
 {
 class Firmware;
+struct WMServiceInfo;
+struct WMServicePacket;
 
 namespace Platform
 {
@@ -305,6 +307,19 @@ int MP_SendReply(u8* data, int len, u64 timestamp, u16 aid, void* userdata);
 int MP_SendAck(u8* data, int len, u64 timestamp, void* userdata);
 int MP_RecvHostPacket(u8* data, u64* timestamp, void* userdata);
 u16 MP_RecvReplies(u8* data, u64 timestamp, u16 aidmask, void* userdata);
+
+// P2P WMService (HLE Wireless Manager) hooks used when ENet P2P multiplayer is active.
+void WM_Capture(u32 word, void* userdata);
+void WM_ClearFIFO(void* userdata);
+bool WM_BlocksARM7(void* userdata);
+void WM_Poll(void* userdata);
+void WM_VBlank(void* userdata);
+void WM_FinishFrame(void* userdata);
+WMServiceInfo MP_WMInfo(void* owner);
+void MP_WMAbort(void* owner);
+u16 MP_WMSend(u16 peers, const u8* data, u16 length, void* owner);
+int MP_WMReceive(WMServicePacket& packet, void* owner);
+void MP_WMReset(void* owner);
 
 
 // network comm interface

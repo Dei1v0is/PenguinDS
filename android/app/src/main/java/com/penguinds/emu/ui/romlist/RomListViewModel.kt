@@ -156,6 +156,22 @@ class RomListViewModel(
                 }
             }
         }
+        viewModelScope.launch {
+            coverLoader.connectivityEpoch.collect { epoch ->
+                if (epoch > 0) {
+                    _coverRetryEpoch.value += 1
+                    val current = repository.state.value
+                    if (current is RomLibraryLoadState.Ready && !current.isScanning && current.roms.isNotEmpty()) {
+                        prewarmMissingCovers(current.roms)
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        coverLoader.release()
+        super.onCleared()
     }
 
     private fun prewarmMissingCovers(roms: List<RomEntry>) {

@@ -85,6 +85,19 @@ add_library(core STATIC
 
     blip-buf/blip_buf.c)
 
+if (ENABLE_GLES3_3D)
+    target_sources(core PRIVATE
+        OpenGLSupport.cpp
+        OpenGLSupport.h
+        PlatformOGL.h
+        GPU3D_OpenGL.cpp
+        GPU3D_OpenGL.h
+        GPU3D_TexcacheOpenGL.cpp
+        GPU3D_TexcacheOpenGL.h)
+    target_compile_definitions(core PUBLIC OGLRENDERER_ENABLED PENGUINDS_GLES3_3D)
+    target_link_libraries(core PUBLIC EGL GLESv3)
+endif()
+
 if (ENABLE_JIT)
     enable_language(ASM)
 
@@ -163,7 +176,7 @@ if (NOT MSVC)
     # MSVC has its own compiler flag syntax; if we ever support it,
     # be sure to add equivalent flags here.
 
-    target_compile_options(core PUBLIC -fwrapv)
+    target_compile_options(core PUBLIC -fwrapv -fno-strict-aliasing)
 
     target_compile_options(core PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:-Wno-invalid-offsetof>")
     # These warnings are excessive, and are only triggered in the ARMJIT code

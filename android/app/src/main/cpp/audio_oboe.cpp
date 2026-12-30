@@ -5,6 +5,7 @@
 #include <android/log.h>
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <thread>
 
@@ -435,12 +436,30 @@ struct MicInput::State {
     std::atomic<bool> usingOpenSles{false};
     std::atomic<uint32_t> silentCallbacks{0};
     std::atomic<bool> sawSignal{false};
-    // Estado de remuestreo y filtro pasa-altos DC (solo hilo de emulacion en ReadSamples).
+    // Estado de remuestreo y DSP de microfono orientado a soplido y voz en DS.
     double resamplePhase = 0.0;
     int16_t lastSample = 0;
     bool havePrevSample = false;
-    float hpPrevX = 0.0f;
-    float hpPrevY = 0.0f;
+    int cachedDspRate = 0;
+    float dcAlpha = 0.9976f;
+    float windLpAlpha = 0.044f;
+    float envAttack = 0.010f;
+    float envRelease = 0.00035f;
+    float floorDownAlpha = 0.00010f;
+    float floorUpAlpha = 0.0000025f;
+    float gainSmooth = 0.003f;
+    float expSmooth = 0.008f;
+    float dcPrevX = 0.0f;
+    float dcPrevY = 0.0f;
+    float windLp = 0.0f;
+    float env = 0.0f;
+    float windEnv = 0.0f;
+    float noiseFloor = 45.0f;
+    float dynGain = 18.0f;
+    float expander = 0.0f;
+    uint32_t diagSamples = 0;
+    int32_t diagRawPeak = 0;
+    int32_t diagOutPeak = 0;
 };
 
 class MicInput::Callback : public oboe::AudioStreamDataCallback,
@@ -482,7 +501,7 @@ public:
         }
         state->writePos.store(wp, std::memory_order_release);
 
-        if (peak > 0) {
+        if (peak > 24) {
             state->silentCallbacks.store(0, std::memory_order_relaxed);
             if (!state->sawSignal.exchange(true, std::memory_order_relaxed)) {
                 LOGI("Mic senal detectada (pico=%d, ch=%d, api=%s)",
@@ -559,16 +578,97 @@ void MicInput::SetJavaFallbackCallback(JavaFallbackCallback cb) {
 }
 
 int16_t MicInput::ProcessSample(State& state, int16_t raw) noexcept {
-    // Filtro pasa-altos de 1 polo para quitar offset DC + ganancia calibrada para que
-    // los soplidos en telefonos Android alcancen niveles equivalentes al ADC de Nintendo DS.
+    // Pipeline DSP para microfono DS (conserva energia grave de soplido 20-350 Hz):
+    // 1. Solo bloqueo DC (~18 Hz) para NO cortar la turbulencia de aire al soplar.
+    // 2. Deteccion de energia grave (soplido) frente a ruido de fondo con seguimiento asimetrico
+    //    (el piso baja rapido y sube lentisimo, acotado para no tragarse soplidos sostenidos).
+    // 3. Expansor suave en lugar de noise gate brusco + AGC adaptativo (14x..40x) y limitador C1.
     const float x = static_cast<float>(raw);
-    const float y = x - state.hpPrevX + 0.995f * state.hpPrevY;
-    state.hpPrevX = x;
-    state.hpPrevY = y;
+    const float rawMag = x < 0.0f ? -x : x;
+    if (static_cast<int32_t>(rawMag) > state.diagRawPeak) state.diagRawPeak = static_cast<int32_t>(rawMag);
 
-    constexpr float kMicGain = 6.0f;
-    const float amplified = y * kMicGain;
-    return static_cast<int16_t>(std::clamp(amplified, -32767.0f, 32767.0f));
+    const float dcClean = state.dcAlpha * (state.dcPrevY + x - state.dcPrevX);
+    state.dcPrevX = x;
+    state.dcPrevY = dcClean;
+
+    state.windLp += state.windLpAlpha * (dcClean - state.windLp);
+    const float hpPart = dcClean - state.windLp;
+
+    const float absSig = dcClean < 0.0f ? -dcClean : dcClean;
+    const float absWind = state.windLp < 0.0f ? -state.windLp : state.windLp;
+    const float absHigh = hpPart < 0.0f ? -hpPart : hpPart;
+
+    state.env += ((absSig > state.env) ? state.envAttack : state.envRelease) * (absSig - state.env);
+    state.windEnv += ((absWind > state.windEnv) ? state.envAttack : state.envRelease) * (absWind - state.windEnv);
+
+    if (state.env < state.noiseFloor) {
+        state.noiseFloor += state.floorDownAlpha * (state.env - state.noiseFloor);
+    } else if (state.env < state.noiseFloor * 2.0f + 40.0f) {
+        state.noiseFloor += state.floorUpAlpha * (state.env - state.noiseFloor);
+    }
+    state.noiseFloor = std::clamp(state.noiseFloor, 10.0f, 260.0f);
+
+    const float quietTh = state.noiseFloor * 1.25f + 10.0f;
+    const float activeTh = state.noiseFloor * 1.65f + 22.0f;
+    const float targetExp = (state.env <= quietTh)
+        ? 0.0f
+        : (state.env >= activeTh ? 1.0f : (state.env - quietTh) / (activeTh - quietTh));
+    state.expander += state.expSmooth * (targetExp - state.expander);
+
+    const float targetGain = std::clamp(26000.0f / std::max(state.env, 500.0f), 14.0f, 40.0f);
+    state.dynGain += state.gainSmooth * (targetGain - state.dynGain);
+
+    // Realce moderado solo cuando domina la banda grave de aire/soplido.
+    const bool isWindy = (state.windEnv > absHigh * 0.65f) && (state.windEnv > state.noiseFloor * 1.45f + 14.0f);
+    const float windBoost = isWindy ? 1.65f : 1.0f;
+
+    const float norm = (dcClean * state.expander * state.dynGain * windBoost) / 32767.0f;
+    const float mag = norm < 0.0f ? -norm : norm;
+    const float sat = (mag <= 1.0f)
+        ? (norm * (1.5f - 0.5f * mag * mag))
+        : (norm < 0.0f ? -1.0f : 1.0f);
+    const int16_t outSample = static_cast<int16_t>(sat * 32767.0f);
+    const int32_t outMag = outSample < 0 ? -static_cast<int32_t>(outSample) : static_cast<int32_t>(outSample);
+    if (outMag > state.diagOutPeak) state.diagOutPeak = outMag;
+
+    if (++state.diagSamples >= static_cast<uint32_t>(std::max(1, state.cachedDspRate) * 3)) {
+        LOGI("Mic niveles: rawPeak=%d outPeak=%d env=%.1f floor=%.1f gain=%.1f",
+             state.diagRawPeak, state.diagOutPeak, state.env, state.noiseFloor, state.dynGain);
+        state.diagSamples = 0;
+        state.diagRawPeak = 0;
+        state.diagOutPeak = 0;
+    }
+    return outSample;
+}
+
+void MicInput::UpdateDspRate(State& state, int sampleRate) noexcept {
+    const int safeRate = std::clamp(sampleRate > 0 ? sampleRate : 48000, 8000, 96000);
+    if (state.cachedDspRate == safeRate) return;
+    state.cachedDspRate = safeRate;
+    const float fs = static_cast<float>(safeRate);
+    constexpr float kTwoPi = 6.2831853f;
+    state.dcAlpha = std::exp(-kTwoPi * 18.0f / fs);
+    state.windLpAlpha = 1.0f - std::exp(-kTwoPi * 350.0f / fs);
+    state.envAttack = 1.0f - std::exp(-1.0f / (0.002f * fs));
+    state.envRelease = 1.0f - std::exp(-1.0f / (0.060f * fs));
+    state.floorDownAlpha = 1.0f - std::exp(-1.0f / (0.20f * fs));
+    state.floorUpAlpha = 1.0f - std::exp(-1.0f / (8.00f * fs));
+    state.gainSmooth = 1.0f - std::exp(-1.0f / (0.015f * fs));
+    state.expSmooth = 1.0f - std::exp(-1.0f / (0.004f * fs));
+}
+
+void MicInput::ResetDspState(State& state) noexcept {
+    state.dcPrevX = 0.0f;
+    state.dcPrevY = 0.0f;
+    state.windLp = 0.0f;
+    state.env = 0.0f;
+    state.windEnv = 0.0f;
+    state.noiseFloor = 45.0f;
+    state.dynGain = 18.0f;
+    state.expander = 0.0f;
+    state.diagSamples = 0;
+    state.diagRawPeak = 0;
+    state.diagOutPeak = 0;
 }
 
 bool MicInput::OpenStreamLocked(const std::shared_ptr<State>& state, bool forceOpenSles) {
@@ -581,8 +681,7 @@ bool MicInput::OpenStreamLocked(const std::shared_ptr<State>& state, bool forceO
     state->resamplePhase = 0.0;
     state->lastSample = 0;
     state->havePrevSample = false;
-    state->hpPrevX = 0.0f;
-    state->hpPrevY = 0.0f;
+    ResetDspState(*state);
 
     struct MicAttempt {
         oboe::AudioApi api;
@@ -593,19 +692,25 @@ bool MicInput::OpenStreamLocked(const std::shared_ptr<State>& state, bool forceO
         const char* label;
     };
     const MicAttempt aaAttempts[] = {
-        {oboe::AudioApi::Unspecified, oboe::kUnspecified, oboe::PerformanceMode::None, oboe::InputPreset::VoiceRecognition, oboe::ChannelCount::Mono, "auto-none-voicerec-mono"},
-        {oboe::AudioApi::Unspecified, 48000, oboe::PerformanceMode::LowLatency, oboe::InputPreset::Generic, oboe::ChannelCount::Mono, "48k-lowlat-generic-mono"},
+        // Priorizar Camcorder (mayor sensibilidad de preamplificador y sin cancelacion de eco
+        // agresiva en MediaTek/Qualcomm); respaldar con Generic y Unprocessed.
+        {oboe::AudioApi::Unspecified, oboe::kUnspecified, oboe::PerformanceMode::None, oboe::InputPreset::Camcorder, oboe::ChannelCount::Mono, "auto-none-camcorder-mono"},
         {oboe::AudioApi::Unspecified, oboe::kUnspecified, oboe::PerformanceMode::None, oboe::InputPreset::Generic, oboe::ChannelCount::Mono, "auto-none-generic-mono"},
         {oboe::AudioApi::Unspecified, oboe::kUnspecified, oboe::PerformanceMode::None, oboe::InputPreset::Unprocessed, oboe::ChannelCount::Mono, "auto-none-unproc-mono"},
-        {oboe::AudioApi::Unspecified, oboe::kUnspecified, oboe::PerformanceMode::None, oboe::InputPreset::Camcorder, oboe::ChannelCount::Mono, "auto-none-camcorder-mono"},
+        {oboe::AudioApi::Unspecified, 48000, oboe::PerformanceMode::LowLatency, oboe::InputPreset::Generic, oboe::ChannelCount::Mono, "48k-lowlat-generic-mono"},
+        {oboe::AudioApi::Unspecified, oboe::kUnspecified, oboe::PerformanceMode::None, oboe::InputPreset::VoiceRecognition, oboe::ChannelCount::Mono, "auto-none-voicerec-mono"},
         {oboe::AudioApi::Unspecified, oboe::kUnspecified, oboe::PerformanceMode::None, oboe::InputPreset::Generic, oboe::kUnspecified, "auto-none-generic-any"},
-        {oboe::AudioApi::OpenSLES, oboe::kUnspecified, oboe::PerformanceMode::None, oboe::InputPreset::VoiceRecognition, oboe::ChannelCount::Mono, "opensles-voicerec-mono"},
+        {oboe::AudioApi::OpenSLES, oboe::kUnspecified, oboe::PerformanceMode::None, oboe::InputPreset::Camcorder, oboe::ChannelCount::Mono, "opensles-camcorder-mono"},
         {oboe::AudioApi::OpenSLES, oboe::kUnspecified, oboe::PerformanceMode::None, oboe::InputPreset::Generic, oboe::ChannelCount::Mono, "opensles-generic-mono"},
+        {oboe::AudioApi::OpenSLES, oboe::kUnspecified, oboe::PerformanceMode::None, oboe::InputPreset::Unprocessed, oboe::ChannelCount::Mono, "opensles-unproc-mono"},
+        {oboe::AudioApi::OpenSLES, oboe::kUnspecified, oboe::PerformanceMode::None, oboe::InputPreset::VoiceRecognition, oboe::ChannelCount::Mono, "opensles-voicerec-mono"},
         {oboe::AudioApi::OpenSLES, oboe::kUnspecified, oboe::PerformanceMode::None, oboe::InputPreset::Generic, oboe::kUnspecified, "opensles-generic-any"},
     };
     const MicAttempt slAttempts[] = {
-        {oboe::AudioApi::OpenSLES, oboe::kUnspecified, oboe::PerformanceMode::None, oboe::InputPreset::VoiceRecognition, oboe::ChannelCount::Mono, "opensles-voicerec-mono"},
+        {oboe::AudioApi::OpenSLES, oboe::kUnspecified, oboe::PerformanceMode::None, oboe::InputPreset::Camcorder, oboe::ChannelCount::Mono, "opensles-camcorder-mono"},
         {oboe::AudioApi::OpenSLES, oboe::kUnspecified, oboe::PerformanceMode::None, oboe::InputPreset::Generic, oboe::ChannelCount::Mono, "opensles-generic-mono"},
+        {oboe::AudioApi::OpenSLES, oboe::kUnspecified, oboe::PerformanceMode::None, oboe::InputPreset::Unprocessed, oboe::ChannelCount::Mono, "opensles-unproc-mono"},
+        {oboe::AudioApi::OpenSLES, oboe::kUnspecified, oboe::PerformanceMode::None, oboe::InputPreset::VoiceRecognition, oboe::ChannelCount::Mono, "opensles-voicerec-mono"},
         {oboe::AudioApi::OpenSLES, oboe::kUnspecified, oboe::PerformanceMode::None, oboe::InputPreset::Generic, oboe::kUnspecified, "opensles-generic-any"},
     };
     const MicAttempt* attempts = forceOpenSles ? slAttempts : aaAttempts;
@@ -774,8 +879,7 @@ void MicInput::WorkerLoop(std::shared_ptr<State> state) {
             state->resamplePhase = 0.0;
             state->lastSample = 0;
             state->havePrevSample = false;
-            state->hpPrevX = 0.0f;
-            state->hpPrevY = 0.0f;
+            ResetDspState(*state);
             javaCb(true);
             continue;
         }
@@ -805,8 +909,7 @@ void MicInput::WorkerLoop(std::shared_ptr<State> state) {
                 state->resamplePhase = 0.0;
                 state->lastSample = 0;
                 state->havePrevSample = false;
-                state->hpPrevX = 0.0f;
-                state->hpPrevY = 0.0f;
+                ResetDspState(*state);
                 fallbackToStart(true);
             }
         }
@@ -1020,9 +1123,10 @@ int MicInput::ReadSamples(int16_t* out, int maxSamples) {
         rp = (wp - 1024) & kRingMask;
         state->havePrevSample = false;
         state->resamplePhase = 0.0;
-        state->hpPrevX = 0.0f;
-        state->hpPrevY = 0.0f;
+        ResetDspState(*state);
     }
+
+    UpdateDspRate(*state, actualRate);
 
     // El nucleo DS consume ~47.6 kHz (704 ciclos @ 33.513982 MHz).
     if (actualRate >= 45000 && actualRate <= 50000) {

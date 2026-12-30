@@ -49,6 +49,7 @@ public:
     void SetThreaded(bool threaded) noexcept;
     [[nodiscard]] bool IsThreaded() const noexcept { return Threaded; }
     void SetAllowParallelBands(bool enabled) noexcept;
+    void SetMaxParallelBands(int maxBands) noexcept;
     void SetEdgeMarkingEnabled(bool enabled) noexcept;
     void SetDepth16Bit(bool enabled) noexcept;
     void SetTextureCacheBudget(size_t budgetBytes, size_t maxEntries, size_t recycleMaxEntries) noexcept;
@@ -198,6 +199,7 @@ private:
                 this->w1d = w1 >> 1;
 
                 this->shift = 9;
+                this->subdivActive = false;
             }
             else
             {
@@ -208,6 +210,16 @@ private:
                 this->w1d = w1;
 
                 this->shift = 8;
+                // Subdivision de perspectiva cada 8 pixeles solo en Z-buffer
+                // cuando la razon w0/w1 es moderada (<=4x): elimina ~87% de UDIV por pixel sin
+                // deformacion visible. Casos extremos o W-buffer usan division exacta por pixel.
+                this->subStartX = -1;
+                this->subEndX = -1;
+                this->subEndYf = 0;
+                this->subdivActive = (!wbuffer && !this->linear && this->xdiff > 8 &&
+                                      w0 > 0 && w1 > 0 &&
+                                      static_cast<u64>(w0) <= (static_cast<u64>(w1) << 2) &&
+                                      static_cast<u64>(w1) <= (static_cast<u64>(w0) << 2));
             }
         }
 
@@ -226,6 +238,55 @@ private:
                 {
                     yfactor = 1u << shift;
                     return;
+                }
+                if constexpr (dir == 0)
+                {
+                    if (subdivActive && x > 0 && x < xdiff)
+                    {
+                        if (x >= subStartX && x < subEndX)
+                        {
+                            const s32 raw = yfBaseQ8 + (x - subStartX) * yfStepQ8;
+                            const s32 val = raw >> 8;
+                            const s32 maxVal = 1 << shift;
+                            yfactor = static_cast<u32>(val < 0 ? 0 : (val > maxVal ? maxVal : val));
+                            return;
+                        }
+                        constexpr s32 kSubSpan = 8;
+                        const u32 yf0 = (x == subEndX)
+                            ? subEndYf
+                            : [&]() -> u32 {
+                                const u32 num0 = static_cast<u32>(x * w0n) << shift;
+                                const u32 den0 = static_cast<u32>(x * w0d + (xdiff - x) * w1d);
+                                return den0 ? (num0 / den0) : 0u;
+                            }();
+                        const s32 segEnd = (x + kSubSpan < xdiff) ? (x + kSubSpan) : xdiff;
+                        const s32 segLen = segEnd - x;
+                        if (segLen >= 2)
+                        {
+                            const u32 yf1 = (segEnd == xdiff)
+                                ? (1u << shift)
+                                : [&]() -> u32 {
+                                    const u32 num1 = static_cast<u32>(segEnd * w0n) << shift;
+                                    const u32 den1 = static_cast<u32>(segEnd * w0d + (xdiff - segEnd) * w1d);
+                                    return den1 ? (num1 / den1) : 0u;
+                                }();
+                            subStartX = x;
+                            subEndX = segEnd;
+                            subEndYf = yf1;
+                            yfBaseQ8 = static_cast<s32>(yf0 << 8) + 128;
+                            const s32 diffYf = static_cast<s32>(yf1) - static_cast<s32>(yf0);
+                            yfStepQ8 = (segLen == kSubSpan)
+                                ? (diffYf * 32)
+                                : ((diffYf * 256) / segLen);
+                        }
+                        else
+                        {
+                            subStartX = -1;
+                            subEndX = -1;
+                        }
+                        yfactor = yf0;
+                        return;
+                    }
                 }
                 u32 num = (x * w0n) << shift;
                 u32 den = (x * w0d) + ((xdiff-x) * w1d);
@@ -350,7 +411,13 @@ private:
 #endif
         s32 w0n, w0d, w1d;
 
-        u32 yfactor;
+        u32 yfactor = 0;
+        bool subdivActive = false;
+        s32 subStartX = -1;
+        s32 subEndX = -1;
+        u32 subEndYf = 0;
+        s32 yfBaseQ8 = 0;
+        s32 yfStepQ8 = 0;
     };
 
 
@@ -569,6 +636,9 @@ private:
     {
         u32 Width = 0;
         u32 Height = 0;
+        u32 WidthMask = 0;
+        u32 HeightMask = 0;
+        u8 WidthShift = 0;
         bool RepeatS = false;
         bool FlipS = false;
         bool RepeatT = false;
@@ -611,6 +681,9 @@ private:
         const u32* Pixels = nullptr;
         int Width = 0;
         int Height = 0;
+        int WidthMask = 0;
+        int HeightMask = 0;
+        int WidthShift = 0;
         u8 WrapMode = 0;
     };
 
@@ -631,10 +704,24 @@ private:
     void SetupPolygonLeftEdge(RendererPolygon* rp, s32 y) const;
     void SetupPolygonRightEdge(RendererPolygon* rp, s32 y) const;
     void SetupPolygon(RendererPolygon* rp, Polygon* polygon) const;
-    template<int DT, bool D16, bool IsBandWorker = false> void RenderShadowMaskScanline(RendererPolygon* rp, s32 y);
-    template<int DT, bool D16, bool IsBandWorker = false> void RenderPolygonScanline(RendererPolygon* rp, s32 y);
+    struct BandWorkerState
+    {
+        Platform::Thread* Thread = nullptr;
+        std::atomic_bool Running{false};
+        Platform::Semaphore* SemaStart = nullptr;
+        Platform::Semaphore* SemaDone = nullptr;
+        std::vector<RendererPolygon> PolygonList;
+        u8 StencilBuffer[256*2] {};
+        bool PrevIsShadowMask = false;
+        int StartY = 0;
+        int EndY = 192;
+        int NumPolys = 0;
+    };
+
+    template<int DT, bool D16, bool IsBandWorker = false> void RenderShadowMaskScanline(RendererPolygon* rp, s32 y, BandWorkerState* band = nullptr);
+    template<int DT, bool D16, bool IsBandWorker = false> void RenderPolygonScanline(RendererPolygon* rp, s32 y, BandWorkerState* band = nullptr);
     void RenderScanline(s32 y, int npolys);
-    void RenderBand1Scanline(s32 y, int npolys);
+    void RenderBandScanline(int workerIdx, s32 y);
     u32 CalculateFogDensity(u32 z) const noexcept;
     template<bool D16> void ScanlineFinalPassImpl(s32 y);
     void ScanlineFinalPass(s32 y);
@@ -643,9 +730,9 @@ private:
     void ApplyDepthMode();
     void BuildScanlineBuckets(int npolys);
     void PublishReadyScanlines(int count) noexcept;
-    void EnsureBandWorker();
-    void StopBandWorker();
-    void BandThreadFunc();
+    void EnsureBandWorkers(int count);
+    void StopBandWorkers();
+    void BandThreadFunc(int workerIdx);
 
     void RenderThreadFunc();
 
@@ -727,8 +814,6 @@ private:
 
     u8 StencilBuffer[256*2];
     bool PrevIsShadowMask;
-    u8 BandStencilBuffer[256*2] {};
-    bool BandPrevIsShadowMask = false;
 
     bool Enabled;
 
@@ -793,28 +878,25 @@ private:
     // Listas compactas de poligonos activos por scanline (se reconstruyen una
     // vez por frame para no recorrer todos los poligonos en cada linea).
     static constexpr int BucketThreshold = 12;
-    static constexpr int BandParallelThreshold = 128;
+    static constexpr int BandParallelThreshold = 96;
+    static constexpr int kMaxBandWorkers = 3;
     // Publicar cada 8 scanlines reduce 4x las barreras seq_cst y despertares futex
     // manteniendo >95% de solapamiento 2D/3D.
     static constexpr int ScanlinePublishBatch = 8;
-    int BandSplitY = 96;
+    int BandBounds[kMaxBandWorkers + 2] {0, 96, 192, 192, 192};
+    int ActiveBandCount = 1;
     std::array<u32, 192> ScanlineCounts {};
     std::vector<u32> ScanlineOffsets;
     std::vector<u16> ScanlineIndices;
-    std::vector<u32> ScanlineWritePos;
     bool ScanlineBucketsActive = false;
 
     bool Threaded = false;
     std::atomic_bool AllowParallelBands{false};
+    std::atomic<int> MaxParallelBands{2};
     Platform::Thread* RenderThread;
     std::atomic_bool RenderThreadRunning;
 
-    Platform::Thread* BandThread = nullptr;
-    std::atomic_bool BandThreadRunning{false};
-    Platform::Semaphore* Sema_BandStart = nullptr;
-    Platform::Semaphore* Sema_BandDone = nullptr;
-    std::vector<RendererPolygon> BandPolygonList;
-    int BandNumPolys = 0;
+    std::array<BandWorkerState, kMaxBandWorkers> BandWorkers {};
 
     // Estado sincronizado del trabajo de render 3D (reemplaza semaforos+bool atomico que podian
     // interbloquearse bajo preempcion entre Semaphore_Post(Done) y RenderThreadRendering=false).

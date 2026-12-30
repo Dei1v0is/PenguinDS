@@ -110,6 +110,56 @@ object NdsBannerParser {
         return result.toString()
     }
 
+    private val MAKER_CODES = mapOf(
+        "01" to "Nintendo",
+        "08" to "Capcom",
+        "41" to "Ubisoft",
+        "4Q" to "Disney Interactive",
+        "52" to "Activision",
+        "54" to "Rockstar Games",
+        "5G" to "Level-5",
+        "64" to "LucasArts",
+        "69" to "Electronic Arts",
+        "70" to "Atari",
+        "78" to "THQ",
+        "8P" to "SEGA",
+        "99" to "Rising Star Games",
+        "A4" to "Konami",
+        "AF" to "Bandai Namco",
+        "B2" to "Bandai Namco",
+        "EB" to "Atlus",
+        "GD" to "Square Enix",
+        "WR" to "Warner Bros.",
+    )
+
+    fun resolvePublisher(makerCode: String, bannerDeveloper: String): String {
+        val code = makerCode.trim().uppercase(Locale.ROOT)
+        MAKER_CODES[code]?.let { return it }
+        val dev = bannerDeveloper.trim()
+        // Evita mostrar continuaciones del título como si fueran el nombre del estudio.
+        if (dev.isNotBlank() && dev.length <= 28 && !dev.contains(':') && !dev.contains('!')) {
+            return formatDisplayTitle(dev)
+        }
+        return ""
+    }
+
+    fun parseHeaderBytes(header: ByteArray, fileName: String): ParsedRomBanner {
+        val fallbackTitle = cleanFileName(fileName)
+        if (header.size < 0x10) {
+            return ParsedRomBanner(fallbackTitle, "", "", null)
+        }
+        val gameCode = decodeAscii(header, 0x0C, 4)
+        val makerCode = if (header.size >= 0x12) decodeAscii(header, 0x10, 2) else ""
+        val headerTitle = decodeAscii(header, 0x00, 12)
+        return ParsedRomBanner(
+            title = formatDisplayTitle(headerTitle.ifBlank { fallbackTitle }),
+            subtitle = "",
+            gameCode = gameCode,
+            iconBitmap = null,
+            developer = resolvePublisher(makerCode, ""),
+        )
+    }
+
     fun parse(contentResolver: ContentResolver, uri: Uri, fileName: String): ParsedRomBanner {
         val fallbackTitle = cleanFileName(fileName)
         return runCatching {
@@ -122,6 +172,7 @@ object NdsBannerParser {
                     }
 
                     val gameCode = decodeAscii(header, 0x0C, 4)
+                    val makerCode = decodeAscii(header, 0x10, 2)
                     val headerTitle = decodeAscii(header, 0x00, 12)
                     val bannerOffset = ByteBuffer.wrap(header, BANNER_OFFSET_POS, 4)
                         .order(ByteOrder.LITTLE_ENDIAN)
@@ -134,11 +185,18 @@ object NdsBannerParser {
                             subtitle = "",
                             gameCode = gameCode,
                             iconBitmap = null,
+                            developer = resolvePublisher(makerCode, ""),
                         )
                     }
 
                     val banner = readBytesAt(channel, bannerOffset, BANNER_MIN_SIZE)
-                        ?: return ParsedRomBanner(formatDisplayTitle(fallbackTitle), "", gameCode, null)
+                        ?: return ParsedRomBanner(
+                            formatDisplayTitle(fallbackTitle),
+                            "",
+                            gameCode,
+                            null,
+                            developer = resolvePublisher(makerCode, ""),
+                        )
 
                     val version = ByteBuffer.wrap(banner, 0, 2)
                         .order(ByteOrder.LITTLE_ENDIAN)
@@ -150,6 +208,7 @@ object NdsBannerParser {
                             subtitle = "",
                             gameCode = gameCode,
                             iconBitmap = null,
+                            developer = resolvePublisher(makerCode, ""),
                         )
                     }
 
@@ -164,7 +223,7 @@ object NdsBannerParser {
                         subtitle = formatDisplayTitle(subtitle),
                         gameCode = gameCode,
                         iconBitmap = icon,
-                        developer = formatDisplayTitle(developer),
+                        developer = resolvePublisher(makerCode, developer),
                         languages = languagesForVersion(version),
                     )
                 }

@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Releases (última versión)
+    url: https://github.com/Dei1v0is/PenguinDS/releases/latest
+    about: Descarga la compilación más reciente de PenguinDS antes de reportar un error.
+  - name: Guía de diagnóstico (.zip)
+    url: https://github.com/Dei1v0is/PenguinDS/blob/main/docs/DIAGNOSTICS.md
+    about: Cómo activar, guardar y adjuntar los registros de diagnóstico desde el teléfono.

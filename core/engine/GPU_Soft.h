@@ -26,6 +26,9 @@
 #include "GPU.h"
 #include "GPU2D_Soft.h"
 #include "GPU3D_Soft.h"
+#ifdef OGLRENDERER_ENABLED
+#include "GPU3D_OpenGL.h"
+#endif
 
 namespace melonDS
 {
@@ -66,9 +69,13 @@ public:
                       : SoftRenderer3D::TexCacheStats{};
     }
 
+    [[nodiscard]] bool IsHardware3DActive() const noexcept { return UseGL3D; }
+
 private:
     friend class SoftRenderer2D;
     friend class SoftRenderer3D;
+
+    Renderer3D* ActiveRend3D() noexcept;
 
     u32* Framebuffer[2][2];
 
@@ -76,6 +83,11 @@ private:
     bool SkipNextFrame = false;
     bool KeepMainScreenTop = false;
     bool DisablePostProcess = false;
+    bool UseGL3D = false;
+    bool GL3DFailed = false;
+#ifdef OGLRENDERER_ENABLED
+    std::unique_ptr<GLRenderer3D> GLRend3D;
+#endif
     u32* Output3D;
     alignas(8) u32 Output2D[2][256];
 

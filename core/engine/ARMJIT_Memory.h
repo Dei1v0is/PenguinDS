@@ -141,6 +141,8 @@ public:
     u32 LocaliseAddress(int region, u32 num, u32 addr) const noexcept;
     bool IsFastmemCompatible(int region) const noexcept;
     bool IsFastMemMapped() const noexcept { return FastMem9Start != nullptr && FastMem7Start != nullptr; }
+    void* GetFastMem9Start() const noexcept { return FastMem9Start; }
+    void* GetFastMem7Start() const noexcept { return FastMem7Start; }
     void* GetFuncForAddr(ARM* cpu, u32 addr, bool store, int size) const noexcept;
     bool MapAtAddress(u32 addr) noexcept;
 
