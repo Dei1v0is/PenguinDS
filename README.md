@@ -45,29 +45,45 @@ Las compilaciones oficiales se publican únicamente en [Releases](https://github
 
 Interfaz de PenguinDS en Android (menú principal y ajustes):
 
-<p align="center">
-  <img src="docs/screenshots/main-menu.png" alt="Menú principal y biblioteca de ROMs" width="205" />
-  &nbsp;
-  <img src="docs/screenshots/settings-main.png" alt="Configuración principal de PenguinDS" width="205" />
-  &nbsp;
-  <img src="docs/screenshots/settings-video.png" alt="Ajustes de video y rendimiento 3D" width="205" />
-  &nbsp;
-  <img src="docs/screenshots/settings-audio.png" alt="Ajustes de audio y micrófono" width="205" />
-</p>
+<table align="center">
+  <tr>
+    <td align="center">
+      <img src="docs/screenshots/main-menu.png" alt="Menú principal y biblioteca de ROMs" width="260" /><br>
+      <sub><b>Menú principal</b> · 7 ROMs/página y portadas</sub>
+    </td>
+    <td align="center">
+      <img src="docs/screenshots/settings-main.png" alt="Configuración principal de PenguinDS" width="260" /><br>
+      <sub><b>Configuración</b> · Secciones organizadas</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="docs/screenshots/settings-video.png" alt="Ajustes de video y rendimiento 3D" width="260" /><br>
+      <sub><b>Video y 3D</b> · GLES 3.0 y control adaptativo</sub>
+    </td>
+    <td align="center">
+      <img src="docs/screenshots/settings-audio.png" alt="Ajustes de audio y micrófono" width="260" /><br>
+      <sub><b>Audio y micrófono</b> · Oboe y captura adaptativa</sub>
+    </td>
+  </tr>
+</table>
 
 ## Cambios y correcciones recientes
 
 Ejemplo real del fallo de paletas 2D en compilación `Release` antes y después de la corrección (`memcpy` y `-fno-strict-aliasing`):
 
-<p align="center">
-  <img src="docs/screenshots/sonic-before.png" alt="Antes: fallo de paletas con fondo negro y logotipos huecos" width="260" />
-  &nbsp;&nbsp;
-  <img src="docs/screenshots/sonic-after.png" alt="Después: paletas y fondo restaurados correctamente" width="260" />
-</p>
-
-<p align="center">
-  <sub>Izquierda: antes de corregir la lectura de paletas · Derecha: después de la corrección en compilación Release</sub>
-</p>
+<table align="center">
+  <tr>
+    <td align="center">
+      <img src="docs/screenshots/sonic-before.png" alt="Antes: fallo de paletas con fondo negro y logotipos huecos" width="260" /><br>
+      <sub><b>Antes</b> · Paletas corruptas en compilación Release</sub>
+    </td>
+    <td align="center">
+      <img src="docs/screenshots/sonic-after.png" alt="Después: paletas y fondo restaurados correctamente" width="260" /><br>
+      <sub><b>Después</b> · Paletas y fondo restaurados</sub>
+    </td>
+  </tr>
+</table>
 
 | Área | Antes | Después |
 | :--- | :--- | :--- |
