@@ -16,8 +16,8 @@ class DsMultiplayerCatalogTest {
 
         val nsmb = DsMultiplayerCatalog.lookup("a2dp")
         assertTrue(nsmb.isKnown)
-        assertEquals(2, nsmb.multiCardMaxPlayers)
-        assertEquals(2, nsmb.downloadPlayMaxPlayers)
+        assertEquals(4, nsmb.multiCardMaxPlayers)
+        assertEquals(4, nsmb.downloadPlayMaxPlayers)
 
         val marioParty = DsMultiplayerCatalog.lookup("A8TE")
         assertTrue(marioParty.isKnown)
@@ -79,6 +79,21 @@ class DsMultiplayerCatalogTest {
         assertTrue(warioWare.isKnown)
         assertEquals(1, warioWare.multiCardMaxPlayers)
         assertEquals(0, warioWare.downloadPlayMaxPlayers)
+        assertTrue(warioWare.isSinglePlayerOnly)
+        assertFalse(warioWare.supportsMultiCard)
+        assertFalse(warioWare.supportsDownloadPlay)
+
+        val nfsMw = DsMultiplayerCatalog.lookup("ANWP")
+        assertTrue(nfsMw.isKnown)
+        assertEquals(2, nfsMw.multiCardMaxPlayers)
+        assertEquals(0, nfsMw.downloadPlayMaxPlayers)
+        assertTrue(nfsMw.supportsMultiCard)
+        assertFalse(nfsMw.supportsDownloadPlay)
+        assertFalse(nfsMw.isSinglePlayerOnly)
+        assertTrue(nfsMw.supportsMode(downloadPlay = false))
+        assertFalse(nfsMw.supportsMode(downloadPlay = true))
+        assertEquals(2, nfsMw.maxPlayersForMode(downloadPlay = false))
+        assertEquals(0, nfsMw.maxPlayersForMode(downloadPlay = true))
     }
 
     @Test

@@ -391,7 +391,8 @@ std::string DetectLocalLanIpv4Local() {
     struct ifaddrs* ifaddr = nullptr;
     if (::getifaddrs(&ifaddr) != 0 || !ifaddr) return "127.0.0.1";
     std::string fallback;
-    std::string preferred;
+    std::string wifiIp;
+    std::string hotspotIp;
     for (auto* ifa = ifaddr; ifa != nullptr; ifa = ifa->ifa_next) {
         if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET) continue;
         if ((ifa->ifa_flags & IFF_UP) == 0 || (ifa->ifa_flags & IFF_LOOPBACK) != 0) continue;
@@ -401,15 +402,20 @@ std::string DetectLocalLanIpv4Local() {
         const std::string ip(buf);
         if (ip.rfind("169.254.", 0) == 0 || ip == "0.0.0.0") continue;
         const std::string name = ifa->ifa_name ? ifa->ifa_name : "";
-        if (name.rfind("wlan", 0) == 0 || name.rfind("ap", 0) == 0 ||
-            name.rfind("swlan", 0) == 0 || name.rfind("eth", 0) == 0) {
-            preferred = ip;
-            break;
+        // Prefer hotspot / SoftAP interfaces over STA Wi-Fi so dual STA+AP phones show the IP guests reach.
+        if (name.rfind("ap", 0) == 0 || name.rfind("swlan", 0) == 0 ||
+            name.rfind("softap", 0) == 0 || name.rfind("p2p-wlan", 0) == 0) {
+            if (hotspotIp.empty()) hotspotIp = ip;
+        } else if (name.rfind("wlan", 0) == 0 || name.rfind("eth", 0) == 0 ||
+                   name.rfind("rndis", 0) == 0 || name.rfind("bt-pan", 0) == 0) {
+            if (wifiIp.empty()) wifiIp = ip;
+        } else if (fallback.empty()) {
+            fallback = ip;
         }
-        if (fallback.empty()) fallback = ip;
     }
     ::freeifaddrs(ifaddr);
-    if (!preferred.empty()) return preferred;
+    if (!hotspotIp.empty()) return hotspotIp;
+    if (!wifiIp.empty()) return wifiIp;
     if (!fallback.empty()) return fallback;
 #endif
     return "127.0.0.1";

@@ -14,7 +14,7 @@ class UpdateServiceTest {
 
     @Test
     fun isNewerVersionHandlesOptionalVPrefix() {
-        assertTrue(UpdateService.isNewerVersion("v0.1.8", "0.1.7"))
+        assertTrue(UpdateService.isNewerVersion("v0.1.9", "0.1.8"))
         assertTrue(UpdateService.isNewerVersion("V0.2.0", "0.1.9"))
         assertTrue(UpdateService.isNewerVersion("1.0", "0.9.9"))
         assertFalse(UpdateService.isNewerVersion("v0.1.7", "0.1.7"))
@@ -91,5 +91,51 @@ class UpdateServiceTest {
         assertEquals(valid, UpdateService.parseSha256Hex("sha256:${valid.uppercase()}"))
         assertNull(UpdateService.parseSha256Hex("sha256:tooshort"))
         assertNull(UpdateService.parseSha256Hex(""))
+    }
+
+    @Test
+    fun summarizeNotesCompactsVerboseGitHubMarkdownAndStripsBoilerplate() {
+        val raw = """
+            Versión universal (`arm64-v8a` y `armeabi-v7a`) que mejora la biblioteca.
+
+            ### Novedades en `v0.1.9`
+            - **Carátulas más grandes:** portadas ampliadas a `66×60 dp` manteniendo 7 ROMs por página.
+            - **Multijugador estable:** menos tirones y mejor detección de juegos.
+            - **Notas compactas:** resumen directo sin texto innecesario.
+            - **Cuarto punto:** no debería mostrarse cuando maxItems es 3.
+
+            ### Corrección destacada
+            <p align="center">
+              <img src="https://example.com/img.png" alt="Antes" width="240" />
+            </p>
+
+            ### Detalles del archivo
+            - **Archivo:** `PenguinDS-0.1.9-universal.apk`
+            - **SHA-256:** `AABBCC`
+
+            ### Código fuente y licencia
+            Distribuido bajo **GNU GPL v3**.
+        """.trimIndent()
+
+        val summary = UpdateService.summarizeNotes(raw)
+        assertTrue(summary.contains("• Carátulas más grandes:"))
+        assertTrue(summary.contains("• Multijugador estable:"))
+        assertTrue(summary.contains("• Notas compactas:"))
+        assertFalse(summary.contains("Cuarto punto"))
+        assertFalse(summary.contains("<p"))
+        assertFalse(summary.contains("<img"))
+        assertFalse(summary.contains("SHA-256"))
+        assertFalse(summary.contains("GPL"))
+        assertFalse(summary.contains("`"))
+        assertFalse(summary.contains("**"))
+
+        val oneLine = UpdateService.summarizeNotesOneLine(raw)
+        assertFalse(oneLine.contains("\n"))
+        assertFalse(oneLine.startsWith("•"))
+        assertTrue(oneLine.contains("Carátulas más grandes:"))
+
+        assertEquals("10.0 MB", UpdateService.formatFileSize(10L * 1024L * 1024L))
+        assertEquals("512 KB", UpdateService.formatFileSize(512L * 1024L))
+        assertEquals("", UpdateService.formatFileSize(0L))
     }
 }

@@ -23,6 +23,7 @@
 #include <memory>
 #include <mutex>
 #include <poll.h>
+#include <random>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -286,6 +287,12 @@ struct P2PSession {
     std::atomic<void*> wmOwner{nullptr};
     ActiveWM activeWm;
 
+    // Event wakeup so emu thread avoids blind 200-250 us polling loops during P2P play.
+    std::mutex rxCvMutex;
+    std::condition_variable rxCv;
+    std::atomic<uint64_t> rxSeq{0};
+    std::atomic<uint64_t> frameWaitNs{0};
+
     ~P2PSession() { Stop(); }
 
     void UpdateSnapshotLocked() {
@@ -345,6 +352,7 @@ struct P2PSession {
     void RunWorker() {
         std::unique_lock<std::mutex> lock(mutex);
         uint64_t lastSnapshotMs = 0;
+        uint64_t lastEventSeq = 0;
         while (!stopping && lan) {
             if (receiving) {
                 wake.wait(lock, [this] { return stopping || !receiving || !lan; });
@@ -354,6 +362,12 @@ struct P2PSession {
             lan->Flush();
             lan->Process();
             lan->Flush();
+            const uint64_t eventSeq = lan->GetWMServiceEventSeq();
+            if (eventSeq != lastEventSeq || lan->HasPendingWMService()) {
+                lastEventSeq = eventSeq;
+                rxSeq.fetch_add(1, std::memory_order_release);
+                rxCv.notify_all();
+            }
             readable.store(lan->HasPendingPacket(), std::memory_order_release);
             const bool processAgain = lan->HasPendingWMDispatch();
             const uint64_t nowMs = ElapsedMs();
@@ -367,7 +381,7 @@ struct P2PSession {
             };
             const int nfds = (fds[0].fd >= 0) ? 2 : 1;
             pollfd* pollPtr = (fds[0].fd >= 0) ? fds : &fds[1];
-            const int pollTimeoutMs = game.load(std::memory_order_relaxed) ? 2 : 5;
+            const int pollTimeoutMs = game.load(std::memory_order_relaxed) ? 4 : 8;
             lock.unlock();
             if (processAgain) {
                 std::this_thread::yield();
@@ -386,6 +400,8 @@ struct P2PSession {
             enabled.store(false, std::memory_order_release);
             readable.store(false, std::memory_order_release);
             clientPacing.store(false, std::memory_order_release);
+            rxSeq.fetch_add(1, std::memory_order_release);
+            rxCv.notify_all();
             socketWake.Signal();
             wake.notify_all();
             joinThread = std::move(worker);
@@ -555,15 +571,21 @@ bool OwnsWm(const P2PSession& s, void* owner) noexcept {
 } // namespace
 
 void P2PMultiplayer::PrepareMacForConfig(const std::string& seedName, uint8_t outMac[6]) noexcept {
-    // Generate a stable, locally administered unicast MAC per device/username so two phones
-    // sharing the same firmware.bin never collide in Nintendo DS wireless rooms.
+    // Generate a stable-per-session, locally administered unicast MAC so two phones
+    // sharing the same firmware.bin (or even the same username) never collide.
+    static uint32_t sessionSalt = []() noexcept {
+        std::random_device rd;
+        return rd() ^ static_cast<uint32_t>(::getpid() * 2654435761u);
+    }();
     const uint32_t h1 = Fnv1a(seedName.empty() ? "PenguinDS" : seedName);
-    const uint32_t h2 = Fnv1a("pds-mac:" + seedName + ":" + std::to_string(ElapsedMs() & 0xFFFFu));
+    const uint32_t h2 = Fnv1a("pds-mac:" + seedName + ":" +
+                              std::to_string(ElapsedMs() & 0xFFFFu) + ":" +
+                              std::to_string(sessionSalt));
     outMac[0] = 0x02; // locally administered, unicast
     outMac[1] = 0x09;
     outMac[2] = 0xBF;
-    outMac[3] = static_cast<uint8_t>((h1 >> 16) & 0xFF);
-    outMac[4] = static_cast<uint8_t>((h1 >> 8) & 0xFF);
+    outMac[3] = static_cast<uint8_t>(((h1 >> 16) ^ (sessionSalt >> 8)) & 0xFF);
+    outMac[4] = static_cast<uint8_t>(((h1 >> 8) ^ sessionSalt) & 0xFF);
     outMac[5] = static_cast<uint8_t>((h1 ^ h2) & 0xFF);
     if (outMac[5] == 0x00) outMac[5] = 0x01;
 }
@@ -703,6 +725,7 @@ void P2PMultiplayer::OnFrame(uint32_t budgetUs) {
     if (svc->CanPollHost()) {
         svc->PollHost();
     }
+    svc->SetFrameDeadline(0);
 }
 
 bool P2PMultiplayer::CanPollHost() noexcept {
@@ -717,6 +740,21 @@ void P2PMultiplayer::PollHost() noexcept {
     }
 }
 
+void P2PMultiplayer::WaitForHostEvent(uint64_t timeoutNs) noexcept {
+    auto& s = Session();
+    if (timeoutNs == 0) return;
+    const uint64_t observed = s.rxSeq.load(std::memory_order_acquire);
+    std::unique_lock<std::mutex> lk(s.rxCvMutex);
+    s.rxCv.wait_for(lk, std::chrono::nanoseconds(timeoutNs), [&s, observed] {
+        return s.rxSeq.load(std::memory_order_acquire) != observed ||
+               !s.enabled.load(std::memory_order_acquire);
+    });
+}
+
+uint64_t P2PMultiplayer::ConsumeFrameWaitNs() noexcept {
+    return Session().frameWaitNs.exchange(0ULL, std::memory_order_relaxed);
+}
+
 bool P2PMultiplayer::NeedsGuestCycles() noexcept {
     melonDS::WMService* svc = Session().wmServicePtr.load(std::memory_order_acquire);
     return svc && svc->NeedsGuestCycles();
@@ -724,11 +762,13 @@ bool P2PMultiplayer::NeedsGuestCycles() noexcept {
 
 void P2PMultiplayer::OnVBlank(uint64_t edgeUs) {
     auto& s = Session();
-    if (s.fastForward.load(std::memory_order_relaxed) ||
-        s.clientPacing.load(std::memory_order_acquire)) return;
+    if (s.fastForward.load(std::memory_order_relaxed)) return;
     melonDS::WMService* svc = s.wmServicePtr.load(std::memory_order_acquire);
     if (!svc) return;
+    const uint64_t t0 = SteadyNowUs();
     svc->WaitAtVBlank(edgeUs);
+    const uint64_t dt = SteadyNowUs() - t0;
+    if (dt > 0) s.frameWaitNs.fetch_add(dt * 1000ULL, std::memory_order_relaxed);
 }
 
 bool P2PMultiplayer::IsClientPacing() noexcept {
@@ -773,10 +813,12 @@ void P2PMultiplayer::WmPoll(void* userData) noexcept {
 void P2PMultiplayer::WmVBlank(void* userData) noexcept {
     auto& s = Session();
     if (s.wmOwner.load(std::memory_order_acquire) != userData) return;
-    if (s.fastForward.load(std::memory_order_relaxed) ||
-        s.clientPacing.load(std::memory_order_acquire)) return;
+    if (s.fastForward.load(std::memory_order_relaxed)) return;
     if (auto* svc = s.wmServicePtr.load(std::memory_order_acquire)) {
-        svc->WaitAtVBlank(SteadyNowUs());
+        const uint64_t t0 = SteadyNowUs();
+        svc->WaitAtVBlank(t0);
+        const uint64_t dt = SteadyNowUs() - t0;
+        if (dt > 0) s.frameWaitNs.fetch_add(dt * 1000ULL, std::memory_order_relaxed);
     }
 }
 

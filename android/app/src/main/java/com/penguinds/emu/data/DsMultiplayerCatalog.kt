@@ -13,6 +13,21 @@ data class DsMultiplayerSupport(
     fun effectiveHostDownloadPlayPlayers(): Int =
         if (isKnown) downloadPlayMaxPlayers.coerceIn(0, MAX_HOST_PLAYERS) else MAX_HOST_PLAYERS
 
+    val supportsMultiCard: Boolean
+        get() = !isKnown || multiCardMaxPlayers >= 2
+
+    val supportsDownloadPlay: Boolean
+        get() = !isKnown || downloadPlayMaxPlayers >= 2
+
+    val isSinglePlayerOnly: Boolean
+        get() = isKnown && multiCardMaxPlayers <= 1 && downloadPlayMaxPlayers <= 0
+
+    fun maxPlayersForMode(downloadPlay: Boolean): Int =
+        if (downloadPlay) effectiveHostDownloadPlayPlayers() else effectiveHostMultiCardPlayers()
+
+    fun supportsMode(downloadPlay: Boolean): Boolean =
+        if (downloadPlay) supportsDownloadPlay else supportsMultiCard
+
     companion object {
         const val MAX_HOST_PLAYERS = 8
         const val MAX_HOST_GUESTS = MAX_HOST_PLAYERS - 1
@@ -32,7 +47,7 @@ object DsMultiplayerCatalog {
     private val entries: Map<String, Pair<Int, Int>> = mapOf(
         // Multi-Card to DS Download Play (max players each; 0 = no DLP gameplay)
         "AMC" to (8 to 8),   // Mario Kart DS
-        "A2D" to (2 to 2),   // New Super Mario Bros. (Mario vs. Luigi / Minigames: 2p Multi-Card & DLP)
+        "A2D" to (4 to 4),   // New Super Mario Bros. (Minigames: 4p Multi-Card & DLP; Mario vs. Luigi: 2p)
         "A8T" to (4 to 4),   // Mario Party DS
         "ATD" to (8 to 8),   // Clubhouse Games / 42 All-Time Classics
         "ACD" to (8 to 8),   // Clubhouse Games (alt regional prefix)
@@ -68,6 +83,7 @@ object DsMultiplayerCatalog {
         "AZE" to (2 to 2),   // The Legend of Zelda: Phantom Hourglass
         "BKI" to (4 to 4),   // The Legend of Zelda: Spirit Tracks
         "AZW" to (1 to 0),   // WarioWare: Touched!
+        "ANW" to (2 to 0),   // Need for Speed: Most Wanted (2p Multi-Card, no DLP)
         // Pokémon Gen 4 / Gen 5 (Multi-Card local wireless only, no DLP gameplay)
         "ADA" to (4 to 0),   // Pokémon Diamond
         "APA" to (4 to 0),   // Pokémon Pearl

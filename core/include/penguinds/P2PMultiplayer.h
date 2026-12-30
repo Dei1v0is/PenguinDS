@@ -46,6 +46,8 @@ public:
     static void OnVBlank(uint64_t edgeUs);
     static bool CanPollHost() noexcept;
     static void PollHost() noexcept;
+    static void WaitForHostEvent(uint64_t timeoutNs) noexcept;
+    static uint64_t ConsumeFrameWaitNs() noexcept;
     static bool NeedsGuestCycles() noexcept;
     static bool IsClientPacing() noexcept;
 

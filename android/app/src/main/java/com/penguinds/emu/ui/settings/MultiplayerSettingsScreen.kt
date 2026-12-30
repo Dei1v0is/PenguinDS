@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -26,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -37,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,6 +48,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -172,14 +176,30 @@ fun MultiplayerSettingsPane(
     }
 
     val mpLifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(context, p2pSnap.isRoomActive) {
+        if (!p2pSnap.isRoomActive) {
+            onDispose { }
+        } else {
+            val wifiLock = MultiplayerPlatformHelper.acquireLowLatencyWifiLock(context)
+            onDispose {
+                if (wifiLock != null) MultiplayerPlatformHelper.releaseLowLatencyWifiLock()
+            }
+        }
+    }
+
     LaunchedEffect(bridge, mpLifecycleOwner) {
         if (bridge == null || !bridge.isAvailable) return@LaunchedEffect
+        var tick = 0
         mpLifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
                 val snap = withContext(Dispatchers.IO) { p2pReadSnapshotOrNull() }
                 if (snap != null) {
                     p2pSnap = snap
                 }
+                if (viewModel != null && tick % 4 == 0) {
+                    hwSummary = viewModel.loadHardwareSummary()
+                }
+                tick++
                 delay(500)
             }
         }
@@ -236,6 +256,7 @@ fun MultiplayerSettingsPane(
                     ?: context.getString(R.string.mp_p2p_error_open)
             }
             p2pBusy = false
+            if (viewModel != null) hwSummary = viewModel.loadHardwareSummary()
         }
     }
 
@@ -252,6 +273,7 @@ fun MultiplayerSettingsPane(
             p2pReadSnapshotOrNull()?.let { p2pSnap = it }
             if (rc != 0) statusMessage = context.getString(R.string.mp_p2p_error_open)
             p2pBusy = false
+            if (viewModel != null) hwSummary = viewModel.loadHardwareSummary()
         }
     }
 
@@ -339,7 +361,7 @@ fun MultiplayerSettingsPane(
                                     },
                                     style = MaterialTheme.typography.titleSmall,
                                     color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
@@ -392,91 +414,160 @@ fun MultiplayerSettingsPane(
 
         // 2. Room controls (Crear sala / Buscar en LAN)
         item(key = "mp_local_actions") {
+            val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
             PenguinDSMaxWidthContainer {
                 PenguinDSCard {
-                    if (!p2pSnap.isRoomActive) {
-                        PlainDropdownRow(
-                            title = stringResource(id = R.string.mp_p2p_max_players),
-                            options = p2pCapacityOptions,
-                            selected = p2pMaxPlayers.coerceIn(2, 16),
-                            showDivider = true,
-                            onSelect = { p2pMaxPlayers = it.coerceIn(2, 16) },
-                        )
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(PenguinDSDimens.RowHorizontalPadding),
-                            verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
-                                verticalAlignment = Alignment.CenterVertically,
+                    key(p2pSnap.isRoomActive) {
+                        if (!p2pSnap.isRoomActive) {
+                            PlainDropdownRow(
+                                title = stringResource(id = R.string.mp_p2p_max_players),
+                                options = p2pCapacityOptions,
+                                selected = p2pMaxPlayers.coerceIn(2, 16),
+                                showDivider = true,
+                                onSelect = { p2pMaxPlayers = it.coerceIn(2, 16) },
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(PenguinDSDimens.RowHorizontalPadding),
+                                verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
                             ) {
-                                PenguinDSPrimaryButton(
-                                    text = stringResource(id = R.string.mp_p2p_create_room),
-                                    enabled = !p2pBusy && p2pBackendReady,
-                                    onClick = ::startHostRoom,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = PenguinDSDimens.MinTouchTarget),
-                                )
-                                PenguinDSSecondaryButton(
-                                    text = if (p2pIsScanning) {
-                                        stringResource(id = R.string.mp_scanning)
+                                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                                    val stackButtons = maxWidth < 310.dp || fontScale >= 1.3f
+                                    if (stackButtons) {
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
+                                        ) {
+                                            PenguinDSPrimaryButton(
+                                                text = stringResource(id = R.string.mp_p2p_create_room),
+                                                enabled = !p2pBusy && p2pBackendReady,
+                                                onClick = ::startHostRoom,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = PenguinDSDimens.MinTouchTarget),
+                                            )
+                                            PenguinDSSecondaryButton(
+                                                text = if (p2pIsScanning) {
+                                                    stringResource(id = R.string.mp_scanning)
+                                                } else {
+                                                    stringResource(id = R.string.mp_p2p_scan_rooms)
+                                                },
+                                                outlined = true,
+                                                enabled = !p2pIsScanning && !p2pBusy && p2pBackendReady,
+                                                onClick = {
+                                                    statusMessage = ""
+                                                    p2pIsScanning = true
+                                                },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = PenguinDSDimens.MinTouchTarget),
+                                            )
+                                        }
                                     } else {
-                                        stringResource(id = R.string.mp_p2p_scan_rooms)
-                                    },
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            PenguinDSPrimaryButton(
+                                                text = stringResource(id = R.string.mp_p2p_create_room),
+                                                enabled = !p2pBusy && p2pBackendReady,
+                                                onClick = ::startHostRoom,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = PenguinDSDimens.MinTouchTarget),
+                                            )
+                                            PenguinDSSecondaryButton(
+                                                text = if (p2pIsScanning) {
+                                                    stringResource(id = R.string.mp_scanning)
+                                                } else {
+                                                    stringResource(id = R.string.mp_p2p_scan_rooms)
+                                                },
+                                                outlined = true,
+                                                enabled = !p2pIsScanning && !p2pBusy && p2pBackendReady,
+                                                onClick = {
+                                                    statusMessage = ""
+                                                    p2pIsScanning = true
+                                                },
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = PenguinDSDimens.MinTouchTarget),
+                                            )
+                                        }
+                                    }
+                                }
+                                PenguinDSSecondaryButton(
+                                    text = stringResource(id = R.string.mp_p2p_join_by_ip),
                                     outlined = true,
-                                    enabled = !p2pIsScanning && !p2pBusy && p2pBackendReady,
+                                    enabled = !p2pBusy && p2pBackendReady,
                                     onClick = {
                                         statusMessage = ""
-                                        p2pIsScanning = true
+                                        showManualIpDialog = true
                                     },
                                     modifier = Modifier
-                                        .weight(1f)
+                                        .fillMaxWidth()
                                         .heightIn(min = PenguinDSDimens.MinTouchTarget),
                                 )
                             }
-                            PenguinDSSecondaryButton(
-                                text = stringResource(id = R.string.mp_p2p_join_by_ip),
-                                outlined = true,
-                                enabled = !p2pBusy && p2pBackendReady,
-                                onClick = {
-                                    statusMessage = ""
-                                    showManualIpDialog = true
-                                },
+                        } else {
+                            BoxWithConstraints(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = PenguinDSDimens.MinTouchTarget),
-                            )
-                        }
-                    } else {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(PenguinDSDimens.RowHorizontalPadding),
-                            horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            PenguinDSPrimaryButton(
-                                text = stringResource(id = R.string.mp_p2p_launch_game),
-                                enabled = !p2pBusy,
-                                onClick = { showP2PRomPicker = true },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = PenguinDSDimens.MinTouchTarget),
-                            )
-                            PenguinDSDestructiveButton(
-                                text = stringResource(
-                                    id = if (p2pSnap.isHost) R.string.mp_p2p_close_room else R.string.mp_p2p_leave_room,
-                                ),
-                                enabled = !p2pBusy,
-                                onClick = ::stopActiveRoom,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = PenguinDSDimens.MinTouchTarget),
-                            )
+                                    .padding(PenguinDSDimens.RowHorizontalPadding),
+                            ) {
+                                val stackButtons = maxWidth < 310.dp || fontScale >= 1.3f
+                                if (stackButtons) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
+                                    ) {
+                                        PenguinDSPrimaryButton(
+                                            text = stringResource(id = R.string.mp_p2p_launch_game),
+                                            enabled = !p2pBusy,
+                                            onClick = { showP2PRomPicker = true },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = PenguinDSDimens.MinTouchTarget),
+                                        )
+                                        PenguinDSDestructiveButton(
+                                            text = stringResource(
+                                                id = if (p2pSnap.isHost) R.string.mp_p2p_close_room else R.string.mp_p2p_leave_room,
+                                            ),
+                                            enabled = !p2pBusy,
+                                            onClick = ::stopActiveRoom,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = PenguinDSDimens.MinTouchTarget),
+                                        )
+                                    }
+                                } else {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        PenguinDSPrimaryButton(
+                                            text = stringResource(id = R.string.mp_p2p_launch_game),
+                                            enabled = !p2pBusy,
+                                            onClick = { showP2PRomPicker = true },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = PenguinDSDimens.MinTouchTarget),
+                                        )
+                                        PenguinDSDestructiveButton(
+                                            text = stringResource(
+                                                id = if (p2pSnap.isHost) R.string.mp_p2p_close_room else R.string.mp_p2p_leave_room,
+                                            ),
+                                            enabled = !p2pBusy,
+                                            onClick = ::stopActiveRoom,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = PenguinDSDimens.MinTouchTarget),
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -642,6 +733,9 @@ fun MultiplayerSettingsPane(
     if (showP2PRomPicker) {
         MpP2PRomPickerDialog(
             romListViewModel = romListViewModel,
+            connectedPlayers = activeP2PPlayers.size.coerceAtLeast(1),
+            roomMaxPlayers = p2pMaxPlayers.coerceIn(2, 16),
+            hasBootableFirmware = hasBootableFirmware,
             onDismiss = { showP2PRomPicker = false },
             onSelectRom = { entry ->
                 showP2PRomPicker = false
@@ -806,9 +900,13 @@ private fun InfoPill(label: String) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MpP2PRomPickerDialog(
     romListViewModel: RomListViewModel?,
+    connectedPlayers: Int,
+    roomMaxPlayers: Int,
+    hasBootableFirmware: Boolean,
     onDismiss: () -> Unit,
     onSelectRom: (entry: RomEntry) -> Unit,
 ) {
@@ -829,6 +927,7 @@ private fun MpP2PRomPickerDialog(
             else -> emptyList()
         }
     }
+    var selectedDownloadPlay by rememberSaveable { mutableStateOf(false) }
 
     PenguinDSModalDialog(onDismissRequest = onDismiss) {
         Text(
@@ -838,11 +937,49 @@ private fun MpP2PRomPickerDialog(
         )
         Spacer(modifier = Modifier.height(PenguinDSSpacing.xs))
         Text(
-            text = stringResource(id = R.string.mp_local_desc_compact),
+            text = stringResource(id = R.string.mp_p2p_picker_mode_hint),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Spacer(modifier = Modifier.height(PenguinDSSpacing.md))
+        Spacer(modifier = Modifier.height(PenguinDSSpacing.sm))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
+        ) {
+            FilterChip(
+                selected = !selectedDownloadPlay,
+                onClick = { selectedDownloadPlay = false },
+                label = {
+                    Text(
+                        text = stringResource(id = R.string.mp_mode_multicard),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                modifier = Modifier.weight(1f),
+            )
+            FilterChip(
+                selected = selectedDownloadPlay,
+                onClick = { selectedDownloadPlay = true },
+                label = {
+                    Text(
+                        text = stringResource(id = R.string.mp_host_picker_mode_dlp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                modifier = Modifier.weight(1f),
+            )
+        }
+        if (selectedDownloadPlay && !hasBootableFirmware) {
+            Spacer(modifier = Modifier.height(PenguinDSSpacing.xs))
+            Text(
+                text = stringResource(id = R.string.mp_p2p_picker_dlp_bios_note),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.tertiary,
+            )
+        }
+        Spacer(modifier = Modifier.height(PenguinDSSpacing.sm))
         when {
             uiState is RomListUiState.NoDirectory -> {
                 Text(
@@ -872,7 +1009,7 @@ private fun MpP2PRomPickerDialog(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 380.dp),
+                        .weight(1f, fill = false),
                     verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.xs),
                 ) {
                     itemsIndexed(
@@ -882,10 +1019,17 @@ private fun MpP2PRomPickerDialog(
                         val support = remember(entry.gameCode) {
                             DsMultiplayerCatalog.lookup(entry.gameCode)
                         }
+                        val modeSupported = support.supportsMode(selectedDownloadPlay)
+                        val maxPlayersForMode = support.maxPlayersForMode(selectedDownloadPlay)
+                        val exceedsConnected = support.isKnown && modeSupported && connectedPlayers > maxPlayersForMode
+                        val canLaunch = modeSupported && !exceedsConnected
+                        val roomOverLimit = support.isKnown && modeSupported && !exceedsConnected && roomMaxPlayers > maxPlayersForMode
+
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onSelectRom(entry) }
+                                .alpha(if (canLaunch) 1f else 0.55f)
+                                .clickable(enabled = canLaunch) { onSelectRom(entry) }
                                 .padding(vertical = PenguinDSSpacing.sm),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -903,7 +1047,7 @@ private fun MpP2PRomPickerDialog(
                             Spacer(modifier = Modifier.width(PenguinDSSpacing.md))
                             Column(
                                 modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Text(
                                     text = entry.title,
@@ -912,20 +1056,58 @@ private fun MpP2PRomPickerDialog(
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                Text(
-                                    text = multiCardCapacityLabel(support),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Text(
-                                    text = downloadPlayCapacityLabel(support),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (support.isKnown && support.downloadPlayMaxPlayers == 0) {
-                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
-                                    } else {
-                                        PenguinDSTheme.colors.accent
-                                    },
-                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.xs),
+                                    verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.xs),
+                                ) {
+                                    PenguinDSBadge(
+                                        text = multiCardCapacityLabel(support),
+                                        tone = when {
+                                            !support.isKnown -> PenguinDSBadgeTone.WARNING
+                                            !support.supportsMultiCard -> PenguinDSBadgeTone.ERROR
+                                            !selectedDownloadPlay -> PenguinDSBadgeTone.SUCCESS
+                                            else -> PenguinDSBadgeTone.NEUTRAL
+                                        },
+                                    )
+                                    PenguinDSBadge(
+                                        text = downloadPlayCapacityLabel(support),
+                                        tone = when {
+                                            !support.isKnown -> PenguinDSBadgeTone.WARNING
+                                            !support.supportsDownloadPlay -> PenguinDSBadgeTone.ERROR
+                                            selectedDownloadPlay -> PenguinDSBadgeTone.SUCCESS
+                                            else -> PenguinDSBadgeTone.NEUTRAL
+                                        },
+                                    )
+                                }
+                                when {
+                                    support.isSinglePlayerOnly -> Text(
+                                        text = stringResource(id = R.string.mp_p2p_blocked_solo),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                    selectedDownloadPlay && support.isKnown && !support.supportsDownloadPlay -> Text(
+                                        text = stringResource(id = R.string.mp_p2p_blocked_no_dlp),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                    exceedsConnected -> Text(
+                                        text = stringResource(
+                                            id = R.string.mp_p2p_blocked_room_full,
+                                            maxPlayersForMode,
+                                            connectedPlayers,
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                    roomOverLimit -> Text(
+                                        text = stringResource(
+                                            id = R.string.mp_p2p_warn_room_limit,
+                                            maxPlayersForMode,
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
                         }
                         if (idx < roms.lastIndex) {

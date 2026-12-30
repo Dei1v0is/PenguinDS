@@ -844,34 +844,42 @@ struct WMService::Impl
             else if ((offset & 3) == 0 && offset + 0x3B4 <= Console.MainRAMMask + 1
                 && U32(code) == 0xE92D4FF0 && U32(code + 4) == 0xE24DD00C
                 && U32(code + 0x10) == 0xE5908000
-                && (U32(code + 8) == 0xE59F03A0
-                    || (offset + 0x3CC <= Console.MainRAMMask + 1 && U32(code + 8) == 0xE59F03B8)))
+                && (U32(code + 8) & 0xFFFFF000) == 0xE59F0000)
             {
-                const bool compact = U32(code + 8) == 0xE59F03A0;
+                const u32 imm = U32(code + 8) & 0xFFF;
+                const u32 literal = offset + 0x10 + imm;
+                const bool compact = imm <= 0x3A4;
                 const u8* portLookup = code + (compact ? 0xA8 : 0xAC);
-                if (U32(portLookup) != 0xE59100CC || U32(portLookup + 0xC) != 0xE591010C
-                    || U32(portLookup + 0x24) != 0xE1D117B2 || U32(portLookup + 0xA4) != 0xE1D117B2
-                    || U32(portLookup + 0x54) != 0xE59A101C || U32(code + (compact ? 0x198 : 0x1A4)) != 0xE5901018)
-                    continue;
+                if (literal + 4 > Console.MainRAMMask + 1) continue;
+                const bool matchCompact = U32(code + 0xA8) == 0xE59100CC && U32(code + 0xB4) == 0xE591010C
+                    && U32(code + 0xCC) == 0xE1D117B2 && U32(code + 0x14C) == 0xE1D117B2
+                    && U32(code + 0xFC) == 0xE59A101C && U32(code + 0x198) == 0xE5901018;
+                const bool matchExpanded = U32(code + 0xAC) == 0xE59100CC && U32(code + 0xB8) == 0xE591010C
+                    && U32(code + 0xD0) == 0xE1D117B2 && U32(code + 0x150) == 0xE1D117B2
+                    && U32(code + 0x100) == 0xE59A101C && U32(code + 0x1A4) == 0xE5901018;
+                (void)portLookup;
+                if (!matchCompact && !matchExpanded) continue;
                 profile = 1;
-                const u32 global = U32(code + 0x10 + (U32(code + 8) & 0xFFF));
+                const u32 global = U32(Console.MainRAM + literal);
                 if (Range(global, 4)) owner = Read32(global);
             }
             else if (offset + 0x3C8 > Console.MainRAMMask + 1) continue;
             else if ((offset & 3) == 0 && U32(code) == 0xE92D4FF8 && U32(code + 4) == 0xE24DD008
                 && U32(code + 0x10) == 0xE5904004
                 && U32(code + 0xA8) == 0xE59100CC && U32(code + 0xB4) == 0xE591010C
-                && ((U32(code + 8) == 0xE59F0388 && U32(code + 0xFC) == 0xE59A101C
-                        && U32(code + 0x190) == 0xE5901018)
+                && (U32(code + 8) & 0xFFFFF000) == 0xE59F0000
+                && ((U32(code + 0xFC) == 0xE59A101C && U32(code + 0x190) == 0xE5901018)
                     || (U32(code + 0xCC) == 0xE1D117B2 && U32(code + 0x140) == 0xE1D117B2
                         && U32(code + 0xF8) == 0xE59A101C
-                        && ((U32(code + 8) == 0xE59F0388 && U32(code + 0x184) == 0xE5901018)
-                            || (offset + 0x3D8 <= Console.MainRAMMask + 1 && U32(code + 8) == 0xE59F03C4
-                                && U32(code + 0x1C0) == 0xE5901018)))))
+                        && (U32(code + 0x184) == 0xE5901018 || U32(code + 0x1C0) == 0xE5901018))))
             {
-                profile = 1;
-                const u32 global = U32(code + 0x10 + (U32(code + 8) & 0xFFF));
-                if (Range(global, 8)) owner = Read32(global + 4);
+                const u32 literal = offset + 0x10 + (U32(code + 8) & 0xFFF);
+                if (literal + 4 <= Console.MainRAMMask + 1)
+                {
+                    profile = 1;
+                    const u32 global = U32(Console.MainRAM + literal);
+                    if (Range(global, 8)) owner = Read32(global + 4);
+                }
             }
             else if (U32(code) == 0xB081B5F0 && U32(code + 4) == 0x2A001C0D
                 && U16(code + 0x5C) == 0x30B0 && U16(code + 0x66) == 0x32F0
@@ -2681,6 +2689,16 @@ void WMService::Impl::Complete(Operation& operation, u16 error)
             Put16(result.Data.data() + 38, Parent ? ChildSize : ParentSize);
         }
     }
+    if (error)
+    {
+        static unsigned errLogs = 0;
+        if (errLogs++ < 20)
+            Platform::Log(Platform::LogLevel::Warn,
+                "WMHLE mp-send-err port=%u err=%u reqDst=%04X dst=%04X sent=%04X fail=%04X size=%u retries=%u\n",
+                unsigned(operation.Port), unsigned(error), unsigned(operation.RequestedDestinations),
+                unsigned(operation.Destinations), unsigned(operation.Sent), unsigned(operation.Failed),
+                unsigned(operation.Size), unsigned(operation.Retries));
+    }
     Queue(std::move(result));
 }
 
@@ -2695,6 +2713,12 @@ void WMService::Impl::Disconnect(unsigned id, bool notify, std::optional<u16> re
 {
     if (id >= 16 || !Peers[id].Connected) return;
     auto& peer = Peers[id];
+    Platform::Log(Platform::LogLevel::Info,
+        "WMHLE disconnect peer=%u aid=%u parent=%d notify=%d reason=%d state=%u elapsed_ms=%llu lifetime=%u\n",
+        id, unsigned(peer.AID), int(Parent), int(notify), reason.has_value() ? int(*reason) : -1,
+        unsigned(State()),
+        static_cast<unsigned long long>((Console.Timestamp() - peer.SeenEmulated) / TicksPerMillisecond),
+        unsigned(LifeTime));
     if (notify)
     {
         std::array<u8, 10> data{};
@@ -2749,6 +2773,8 @@ void WMService::Impl::Disconnect(unsigned id, bool notify, std::optional<u16> re
     Write16(Status + Layout().Members, Members);
     Write16(Status + Layout().Link, Members ? 3 : 0);
     peer.Connected = peer.MP = false;
+    peer.BSS.clear();
+    peer.BSSTime = 0;
     UpdateMPReady();
     if (reason) Queue(std::move(result));
     for (auto& operation : Operations)
@@ -2992,6 +3018,11 @@ void WMService::Impl::Handle(const Request& request)
         BuildGameInfo(request.Extra);
         TraceGameInfo(request, request.Extra);
         SetSizes();
+        Platform::Log(Platform::LogLevel::Info,
+            "WMHLE set-parent ggid=%08X tgid=%04X ch=%u pSize=%u cSize=%u maxEntry=%u beacon=%u flags=%02X\n",
+            unsigned(U32(GameInfo.data() + 4)), unsigned(U16(GameInfo.data() + 8)),
+            unsigned(Channel), unsigned(ParentSize), unsigned(ChildSize),
+            unsigned(MaxEntry), unsigned(BeaconPeriod), unsigned(GameInfo[11]));
         Queue(Result(api));
         break;
     }
@@ -3019,7 +3050,10 @@ void WMService::Impl::Handle(const Request& request)
         auto result = Result(api);
         Put16(result.Data.data() + 8, 0);
         Queue(std::move(result));
-        NextBeacon = Console.Timestamp() + std::max<u64>(1, BeaconPeriod) * 1024 * 33514 / 1000;
+        // Send the first beacon on the next tick (~1 ms) instead of waiting a full
+        // BeaconPeriod (~200 ms), so games that re-open with a new TGID (e.g. Sonic Rush)
+        // are discovered immediately with the fresh BSS.
+        NextBeacon = Console.Timestamp();
         break;
     }
     case 9:
@@ -4307,8 +4341,13 @@ void WMService::Impl::Network(const WMServicePacket& packet)
             }
         }
         Platform::Log(Platform::LogLevel::Info,
-            "MPLINK padre: peticion de conexion del par %u -> %s (error=%u aid=%u; 3=no soy padre/estado, 6=otro juego (GGID/TGID distinto), 11=sala cerrada a nuevos, 12=sala llena)\n",
-            id, error ? "RECHAZADA" : "ACEPTADA", unsigned(error), unsigned(aid));
+            "MPLINK padre: peticion de conexion del par %u -> %s (error=%u aid=%u exp=%08X/%04X got=%08X/%04X flags=%02X state=%u)\n",
+            id, error ? "RECHAZADA" : "ACEPTADA", unsigned(error), unsigned(aid),
+            unsigned(GameInfo.size() >= 10 ? U32(GameInfo.data() + 4) : 0),
+            unsigned(GameInfo.size() >= 10 ? U16(GameInfo.data() + 8) : 0),
+            unsigned(U32(data + 14)), unsigned(U16(data + 18)),
+            unsigned(GameInfo.size() >= 12 ? GameInfo[11] : 0),
+            unsigned(State()));
         if (!error && !peer.Connected)
         {
             peer.Connection = connection;
@@ -4371,7 +4410,7 @@ void WMService::Impl::Network(const WMServicePacket& packet)
             "MPLINK hijo: el padre (par %u) respondio a la conexion: %s (error=%u aid=%u)\n",
             id, error ? "RECHAZADA" : "ACEPTADA", unsigned(error), unsigned(aid));
         auto result = Result(12, error);
-        if (error) { State(2); Queue(std::move(result)); break; }
+        if (error) { peer.BSS.clear(); peer.BSSTime = 0; State(2); Queue(std::move(result)); break; }
         peer.Connected = true;
         peer.Connection = ConnectionID;
         peer.AID = 0;
@@ -4540,9 +4579,13 @@ void WMService::Impl::WaitForMP(u64 vblankDeadline)
     const bool roundPending = parent || childAck;
     const u64 owner = roundPending ? Round.ID : Prepared.ID;
     const u64 ownedDeadline = roundPending ? Round.WaitUntil : Prepared.WaitUntil;
-    u64 deadline = parent && ownedDeadline ? std::min(FrameDeadline, ownedDeadline)
-        : ownedDeadline ? ownedDeadline : FrameDeadline;
-    if (vblankDeadline) deadline = vblankDeadline;
+    u64 deadline = 0;
+    if (vblankDeadline)
+        deadline = vblankDeadline;
+    else if (FrameDeadline)
+        deadline = ownedDeadline ? std::min(FrameDeadline, ownedDeadline) : FrameDeadline;
+    else
+        return;
     if (childAck && Round.VSync)
     {
         constexpr u16 beforeAlarm = LegacyChildMPLine - 1;
@@ -4753,7 +4796,7 @@ void WMService::StopIfTerminal()
 }
 void WMService::Poll() { State->Tick(); StopIfTerminal(); }
 void WMService::PollHost() { State->PollHost(); StopIfTerminal(); }
-void WMService::WaitAtVBlank(u64 edge) { State->PollHost(edge + 4000); StopIfTerminal(); }
+void WMService::WaitAtVBlank(u64 edge) { State->PollHost(edge + 2000); StopIfTerminal(); }
 bool WMService::CanPollHost() const { return State->CanPollHost(); }
 bool WMService::NeedsGuestCycles() const
 {

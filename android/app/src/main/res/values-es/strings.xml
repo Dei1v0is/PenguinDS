@@ -631,4 +631,11 @@
     <string name="mp_local_desc_compact">Cada teléfono corre su ROM por Wi-Fi, Hotspot o red local.</string>
     <string name="mp_local_dlp_compact">Host inicia Descarga DS en el juego. Amigos abren Menú DS (requiere firmware de 256/512 KB).</string>
     <string name="mp_engine_short_melonds">melonDS</string>
+    <string name="mp_mode_multicard">Multi-tarjeta</string>
+    <string name="mp_p2p_picker_mode_hint">Elige el modo para validar compatibilidad y límite de jugadores.</string>
+    <string name="mp_p2p_picker_dlp_bios_note">Invitados sin ROM necesitan bios9.bin, bios7.bin y firmware.bin de 256/512 KB.</string>
+    <string name="mp_p2p_blocked_solo">Solo 1 jugador (sin multijugador inalámbrico).</string>
+    <string name="mp_p2p_blocked_no_dlp">No compatible con Descarga DS — cambia a Multi-tarjeta.</string>
+    <string name="mp_p2p_blocked_room_full">Máx. %1$d jug. en este modo (%2$d en la sala).</string>
+    <string name="mp_p2p_warn_room_limit">Límite real del juego: hasta %1$d jug.</string>
 </resources>

@@ -43,17 +43,27 @@ Las compilaciones oficiales se publican únicamente en [Releases](https://github
 
 ## Capturas
 
-Interfaz de PenguinDS en Android (menú principal y ajustes):
+Interfaz actual de PenguinDS en Android (`v0.1.9` — biblioteca equilibrada, ajustes y multijugador P2P responsivo):
 
 <table align="center">
   <tr>
     <td align="center">
-      <img src="docs/screenshots/main-menu.png" alt="Menú principal y biblioteca de ROMs" width="260" /><br>
-      <sub><b>Menú principal</b> · 7 ROMs/página y portadas</sub>
+      <img src="docs/screenshots/main-menu.png" alt="Menú principal y biblioteca de ROMs equilibrada" width="260" /><br>
+      <sub><b>Menú principal</b> · Espaciado simétrico y portadas</sub>
     </td>
     <td align="center">
       <img src="docs/screenshots/settings-main.png" alt="Configuración principal de PenguinDS" width="260" /><br>
       <sub><b>Configuración</b> · Secciones organizadas</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="docs/screenshots/settings-multiplayer.png" alt="Sala multijugador P2P con botones responsivos" width="260" /><br>
+      <sub><b>Sala P2P</b> · Botones apilados en pantallas compactas</sub>
+    </td>
+    <td align="center">
+      <img src="docs/screenshots/settings-multiplayer-picker.png" alt="Selector de ROMs P2P con validación Multi-tarjeta y Descarga DS" width="260" /><br>
+      <sub><b>Selector P2P</b> · Validación Multi-tarjeta / Descarga DS</sub>
     </td>
   </tr>
   <tr>
@@ -68,9 +78,61 @@ Interfaz de PenguinDS en Android (menú principal y ajustes):
   </tr>
 </table>
 
+> [!TIP]
+> **Recomendación para multijugador:** usa un **anclaje / punto de acceso Wi-Fi directo** (punto a punto entre los teléfonos, **sin depender de un router ni de internet**) para obtener la menor latencia posible (~3–8 ms). Jugar a través de un router suele generar inestabilidad, picos de latencia y desconexiones a menos que tengas una red e internet muy estables.
+
 ## Cambios y correcciones recientes
 
-Ejemplo real del fallo de paletas 2D en compilación `Release` antes y después de la corrección (`memcpy` y `-fno-strict-aliasing`):
+### 1. *Sonic Rush* — Pérdida de conexión al iniciar batalla
+Anteriormente, *Sonic Rush* detectaba la sala tanto en Descarga DS como en conexión inalámbrica, pero al pulsar **Iniciar** el cambio de `tgid |= 0x8000` dejaba el `BSS` anterior obsoleto y cerraba la sesión con el mensaje *«ESTA SALA YA NO EXISTE.»*. Se limpió el estado `BSS`/`BSSTime` en `Disconnect()`, se rechazaron mensajes `Accepted` obsoletos y se envió el beacon de inmediato en `StartParent`.
+
+<table align="center">
+  <tr>
+    <td align="center">
+      <img src="docs/screenshots/sonic-rush-mp-before.png" alt="Antes: Sonic Rush mostraba Esta sala ya no existe al iniciar" width="260" /><br>
+      <sub><b>Antes</b> · «ESTA SALA YA NO EXISTE.» al iniciar</sub>
+    </td>
+    <td align="center">
+      <img src="docs/screenshots/sonic-rush-mp-after.png" alt="Después: Sonic Rush corriendo carrera 2P sincronizada" width="260" /><br>
+      <sub><b>Después</b> · Carrera 2P sincronizada (<i>Leaf Storm</i>)</sub>
+    </td>
+  </tr>
+</table>
+
+### 2. *Mario & Sonic* (Beijing 2008 / Vancouver 2010) — Sala no detectada
+Anteriormente, ninguno de los dos juegos detectaba la sala en inalámbrico ni en Descarga DS (el lobby quedaba estancado en `1/4 · Esperando oponentes`) debido a máscaras LDR rígidas en `WMService::Impl::Detect()`. Se generalizó la detección de patrones LDR relativos al PC y ambos títulos ahora enlazan y entran al lobby con ambos jugadores (también verificado en *Vancouver 2010*).
+
+<table align="center">
+  <tr>
+    <td align="center">
+      <img src="docs/screenshots/mario-sonic-mp-before.png" alt="Antes: Mario & Sonic estancado en 1/4 Esperando oponentes" width="260" /><br>
+      <sub><b>Antes</b> · Estancado en 1/4 sin detectar la sala</sub>
+    </td>
+    <td align="center">
+      <img src="docs/screenshots/mario-sonic-mp-after.png" alt="Después: Mario & Sonic conectado 2/4 con Confirmar activo" width="260" /><br>
+      <sub><b>Después</b> · 2/4 conectados y botón <b>Confirmar</b> activo</sub>
+    </td>
+  </tr>
+</table>
+
+### 3. Interfaz multijugador — Botón «Abrir juego en P2P» desaparecido
+Anteriormente, al crear o unirse a una sala en algunos dispositivos Android 12, el botón **Abrir juego en P2P** aparecía completamente en blanco/invisible aunque seguía siendo pulsable. Se reemplazó la capa `Box + clip + alpha` animada de `PenguinDSPrimaryButton` por un `Button` de Material 3, se añadió `key(p2pSnap.isRoomActive)` y se apilaron los botones en pantallas compactas o con fuente grande.
+
+<table align="center">
+  <tr>
+    <td align="center">
+      <img src="docs/screenshots/p2p-button-before.png" alt="Antes: botón Abrir juego en P2P invisible en blanco" width="260" /><br>
+      <sub><b>Antes</b> · Botón «Abrir juego en P2P» en blanco</sub>
+    </td>
+    <td align="center">
+      <img src="docs/screenshots/settings-multiplayer.png" alt="Después: botón Abrir juego en P2P visible y responsivo" width="260" /><br>
+      <sub><b>Después</b> · Botón visible, sólido y responsivo</sub>
+    </td>
+  </tr>
+</table>
+
+### 4. Paletas 2D corruptas en compilación `Release`
+Ejemplo real del fallo de paletas 2D bajo `-O3 -flto` antes y después de aplicar `memcpy` y `-fno-strict-aliasing`:
 
 <table align="center">
   <tr>
@@ -87,13 +149,14 @@ Ejemplo real del fallo de paletas 2D en compilación `Release` antes y después 
 
 | Área | Antes | Después |
 | :--- | :--- | :--- |
-| **Paletas y texturas 2D/3D** | En compilación `Release` (`-O3 -flto`), una lectura de paleta con punteros no seguros dejaba entradas impares obsoletas o en cero (textos y contornos vacíos). | Copia segura con `memcpy`, extracción directa del valor de 32 bits y `-fno-strict-aliasing` en el motor. |
-| **Backend Vulkan (SPIR-V)** | Shaders de cómputo incompatibles con GPUs móviles y rotaciones invertidas en algunos `swapchain`. | Copia directa `vkCmdCopyBufferToImage` con doble buffer, swizzle en fragment shader, rotación corregida y respaldo automático `MAILBOX → FIFO_RELAXED → FIFO` / GLES 3.0. |
-| **Escenas 3D exigentes** | `glClear(GL_STENCIL_BUFFER_BIT)` innecesario en cada pasada y caché de texturas dependiente siempre de `unordered_map`. | Limpieza de stencil bajo demanda (`ShadowMaskDirty`), precisión `mediump` en color, caché memo de 2 ranuras, lotes SPU más amplios, bloques JIT de 64 instrucciones e histéresis adaptativa con backoff. |
-| **Multijugador local (P2P)** | Velocidad acelerada (~2×) al despertar antes de tiempo en la espera de red y botones que desaparecían en ciertos layouts. | Ritmo bloqueado a `59.8261 Hz` (`16.715 ms`) mientras atiende paquetes en tramos cortos, mejor capacidad/señal y soporte de `.zip` / Descarga DS. |
-| **Micrófono** | Procesado de voz y filtro pasa-altos agresivo que apagaba soplidos suaves en varios dispositivos MediaTek/Qualcomm. | Prioridad `Camcorder`, bloqueo únicamente de DC (`~18 Hz`), estimador de piso de ruido con expansor suave, AGC adaptativo y limitador C1. |
-| **Pantalla táctil y orientación** | Toques breves perdidos entre frames y giro automático no deseado al jugar en vertical. | `requestUnbufferedDispatch` + latch mínimo de 1 frame; orientación fija en vertical u horizontal según la disposición elegida. |
-| **Biblioteca de ROMs y portadas** | Lista infinita rozando la barra de navegación, portadas pequeñas, subtítulos cortados del banner y portadas bloqueadas 24 h si fallaba internet. | Paginación de **7 ROMs por página** con barra inferior separada de la navegación (`24 dp`), portadas más grandes (`66×60 dp`), empresa/distribuidora desde el `Maker Code` (`0x10`), guardado persistente en `filesDir` y reintento automático al recuperar conexión. |
+| **Multijugador P2P (rendimiento)** | Ralentizaciones intermitentes en cualquier juego durante sesiones P2P, saltos de frame falsos y alternancia térmica de afinidad de CPU cada pocos segundos. | Despertado por eventos (`WaitForHostEvent`), contabilidad exacta `ConsumeFrameWaitNs`, sin skip en pacing de cliente, `WifiLock` de baja latencia e histéresis térmica (~6 s). |
+| **Compatibilidad y salas entre teléfonos** | *Sonic Rush* cerraba la sala al iniciar; *Mario & Sonic* (Beijing 2008 / Vancouver 2010) no detectaban salas; problemas al hospedar por punto de acceso en distintos teléfonos. | Corrección en `WMService` (`tgid |= 0x8000` + `Detect()` generalizado), prioridad a interfaces SoftAP (`ap*`, `swlan*`, `softap*`), omisión de `bindProcessToNetwork` al ser host hotspot y `sessionSalt` por proceso para MACs únicas. |
+| **Selector P2P y notas de versión** | El selector mostraba jugadores sin validar **Multi-tarjeta** ni **Descarga DS**; las notas de actualización eran extensas. | Validación real de compatibilidad y límite por modo (bloquea juegos solo de 1 jugador, sin Descarga DS o sala llena) + notas de actualización compactas y directas. |
+| **Diseño responsivo y lista de ROMs** | Distancia desigual entre la tarjeta «Ordenar ROMs», la primera ROM y la paginación; recorte en horizontal y botón «Abrir juego en P2P» invisible en algunos teléfonos. | `PenguinDSPrimaryButton` con Material 3 `Button`, paginación dinámica según alto disponible (1 fila en horizontal sin recortes) y espaciado superior/inferior simétrico (`40/40 px` en `720×1640`, `82/82 px` en `720×1280`, `24/24 px` en `1440×720`). |
+| **Micrófono (*Mario Kart DS*)** | Sin remuestreo entre `48 kHz` y `47 605 Hz` (causaba desbordes del ring y reinicios del DSP en pleno soplido) y recorte plano a `±32767`. | Remuestreo continuo a `47 605 Hz`, pasa-altos a `90 Hz`, expansor de mayor contraste y AGC `1x–12x` con saturación suave `tanh` sin reinicios de piso. |
+| **Paletas y texturas 2D/3D** | En compilación `Release` (`-O3 -flto`), una lectura de paleta con punteros no seguros dejaba entradas impares obsoletas o en cero. | Copia segura con `memcpy`, extracción directa del valor de 32 bits y `-fno-strict-aliasing` en el motor. |
+| **Backend Vulkan (SPIR-V)** | Shaders de cómputo incompatibles con GPUs móviles y rotaciones invertidas en algunos `swapchain`. | Copia directa `vkCmdCopyBufferToImage` con doble buffer, swizzle en fragment shader, rotación corregida y respaldo automático a GLES 3.0. |
+| **Biblioteca de ROMs y portadas** | Lista infinita rozando la barra de navegación, portadas pequeñas y portadas bloqueadas 24 h si fallaba internet. | Portadas de `66×60 dp`, distribuidora desde `Maker Code` (`0x10`), guardado persistente en `filesDir` y reintento automático al recuperar conexión. |
 
 ## Características principales
 

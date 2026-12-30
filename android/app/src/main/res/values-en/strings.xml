@@ -613,4 +613,11 @@
     <string name="mp_local_desc_compact">Each phone runs its own ROM over Wi-Fi, Hotspot, or LAN.</string>
     <string name="mp_local_dlp_compact">Host starts Download Play in-game. Friends open DS Menu (256/512 KB firmware required).</string>
     <string name="mp_engine_short_melonds">melonDS</string>
+    <string name="mp_mode_multicard">Multi-Card</string>
+    <string name="mp_p2p_picker_mode_hint">Choose the mode to validate each game’s compatibility and player limit.</string>
+    <string name="mp_p2p_picker_dlp_bios_note">Guests without the ROM need real bios9.bin, bios7.bin and 256/512 KB firmware.bin.</string>
+    <string name="mp_p2p_blocked_solo">Single-player only (no wireless multiplayer).</string>
+    <string name="mp_p2p_blocked_no_dlp">Not compatible with DS Download Play — switch to Multi-Card.</string>
+    <string name="mp_p2p_blocked_room_full">Max %1$d players in this mode (%2$d currently in room).</string>
+    <string name="mp_p2p_warn_room_limit">Real game limit: up to %1$d players.</string>
 </resources>

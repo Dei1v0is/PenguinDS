@@ -308,6 +308,116 @@ object UpdateService {
     fun normalizeVersion(raw: String): String =
         raw.trim().removePrefix("v").removePrefix("V")
 
+    /**
+     * Compacts verbose Markdown/HTML GitHub release notes into at most [maxItems] direct bullet
+     * points with boilerplate sections (hashes, sizes, licenses, screenshots, bug templates) removed.
+     */
+    fun summarizeNotes(
+        rawNotes: String,
+        maxItems: Int = 3,
+        maxItemChars: Int = 88,
+        maxTotalChars: Int = 240,
+    ): String {
+        if (rawNotes.isBlank() || maxItems <= 0) return ""
+        val skipSectionPattern = Regex(
+            "(?i)(detalles del archivo|file details|reportar errores|report bugs|c[oó]digo fuente|source code|licen[cs]e|licencia|correcci[oó]n destacada|nota de instalaci[oó]n|install note|requisitos|requirements|checksum|sha-?256|capturas|screenshots)",
+        )
+        val prioritySectionPattern = Regex(
+            "(?i)(novedades|cambios|mejoras|resumen|what'?s new|changes|highlights|summary|fixes|correcciones)",
+        )
+        val boilerplateLinePattern = Regex(
+            "(?i)^(sha-?256|tama[nñ]o|size|archivo|file|arquitecturas?|architectures?|requisitos|requirements|nota de instalaci[oó]n|distribuido bajo|si encuentras|si ten[ií]as|no subas|ejemplo real|c[oó]digo fuente)\\b",
+        )
+
+        val cleanedText = rawNotes
+            .replace(Regex("(?s)<p[^>]*>.*?</p>"), "\n")
+            .replace(Regex("(?i)<br\\s*/?>"), "\n")
+            .replace(Regex("<[^>]+>"), " ")
+            .replace("&nbsp;", " ")
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+
+        val priorityBullets = mutableListOf<String>()
+        val otherBullets = mutableListOf<String>()
+        val fallbackLines = mutableListOf<String>()
+        var inSkippedSection = false
+        var inPrioritySection = false
+
+        for (rawLine in cleanedText.lineSequence()) {
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty()) continue
+            if (trimmed.startsWith("#")) {
+                val heading = trimmed.trimStart('#').trim()
+                inSkippedSection = skipSectionPattern.containsMatchIn(heading)
+                inPrioritySection = !inSkippedSection && prioritySectionPattern.containsMatchIn(heading)
+                continue
+            }
+            if (inSkippedSection) continue
+            if (trimmed.startsWith("```") || trimmed.startsWith("|") || trimmed == "---") continue
+
+            val isBullet = trimmed.startsWith("- ") || trimmed.startsWith("* ") ||
+                trimmed.startsWith("• ") || Regex("^\\d+\\.\\s+").containsMatchIn(trimmed)
+            val stripped = trimmed
+                .replace(Regex("^([-*•]|\\d+\\.)\\s+"), "")
+                .replace(Regex("!\\[[^\\]]*]\\([^)]*\\)"), "")
+                .replace(Regex("\\[([^\\]]+)]\\([^)]*\\)"), "$1")
+                .replace(Regex("\\*\\*([^*]+)\\*\\*"), "$1")
+                .replace(Regex("\\*([^*]+)\\*"), "$1")
+                .replace("`", "")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (stripped.length < 4) continue
+            if (boilerplateLinePattern.containsMatchIn(stripped)) continue
+            if (stripped.startsWith("http://") || stripped.startsWith("https://")) continue
+
+            val concise = truncateAtWordBoundary(stripped, maxItemChars)
+            if (isBullet) {
+                if (inPrioritySection) priorityBullets.add(concise) else otherBullets.add(concise)
+            } else {
+                fallbackLines.add(concise)
+            }
+        }
+
+        val chosen = when {
+            priorityBullets.isNotEmpty() -> priorityBullets
+            otherBullets.isNotEmpty() -> otherBullets
+            else -> fallbackLines
+        }.distinct().take(maxItems)
+
+        if (chosen.isEmpty()) return ""
+        val sb = StringBuilder()
+        for (item in chosen) {
+            val line = if (chosen.size > 1 || item.length <= maxItemChars) "• $item" else item
+            val needed = if (sb.isEmpty()) line.length else sb.length + 1 + line.length
+            if (sb.isNotEmpty() && needed > maxTotalChars) break
+            if (sb.isNotEmpty()) sb.append('\n')
+            sb.append(line)
+        }
+        return sb.toString()
+    }
+
+    fun summarizeNotesOneLine(rawNotes: String, maxChars: Int = 110): String {
+        val compact = summarizeNotes(rawNotes, maxItems = 1, maxItemChars = maxChars, maxTotalChars = maxChars)
+        return compact.removePrefix("• ").trim()
+    }
+
+    fun formatFileSize(bytes: Long): String {
+        if (bytes <= 0L) return ""
+        val mb = bytes / (1024.0 * 1024.0)
+        return if (mb >= 1.0) String.format(java.util.Locale.US, "%.1f MB", mb)
+        else "${(bytes / 1024L).coerceAtLeast(1L)} KB"
+    }
+
+    private fun truncateAtWordBoundary(text: String, maxChars: Int): String {
+        if (text.length <= maxChars) return text
+        val cut = text.substring(0, maxChars.coerceAtLeast(1))
+        val lastSpace = cut.lastIndexOf(' ')
+        val base = if (lastSpace >= maxChars / 2) cut.substring(0, lastSpace) else cut
+        return base.trimEnd(' ', ',', ';', ':', '-', '·') + "…"
+    }
+
     fun parseSha256Hex(raw: String): String? {
         val cleaned = raw.trim()
             .removePrefix("sha256:")

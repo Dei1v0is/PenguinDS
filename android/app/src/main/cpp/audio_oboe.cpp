@@ -455,7 +455,7 @@ struct MicInput::State {
     float env = 0.0f;
     float windEnv = 0.0f;
     float noiseFloor = 45.0f;
-    float dynGain = 18.0f;
+    float dynGain = 6.0f;
     float expander = 0.0f;
     uint32_t diagSamples = 0;
     int32_t diagRawPeak = 0;
@@ -578,11 +578,12 @@ void MicInput::SetJavaFallbackCallback(JavaFallbackCallback cb) {
 }
 
 int16_t MicInput::ProcessSample(State& state, int16_t raw) noexcept {
-    // Pipeline DSP para microfono DS (conserva energia grave de soplido 20-350 Hz):
-    // 1. Solo bloqueo DC (~18 Hz) para NO cortar la turbulencia de aire al soplar.
-    // 2. Deteccion de energia grave (soplido) frente a ruido de fondo con seguimiento asimetrico
-    //    (el piso baja rapido y sube lentisimo, acotado para no tragarse soplidos sostenidos).
-    // 3. Expansor suave en lugar de noise gate brusco + AGC adaptativo (14x..40x) y limitador C1.
+    // Pipeline DSP para microfono DS (conserva turbulencia de soplido 90-4000 Hz sin saturacion plana):
+    // 1. Pasa-altos ~90 Hz (similar a la capsula electret de la DS) para quitar DC y presion
+    //    subgrave de aire que clava la senal en +-32767 con pocos cruces por cero.
+    // 2. Expansor suave con contraste claro entre silencio y soplido/voz.
+    // 3. AGC equilibrado (1x..12x) + limitador suave tanh para evitar ondas cuadradas planas
+    //    (Mario Kart DS y otros juegos detectan picos rapidos con energia oscilatoria).
     const float x = static_cast<float>(raw);
     const float rawMag = x < 0.0f ? -x : x;
     if (static_cast<int32_t>(rawMag) > state.diagRawPeak) state.diagRawPeak = static_cast<int32_t>(rawMag);
@@ -606,34 +607,31 @@ int16_t MicInput::ProcessSample(State& state, int16_t raw) noexcept {
     } else if (state.env < state.noiseFloor * 2.0f + 40.0f) {
         state.noiseFloor += state.floorUpAlpha * (state.env - state.noiseFloor);
     }
-    state.noiseFloor = std::clamp(state.noiseFloor, 10.0f, 260.0f);
+    state.noiseFloor = std::clamp(state.noiseFloor, 10.0f, 320.0f);
 
-    const float quietTh = state.noiseFloor * 1.25f + 10.0f;
-    const float activeTh = state.noiseFloor * 1.65f + 22.0f;
+    const float quietTh = state.noiseFloor * 1.55f + 24.0f;
+    const float activeTh = state.noiseFloor * 2.40f + 55.0f;
     const float targetExp = (state.env <= quietTh)
         ? 0.0f
         : (state.env >= activeTh ? 1.0f : (state.env - quietTh) / (activeTh - quietTh));
     state.expander += state.expSmooth * (targetExp - state.expander);
 
-    const float targetGain = std::clamp(26000.0f / std::max(state.env, 500.0f), 14.0f, 40.0f);
+    const float targetGain = std::clamp(28000.0f / std::max(state.env, 1800.0f), 1.0f, 12.0f);
     state.dynGain += state.gainSmooth * (targetGain - state.dynGain);
 
-    // Realce moderado solo cuando domina la banda grave de aire/soplido.
-    const bool isWindy = (state.windEnv > absHigh * 0.65f) && (state.windEnv > state.noiseFloor * 1.45f + 14.0f);
-    const float windBoost = isWindy ? 1.65f : 1.0f;
+    // Realce leve solo cuando predomina aire/soplido grave (90-350 Hz).
+    const bool isWindy = (state.windEnv > absHigh * 0.65f) && (state.windEnv > state.noiseFloor * 1.6f + 24.0f);
+    const float windBoost = isWindy ? 1.20f : 1.0f;
 
     const float norm = (dcClean * state.expander * state.dynGain * windBoost) / 32767.0f;
-    const float mag = norm < 0.0f ? -norm : norm;
-    const float sat = (mag <= 1.0f)
-        ? (norm * (1.5f - 0.5f * mag * mag))
-        : (norm < 0.0f ? -1.0f : 1.0f);
-    const int16_t outSample = static_cast<int16_t>(sat * 32767.0f);
+    const float sat = std::tanh(norm);
+    const int16_t outSample = static_cast<int16_t>(std::clamp(sat * 32767.0f, -32767.0f, 32767.0f));
     const int32_t outMag = outSample < 0 ? -static_cast<int32_t>(outSample) : static_cast<int32_t>(outSample);
     if (outMag > state.diagOutPeak) state.diagOutPeak = outMag;
 
     if (++state.diagSamples >= static_cast<uint32_t>(std::max(1, state.cachedDspRate) * 3)) {
-        LOGI("Mic niveles: rawPeak=%d outPeak=%d env=%.1f floor=%.1f gain=%.1f",
-             state.diagRawPeak, state.diagOutPeak, state.env, state.noiseFloor, state.dynGain);
+        LOGI("Mic niveles: rawPeak=%d outPeak=%d env=%.1f floor=%.1f gain=%.1f exp=%.2f",
+             state.diagRawPeak, state.diagOutPeak, state.env, state.noiseFloor, state.dynGain, state.expander);
         state.diagSamples = 0;
         state.diagRawPeak = 0;
         state.diagOutPeak = 0;
@@ -642,12 +640,13 @@ int16_t MicInput::ProcessSample(State& state, int16_t raw) noexcept {
 }
 
 void MicInput::UpdateDspRate(State& state, int sampleRate) noexcept {
-    const int safeRate = std::clamp(sampleRate > 0 ? sampleRate : 48000, 8000, 96000);
+    const int safeRate = std::clamp(sampleRate > 0 ? sampleRate : 47605, 8000, 96000);
     if (state.cachedDspRate == safeRate) return;
     state.cachedDspRate = safeRate;
     const float fs = static_cast<float>(safeRate);
     constexpr float kTwoPi = 6.2831853f;
-    state.dcAlpha = std::exp(-kTwoPi * 18.0f / fs);
+    // Pasa-altos ~90 Hz para eliminar DC y golpe subgrave de aire al soplar cerca del telefono.
+    state.dcAlpha = std::exp(-kTwoPi * 90.0f / fs);
     state.windLpAlpha = 1.0f - std::exp(-kTwoPi * 350.0f / fs);
     state.envAttack = 1.0f - std::exp(-1.0f / (0.002f * fs));
     state.envRelease = 1.0f - std::exp(-1.0f / (0.060f * fs));
@@ -664,7 +663,7 @@ void MicInput::ResetDspState(State& state) noexcept {
     state.env = 0.0f;
     state.windEnv = 0.0f;
     state.noiseFloor = 45.0f;
-    state.dynGain = 18.0f;
+    state.dynGain = 6.0f;
     state.expander = 0.0f;
     state.diagSamples = 0;
     state.diagRawPeak = 0;
@@ -1117,19 +1116,22 @@ int MicInput::ReadSamples(int16_t* out, int maxSamples) {
     const int actualRate = state->actualSampleRate.load(std::memory_order_acquire);
 
     // Si hay audio viejo acumulado (>4096 muestras ~85 ms), saltar a lo mas reciente
-    // y reiniciar el estado del remuestreador/filtro para evitar discontinuidades.
+    // sin borrar env/floor/expander para no cortar un soplido en curso.
     const size_t avail = (wp - rp) & kRingMask;
     if (avail > 4096) {
         rp = (wp - 1024) & kRingMask;
         state->havePrevSample = false;
         state->resamplePhase = 0.0;
-        ResetDspState(*state);
     }
 
-    UpdateDspRate(*state, actualRate);
+    // El nucleo DS consume ~47.605 kHz (704 ciclos @ 33.513982 MHz), asi que ProcessSample
+    // siempre corre a esa frecuencia de salida.
+    constexpr int kDsMicRateInt = 47605;
+    UpdateDspRate(*state, kDsMicRateInt);
 
-    // El nucleo DS consume ~47.6 kHz (704 ciclos @ 33.513982 MHz).
-    if (actualRate >= 45000 && actualRate <= 50000) {
+    // Remuestreo lineal siempre que haya deriva >100 Hz (incluso 48 kHz vs 47.605 kHz,
+    // que de otro modo desborda el ring cada ~5-7 s).
+    if (std::abs(actualRate - kDsMicRateInt) <= 100) {
         int count = 0;
         while (count < maxSamples && rp != wp) {
             out[count++] = ProcessSample(*state, state->ring[rp]);
@@ -1139,7 +1141,6 @@ int MicInput::ReadSamples(int16_t* out, int maxSamples) {
         return count;
     }
 
-    // Remuestreo lineal para dispositivos que abren el microfono a 16 kHz / 44.1 kHz / etc.
     constexpr double kDsMicRate = 47605.0;
     const double step = static_cast<double>(actualRate) / kDsMicRate;
     int count = 0;
@@ -1149,18 +1150,19 @@ int MicInput::ReadSamples(int16_t* out, int maxSamples) {
         rp = (rp + 1) & kRingMask;
         state->havePrevSample = true;
     }
-    while (count < maxSamples && rp != wp) {
-        const int16_t nextSample = state->ring[rp];
-        const double frac = state->resamplePhase;
-        const double interp = state->lastSample + (nextSample - state->lastSample) * frac;
-        const int16_t raw = static_cast<int16_t>(std::clamp(interp, -32768.0, 32767.0));
-        out[count++] = ProcessSample(*state, raw);
-        state->resamplePhase += step;
+    while (count < maxSamples) {
         while (state->resamplePhase >= 1.0 && rp != wp) {
             state->resamplePhase -= 1.0;
             state->lastSample = state->ring[rp];
             rp = (rp + 1) & kRingMask;
         }
+        if (rp == wp || state->resamplePhase >= 1.0) break;
+        const int16_t nextSample = state->ring[rp];
+        const double frac = std::clamp(state->resamplePhase, 0.0, 1.0);
+        const double interp = state->lastSample + (nextSample - state->lastSample) * frac;
+        const int16_t raw = static_cast<int16_t>(std::clamp(interp, -32768.0, 32767.0));
+        out[count++] = ProcessSample(*state, raw);
+        state->resamplePhase += step;
     }
     state->readPos.store(rp, std::memory_order_release);
     return count;

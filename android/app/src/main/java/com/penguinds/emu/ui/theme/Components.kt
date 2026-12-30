@@ -271,7 +271,9 @@ fun PenguinDSScaffold(
 }
 
 /**
- * Botón primario relleno con el degradado de marca PenguinDS (12dp, >=48dp táctil).
+ * Botón primario relleno con el color de marca PenguinDS (12dp, >=48dp táctil).
+ * Usa Material 3 Button/Surface (igual que secundario y destructivo) para evitar
+ * problemas de capas HWUI/RenderNode con Box + clip + alpha animado en Android 12.
  */
 @Composable
 fun PenguinDSPrimaryButton(
@@ -284,51 +286,30 @@ fun PenguinDSPrimaryButton(
     minHeight: Dp = PenguinDSDimens.MinTouchTarget,
 ) {
     val extendedColors = PenguinDSTheme.colors
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val alpha by animateFloatAsState(
-        targetValue = when {
-            !enabled -> 0.5f
-            pressed -> 0.86f
-            else -> 1f
-        },
-        animationSpec = tween(durationMillis = 150),
-        label = "primaryButtonAlpha",
-    )
-
-    val containerModifier = if (enabled) {
-        Modifier.background(extendedColors.brandBlue, PenguinDSButtonShape)
-    } else {
-        Modifier.background(MaterialTheme.colorScheme.surfaceVariant, PenguinDSButtonShape)
-    }
-    val contentColor = if (enabled) {
-        extendedColors.onBrand
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    }
-
-    Box(
-        modifier = modifier
-            .heightIn(min = minHeight)
-            .clip(PenguinDSButtonShape)
-            .then(containerModifier)
-            .alpha(alpha)
-            .clickable(
-                enabled = enabled,
-                role = Role.Button,
-                interactionSource = interactionSource,
-                indication = ripple(color = extendedColors.onBrand),
-                onClick = onClick,
-            )
-            .padding(
-                horizontal = PenguinDSSpacing.md,
-                vertical = if (minHeight < PenguinDSDimens.MinTouchTarget) 4.dp else PenguinDSSpacing.md,
-            ),
-        contentAlignment = Alignment.Center,
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        shape = PenguinDSButtonShape,
+        elevation = ButtonDefaults.buttonElevation(
+            defaultElevation = 0.dp,
+            pressedElevation = 0.dp,
+            disabledElevation = 0.dp,
+        ),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = extendedColors.brandBlue,
+            contentColor = extendedColors.onBrand,
+            disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+            disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+        ),
+        contentPadding = PaddingValues(
+            horizontal = PenguinDSSpacing.md,
+            vertical = if (minHeight < PenguinDSDimens.MinTouchTarget) 4.dp else PenguinDSSpacing.md,
+        ),
+        modifier = modifier.heightIn(min = minHeight),
     ) {
         ButtonLabelRow(
             text = text,
-            contentColor = contentColor,
+            contentColor = LocalContentColor.current,
             iconVector = iconVector,
             iconPainter = iconPainter,
         )

@@ -3,6 +3,8 @@ package com.penguinds.emu.ui.updates
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
@@ -16,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.penguinds.emu.R
+import com.penguinds.emu.data.UpdateService
 import com.penguinds.emu.ui.settings.SettingsViewModel
 import com.penguinds.emu.ui.settings.UpdateUiState
 import com.penguinds.emu.ui.theme.PenguinDSSpacing
@@ -57,7 +60,10 @@ fun AutomaticUpdatePrompt(
                 Text(stringResource(R.string.settings_updates_available, manifest.version))
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
+                ) {
                     val bodyText = when {
                         downloading != null -> if (downloading.progressPercent != null) {
                             stringResource(
@@ -79,10 +85,24 @@ fun AutomaticUpdatePrompt(
                             stringResource(R.string.settings_updates_action_install_ready_sub)
                         error != null ->
                             stringResource(R.string.settings_updates_action_error, error.message)
-                        manifest.notes.isNotBlank() -> manifest.notes
-                        else -> stringResource(R.string.settings_updates_notes_empty)
+                        else -> UpdateService.summarizeNotes(manifest.notes)
+                            .ifBlank { stringResource(R.string.settings_updates_notes_empty) }
                     }
-                    Text(bodyText)
+                    val sizeLabel = if (downloading == null && ready == null && error == null) {
+                        UpdateService.formatFileSize(manifest.sizeBytes)
+                    } else ""
+                    if (sizeLabel.isNotBlank()) {
+                        Text(
+                            text = sizeLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        text = bodyText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 6,
+                    )
                     if (downloading != null) {
                         val pct = downloading.progressPercent
                         if (pct != null) {

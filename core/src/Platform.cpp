@@ -46,6 +46,8 @@ int g_fastCoreIds[CPU_SETSIZE]{};
 int g_fastCoreCount = 0;
 long long g_maxFastCmax = 0;
 std::atomic<bool> g_hostAffinityThrottled{false};
+int g_thermalDropStreak = 0;
+int g_thermalRestoreStreak = 0;
 std::atomic<bool> g_dualBigCorePinning{false};
 std::atomic<uint32_t> g_hostAffinityEpoch{0};
 std::atomic<int> g_activeHost3dThreads{0};
@@ -295,25 +297,41 @@ void UpdateHostThermalAffinity() noexcept {
     if (maxFastSmax <= 0) return;
 
     const bool curThrottled = g_hostAffinityThrottled.load(std::memory_order_acquire);
-    // Histeresis generalizada para throttling del cluster rapido (68% bajar / 80% restaurar).
+    // Histeresis + persistencia (3 lecturas seguidas = ~6 s) para evitar oscilar
+    // sched_setaffinity en SoCs MediaTek donde scaling_max_freq salta transitoriamente.
+    constexpr int kThermalStreakRequired = 3;
     const long long dropThreshold = (maxFastCmax * 68) / 100;
     const long long restoreThreshold = (maxFastCmax * 80) / 100;
-    if (!curThrottled && maxFastSmax <= dropThreshold) {
-        g_hostAffinityThrottled.store(true, std::memory_order_release);
-        g_hostAffinityEpoch.fetch_add(1, std::memory_order_release);
-        ApplyHostMaskForCurrentState(fastMask, allMask, true);
-        __android_log_print(ANDROID_LOG_INFO, "PenguinDS",
-            "Host affinity widened to all cores (thermal throttle: fastSmax=%lld/%lld)",
-            maxFastSmax, maxFastCmax);
-    } else if (curThrottled && maxFastSmax >= restoreThreshold) {
-        g_hostAffinityThrottled.store(false, std::memory_order_release);
-        g_hostAffinityEpoch.fetch_add(1, std::memory_order_release);
-        ApplyHostMaskForCurrentState(fastMask, allMask, false);
-        __android_log_print(ANDROID_LOG_INFO, "PenguinDS",
-            "Host affinity restored to fastCores (fastSmax=%lld/%lld)",
-            maxFastSmax, maxFastCmax);
+    if (!curThrottled) {
+        g_thermalRestoreStreak = 0;
+        if (maxFastSmax <= dropThreshold) {
+            if (++g_thermalDropStreak >= kThermalStreakRequired) {
+                g_thermalDropStreak = 0;
+                g_hostAffinityThrottled.store(true, std::memory_order_release);
+                g_hostAffinityEpoch.fetch_add(1, std::memory_order_release);
+                ApplyHostMaskForCurrentState(fastMask, allMask, true);
+                __android_log_print(ANDROID_LOG_INFO, "PenguinDS",
+                    "Host affinity widened to all cores (thermal throttle: fastSmax=%lld/%lld)",
+                    maxFastSmax, maxFastCmax);
+            }
+        } else {
+            g_thermalDropStreak = 0;
+        }
     } else {
-        ApplyHostMaskForCurrentState(fastMask, allMask, curThrottled);
+        g_thermalDropStreak = 0;
+        if (maxFastSmax >= restoreThreshold) {
+            if (++g_thermalRestoreStreak >= kThermalStreakRequired) {
+                g_thermalRestoreStreak = 0;
+                g_hostAffinityThrottled.store(false, std::memory_order_release);
+                g_hostAffinityEpoch.fetch_add(1, std::memory_order_release);
+                ApplyHostMaskForCurrentState(fastMask, allMask, false);
+                __android_log_print(ANDROID_LOG_INFO, "PenguinDS",
+                    "Host affinity restored to fastCores (fastSmax=%lld/%lld)",
+                    maxFastSmax, maxFastCmax);
+            }
+        } else {
+            g_thermalRestoreStreak = 0;
+        }
     }
 }
 

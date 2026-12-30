@@ -693,7 +693,9 @@ void LAN::ProcessDiscovery()
 
             if (DiscoveryList.find(key) != DiscoveryList.end())
             {
-                if (beacon.Tick <= DiscoveryList[key].Tick)
+                const u32 prevTick = DiscoveryList[key].Tick;
+                // Accept if newer OR if the host process restarted (monotonic tick reset).
+                if (beacon.Tick <= prevTick && (prevTick - beacon.Tick) <= 1000u)
                     continue;
             }
 
@@ -818,6 +820,7 @@ void LAN::ProcessHostEvent(ENetEvent& event)
             ConnectedBitmask &= ~(1 << player->ID);
             FirmwareBootMask &= ~(1 << player->ID);
             WMServiceCapabilities &= ~(1u << player->ID);
+            ++WMServiceEventSeq;
 
             int id = player->ID;
             RemotePeers[id] = nullptr;
@@ -969,6 +972,7 @@ void LAN::ProcessClientEvent(ENetEvent& event)
             ConnectedBitmask &= ~(1 << player->ID);
             FirmwareBootMask &= ~(1 << player->ID);
             WMServiceCapabilities &= ~(1u << player->ID);
+            ++WMServiceEventSeq;
 
             int id = player->ID;
             RemotePeers[id] = nullptr;
@@ -1343,10 +1347,12 @@ void LAN::ProcessWMServiceEvent(const ENetEvent& event)
             || ReadWMSession(data + 1) != WMServiceSession)
         {
             WMServiceCapabilities &= ~bit;
+            ++WMServiceEventSeq;
             enet_peer_disconnect(event.peer, 0);
             return;
         }
         WMServiceCapabilities |= bit;
+        ++WMServiceEventSeq;
         return;
     }
     if (!WMServiceHLE || WMServiceTerminal || size < 8 || size > 8 + 2048 || data[1] != WMServiceVersion || data[2] != player->ID
@@ -1357,6 +1363,7 @@ void LAN::ProcessWMServiceEvent(const ENetEvent& event)
     if (WMServiceReceiveQueue.size() >= 512)
     {
         WMServiceReceiveFailed = true;
+        ++WMServiceEventSeq;
         Platform::Log(Platform::LogLevel::Warn, "LAN WM service receive queue exhausted\n");
         return;
     }
@@ -1366,6 +1373,7 @@ void LAN::ProcessWMServiceEvent(const ENetEvent& event)
     packet.Length = length;
     if (length) memcpy(packet.Data.data(), data + 8, length);
     WMServiceReceiveQueue.push(std::move(packet));
+    ++WMServiceEventSeq;
 }
 
 bool LAN::SupportsWMService() const

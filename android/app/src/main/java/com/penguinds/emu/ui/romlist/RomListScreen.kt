@@ -547,29 +547,64 @@ fun RomListScreenContent(
                                         .weight(1f)
                                         .fillMaxWidth(),
                                 ) {
-                                    val horizontalInsets = innerPadding.calculateStartPadding(layoutDirection) +
-                                        innerPadding.calculateEndPadding(layoutDirection)
-                                    val availableWidth = maxWidth - horizontalInsets
+                                    val fontScale = LocalDensity.current.fontScale
+                                    val startInset = innerPadding.calculateStartPadding(layoutDirection)
+                                    val endInset = innerPadding.calculateEndPadding(layoutDirection)
+                                    val horizontalInsets = startInset + endInset
+                                    val availableWidth = (maxWidth - horizontalInsets).coerceAtLeast(0.dp)
                                     val useGrid = availableWidth >= PenguinDSDimens.ExpandedMinWidth
-                                    val romsPerPage = 7
+                                    val contentInnerWidth = (availableWidth - PenguinDSSpacing.lg * 2)
+                                        .coerceAtLeast(0.dp)
+                                        .let {
+                                            it.coerceAtMost(
+                                                if (useGrid) PenguinDSDimens.MaxGridWidth else PenguinDSDimens.MaxContentWidth,
+                                            )
+                                        }
+                                    val minEdgeGap = PenguinDSSpacing.sm
+                                    val listItemSpacing = 6.dp
+                                    val gridRowSpacing = PenguinDSSpacing.sm
+                                    val gridColumns = if (useGrid) {
+                                        (((contentInnerWidth + PenguinDSSpacing.md) /
+                                            (PenguinDSDimens.RomGridMinCellWidth + PenguinDSSpacing.md)).toInt())
+                                            .coerceAtLeast(2)
+                                    } else {
+                                        1
+                                    }
+                                    val estCardHeight = (if (useGrid) 84.dp else 68.dp) *
+                                        if (fontScale > 1.15f) fontScale.coerceAtMost(1.4f) else 1f
+                                    val isCompactHeight = maxHeight < 420.dp
+                                    val sortBottomTouchInset = if (fontScale >= 1.2f) 0.dp else 4.dp
+                                    val paginationBottomPad = if (isCompactHeight) 12.dp else 24.dp
+                                    // Match visible height of SortToolbar (8dp top + 48dp touch slot) and PaginationBar (4dp/0dp top + 52dp bar + bottom pad)
+                                    val estSortReserve = 56.dp
+                                    val estPaginationReserve = sortBottomTouchInset + 52.dp + paginationBottomPad
+                                    val rowSpacing = if (useGrid) gridRowSpacing else listItemSpacing
+                                    val maxRowsCap = if (useGrid) 12 else 7
+                                    val availNoPag = (maxHeight - estSortReserve - innerPadding.calculateBottomPadding())
+                                        .coerceAtLeast(estCardHeight + minEdgeGap * 2)
+                                    val rowsNoPag = (((availNoPag - minEdgeGap * 2 + rowSpacing) /
+                                        (estCardHeight + rowSpacing)).toInt())
+                                        .coerceIn(1, maxRowsCap)
+                                    val needsPagination = ui.roms.size > rowsNoPag * gridColumns
+                                    val rowsPerPage = if (needsPagination) {
+                                        val estBodyHeight = (maxHeight - estSortReserve - estPaginationReserve - innerPadding.calculateBottomPadding())
+                                            .coerceAtLeast(estCardHeight + minEdgeGap * 2)
+                                        (((estBodyHeight - minEdgeGap * 2 + rowSpacing) /
+                                            (estCardHeight + rowSpacing)).toInt())
+                                            .coerceIn(1, maxRowsCap)
+                                    } else {
+                                        rowsNoPag
+                                    }
+                                    val romsPerPage = (rowsPerPage * gridColumns).coerceAtLeast(1)
                                     val totalPages = ((ui.roms.size + romsPerPage - 1) / romsPerPage).coerceAtLeast(1)
-                                    var currentPage by rememberSaveable(ui.searchQuery, currentSortOrder) {
+                                    var currentPage by rememberSaveable(ui.searchQuery, currentSortOrder, romsPerPage) {
                                         mutableIntStateOf(0)
                                     }
                                     val safePage = currentPage.coerceIn(0, totalPages - 1)
                                     val pageStart = safePage * romsPerPage
                                     val pageEnd = (pageStart + romsPerPage).coerceAtMost(ui.roms.size)
                                     val pageRoms = ui.roms.subList(pageStart, pageEnd)
-                                    val listPadding = PaddingValues(
-                                        start = innerPadding.calculateStartPadding(layoutDirection) + PenguinDSSpacing.lg,
-                                        top = PenguinDSSpacing.xs,
-                                        end = innerPadding.calculateEndPadding(layoutDirection) + PenguinDSSpacing.lg,
-                                        bottom = if (totalPages > 1) {
-                                            PenguinDSSpacing.sm
-                                        } else {
-                                            innerPadding.calculateBottomPadding() + PenguinDSSpacing.lg
-                                        },
-                                    )
+                                    val hasPagination = totalPages > 1
 
                                     Column(modifier = Modifier.fillMaxSize()) {
                                         RomListSortToolbar(
@@ -580,31 +615,66 @@ fun RomListScreenContent(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .padding(
-                                                    start = innerPadding.calculateStartPadding(layoutDirection) + PenguinDSSpacing.lg,
-                                                    end = innerPadding.calculateEndPadding(layoutDirection) + PenguinDSSpacing.lg,
-                                                    top = PenguinDSSpacing.xs,
-                                                    bottom = PenguinDSSpacing.xs,
+                                                    start = startInset + PenguinDSSpacing.lg,
+                                                    end = endInset + PenguinDSSpacing.lg,
+                                                    top = if (isCompactHeight) PenguinDSSpacing.xs else PenguinDSSpacing.sm,
+                                                    bottom = 0.dp,
                                                 ),
                                         )
-                                        Box(
+                                        BoxWithConstraints(
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .fillMaxWidth(),
                                         ) {
+                                            val pageRows = (pageRoms.size + gridColumns - 1) / gridColumns
+                                            val fullGridRows = (romsPerPage + gridColumns - 1) / gridColumns
+                                            val isFullPage = pageRows >= fullGridRows
+                                            val fullContentHeight = estCardHeight * fullGridRows +
+                                                rowSpacing * (fullGridRows - 1).coerceAtLeast(0)
+                                            val balancedEdgeGap = ((maxHeight - fullContentHeight) / 2f)
+                                                .coerceAtLeast(if (isCompactHeight) 2.dp else minEdgeGap)
+                                            val listTopPadding = if (hasPagination) balancedEdgeGap else minEdgeGap
+                                            val listBottomPadding = if (hasPagination) {
+                                                balancedEdgeGap
+                                            } else {
+                                                innerPadding.calculateBottomPadding() + PenguinDSSpacing.lg
+                                            }
+                                            val listPadding = PaddingValues(
+                                                start = startInset + PenguinDSSpacing.lg,
+                                                top = if (hasPagination && isFullPage) {
+                                                    if (isCompactHeight) 2.dp else minEdgeGap
+                                                } else {
+                                                    listTopPadding
+                                                },
+                                                end = endInset + PenguinDSSpacing.lg,
+                                                bottom = if (hasPagination && isFullPage) {
+                                                    if (isCompactHeight) 2.dp else minEdgeGap
+                                                } else {
+                                                    listBottomPadding
+                                                },
+                                            )
+                                            val verticalAlign = if (hasPagination && isFullPage) {
+                                                Alignment.CenterVertically
+                                            } else {
+                                                Alignment.Top
+                                            }
                                             if (useGrid) {
                                                 Box(
                                                     modifier = Modifier.fillMaxSize(),
                                                     contentAlignment = Alignment.TopCenter,
                                                 ) {
                                                     LazyVerticalGrid(
-                                                        columns = GridCells.Adaptive(minSize = PenguinDSDimens.RomGridMinCellWidth),
+                                                        columns = GridCells.Fixed(gridColumns),
                                                         modifier = Modifier
                                                             .fillMaxHeight()
                                                             .fillMaxWidth()
                                                             .widthIn(max = PenguinDSDimens.MaxGridWidth),
                                                         contentPadding = listPadding,
                                                         horizontalArrangement = Arrangement.spacedBy(PenguinDSSpacing.md),
-                                                        verticalArrangement = Arrangement.spacedBy(PenguinDSSpacing.sm),
+                                                        verticalArrangement = Arrangement.spacedBy(
+                                                            PenguinDSSpacing.sm,
+                                                            verticalAlign,
+                                                        ),
                                                     ) {
                                                         gridItems(
                                                             items = pageRoms,
@@ -629,7 +699,10 @@ fun RomListScreenContent(
                                                     modifier = Modifier.fillMaxSize(),
                                                     contentPadding = listPadding,
                                                     horizontalAlignment = Alignment.CenterHorizontally,
-                                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(
+                                                        listItemSpacing,
+                                                        verticalAlign,
+                                                    ),
                                                 ) {
                                                     items(
                                                         items = pageRoms,
@@ -651,7 +724,7 @@ fun RomListScreenContent(
                                                 }
                                             }
                                         }
-                                        if (totalPages > 1) {
+                                        if (hasPagination) {
                                             RomListPaginationBar(
                                                 currentPage = safePage,
                                                 totalPages = totalPages,
@@ -661,10 +734,10 @@ fun RomListScreenContent(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .padding(
-                                                        start = innerPadding.calculateStartPadding(layoutDirection) + PenguinDSSpacing.lg,
-                                                        end = innerPadding.calculateEndPadding(layoutDirection) + PenguinDSSpacing.lg,
-                                                        top = PenguinDSSpacing.sm,
-                                                        bottom = innerPadding.calculateBottomPadding() + 24.dp,
+                                                        start = startInset + PenguinDSSpacing.lg,
+                                                        end = endInset + PenguinDSSpacing.lg,
+                                                        top = sortBottomTouchInset,
+                                                        bottom = innerPadding.calculateBottomPadding() + paginationBottomPad,
                                                     ),
                                             )
                                         }
@@ -1057,30 +1130,49 @@ private fun RomListPaginationBar(
             tonalElevation = 0.dp,
             shadowElevation = 0.dp,
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = PenguinDSSpacing.sm, vertical = 2.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(
-                    onClick = onPrev,
-                    enabled = currentPage > 0,
-                ) {
-                    Text(text = stringResource(id = R.string.rom_list_page_prev))
-                }
-                Text(
-                    text = stringResource(id = R.string.rom_list_page_indicator, currentPage + 1, totalPages),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val compact = maxWidth < 330.dp || LocalDensity.current.fontScale >= 1.25f
+                val btnPadding = PaddingValues(
+                    horizontal = if (compact) PenguinDSSpacing.xs else PenguinDSSpacing.md,
+                    vertical = PenguinDSSpacing.xs,
                 )
-                TextButton(
-                    onClick = onNext,
-                    enabled = currentPage < totalPages - 1,
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = if (compact) PenguinDSSpacing.xs else PenguinDSSpacing.sm, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(text = stringResource(id = R.string.rom_list_page_next))
+                    TextButton(
+                        onClick = onPrev,
+                        enabled = currentPage > 0,
+                        contentPadding = btnPadding,
+                    ) {
+                        Text(
+                            text = stringResource(id = R.string.rom_list_page_prev),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Text(
+                        text = stringResource(id = R.string.rom_list_page_indicator, currentPage + 1, totalPages),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = PenguinDSSpacing.xs),
+                    )
+                    TextButton(
+                        onClick = onNext,
+                        enabled = currentPage < totalPages - 1,
+                        contentPadding = btnPadding,
+                    ) {
+                        Text(
+                            text = stringResource(id = R.string.rom_list_page_next),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }

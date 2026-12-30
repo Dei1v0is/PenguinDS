@@ -296,7 +296,7 @@ class RomCoverLoader(context: Context) {
                     readTimeout = 6000
                     instanceFollowRedirects = false
                     requestMethod = "GET"
-                    setRequestProperty("User-Agent", "PenguinDS/0.1.8 (Android)")
+                    setRequestProperty("User-Agent", "PenguinDS/0.1.9 (Android)")
                 }
                 try {
                     val code = conn.responseCode

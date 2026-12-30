@@ -73,6 +73,7 @@ import com.penguinds.emu.data.MicSourceMode
 import com.penguinds.emu.data.PenguinDSConfig
 import com.penguinds.emu.data.ScreenArrangement
 import com.penguinds.emu.data.ThemeMode
+import com.penguinds.emu.data.UpdateService
 import com.penguinds.emu.data.VideoFilterMode
 import com.penguinds.emu.diagnostics.DiagnosticsSettingsPane
 import com.penguinds.emu.ui.about.AboutContent
@@ -899,10 +900,8 @@ fun GeneralSettingsPane(
                                 st.installedVersion,
                             )
                             UpdateUiState.NoRelease -> stringResource(id = R.string.settings_updates_action_no_release)
-                            is UpdateUiState.Available -> st.manifest.notes.lineSequence()
-                                .map { it.trim() }
-                                .firstOrNull { it.isNotEmpty() }
-                                ?: stringResource(id = R.string.settings_updates_notes_empty)
+                            is UpdateUiState.Available -> UpdateService.summarizeNotesOneLine(st.manifest.notes)
+                                .ifBlank { stringResource(id = R.string.settings_updates_notes_empty) }
                             is UpdateUiState.Downloading -> if (st.progressPercent != null) {
                                 stringResource(
                                     id = R.string.settings_updates_action_downloading,

@@ -267,15 +267,49 @@ object MultiplayerPlatformHelper {
     /**
      * En Android, un hotspot/Wi-Fi sin acceso a internet suele marcarse como no validado
      * y el sistema puede desviar paquetes UDP locales hacia datos moviles.
-     * Vincula el proceso a la red TRANSPORT_WIFI activa mediante contador de referencias.
+     * Vincula el proceso a la red TRANSPORT_WIFI activa mediante contador de referencias,
+     * pero evita forzar el vinculo cuando el telefono actua como punto de acceso (Hotspot/SoftAP)
+     * para no desviar trafico de ap0/swlan0 hacia una interfaz wlan0 paralela (STA+AP).
      */
+    private fun hasActiveHotspotInterface(): Boolean = runCatching {
+        val interfaces = java.net.NetworkInterface.getNetworkInterfaces() ?: return false
+        while (interfaces.hasMoreElements()) {
+            val nif = interfaces.nextElement()
+            if (!nif.isUp || nif.isLoopback) continue
+            val name = nif.name.lowercase(java.util.Locale.ROOT)
+            val isSoftAp = name.startsWith("ap") || name.startsWith("swlan") ||
+                name.startsWith("softap") || name.startsWith("p2p-wlan")
+            if (!isSoftAp) continue
+            val addrs = nif.inetAddresses
+            while (addrs.hasMoreElements()) {
+                val addr = addrs.nextElement()
+                if (addr is java.net.Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
+                    return true
+                }
+            }
+        }
+        false
+    }.getOrDefault(false)
+
     fun acquireWifiNetworkBinding(context: Context): Boolean = runCatching {
+        if (hasActiveHotspotInterface()) {
+            return false
+        }
         val cm = context.applicationContext.getSystemService(ConnectivityManager::class.java)
             ?: return false
         @Suppress("DEPRECATION")
         val wifiNetwork = cm.allNetworks.firstOrNull { net ->
-            val caps = cm.getNetworkCapabilities(net)
-            caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+            val caps = cm.getNetworkCapabilities(net) ?: return@firstOrNull false
+            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            ) {
+                return@firstOrNull false
+            }
+            val linkProps = cm.getLinkProperties(net) ?: return@firstOrNull false
+            linkProps.linkAddresses.any { la ->
+                val addr = la.address
+                addr is java.net.Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress
+            }
         } ?: return false
         if (cm.bindProcessToNetwork(wifiNetwork)) {
             wifiBindRefCount.incrementAndGet()

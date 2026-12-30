@@ -1623,7 +1623,10 @@ void Emulator::RunOneFrame() {
     }
 
     const auto finishFrame = [&]() {
-        const int64_t workNsInt = NowNs() - frameStartNs;
+        const int64_t workNsRaw = NowNs() - frameStartNs;
+        const uint64_t p2pWaitNs = (!isHeadlessGuest_ && P2PMultiplayer::IsGameAttached())
+            ? P2PMultiplayer::ConsumeFrameWaitNs() : 0ULL;
+        const int64_t workNsInt = std::max<int64_t>(0, workNsRaw - static_cast<int64_t>(p2pWaitNs));
         const double workNs = static_cast<double>(workNsInt);
         double& estimate = autoSkipWorkEstimateNs_[skipFrame ? 1 : 0];
         estimate = estimate <= 0.0
@@ -1710,15 +1713,15 @@ void Emulator::PaceFrame() {
         const int64_t wakeWindowStart = nextFrameNs_ - maxLead;
         std::unique_lock<std::mutex> lk(paceMutex_);
         if (p2pAttached && P2PMultiplayer::CanPollHost()) {
-            // Service host/peer WM packets in <=250 us slices without ever exiting before
-            // nextFrameNs_ (exiting early on NeedsGuestCycles discarded frame sleep -> ~2x speed).
+            // Wait on worker RX event CV (instant wake on packet) with a 1.5 ms idle cap
+            // instead of blind 250 us busy-polling (~40 wakeups/frame causing thermal throttle).
             lk.unlock();
             while (running_.load(std::memory_order_acquire) &&
                    !paused_.load(std::memory_order_acquire)) {
                 const int64_t curNs = NowNs();
                 if (curNs >= nextFrameNs_) break;
-                const int64_t sliceNs = std::min<int64_t>(nextFrameNs_ - curNs, 250000LL);
-                std::this_thread::sleep_for(nanoseconds(sliceNs));
+                const int64_t sliceNs = std::min<int64_t>(nextFrameNs_ - curNs, 1500000LL);
+                P2PMultiplayer::WaitForHostEvent(static_cast<uint64_t>(sliceNs));
                 P2PMultiplayer::PollHost();
             }
             paceWakePending_.store(false, std::memory_order_release);
@@ -1857,9 +1860,11 @@ void Emulator::ThreadMain() {
         RunOneFrame();
         if (!isHeadlessGuest_ && P2PMultiplayer::IsGameAttached()) {
             const int64_t frameEndNs = NowNs();
-            const int64_t remNs = (nextFrameNs_ + kFrameNs) - frameEndNs;
+            // Keep 2 ms headroom before the next frame boundary so P2P wait never triggers
+            // overruns, audio underruns, or stutter spikes.
+            const int64_t remNs = (nextFrameNs_ + kFrameNs) - frameEndNs - 2000000LL;
             const uint32_t budgetUs = remNs > 0
-                ? static_cast<uint32_t>(std::min<int64_t>(remNs / 1000LL, 4000))
+                ? static_cast<uint32_t>(std::min<int64_t>(remNs / 1000LL, 2500))
                 : 0u;
             P2PMultiplayer::SetFastForward(fastForward_.load(std::memory_order_relaxed));
             P2PMultiplayer::OnFrame(budgetUs);

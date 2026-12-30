@@ -73,11 +73,8 @@ object UpdateNotifier {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val bodyText = manifest.notes.lineSequence()
-            .map { it.trim() }
-            .firstOrNull { it.isNotEmpty() }
-            ?.take(140)
-            ?: context.getString(R.string.settings_updates_notif_body)
+        val bodyText = UpdateService.summarizeNotesOneLine(manifest.notes, maxChars = 120)
+            .ifBlank { context.getString(R.string.settings_updates_notif_body) }
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_refresh)

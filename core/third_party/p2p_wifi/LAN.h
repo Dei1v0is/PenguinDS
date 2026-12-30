@@ -129,6 +129,8 @@ public:
     u16 SendWMService(u16 peers, const u8* data, u16 length) override;
     int ReceiveWMService(WMServicePacket& packet) override;
     void ResetWMService() override;
+    bool HasPendingWMService() const { return !WMServiceReceiveQueue.empty(); }
+    u64 GetWMServiceEventSeq() const { return WMServiceEventSeq; }
 
     struct ReceiveWait
     {
@@ -177,6 +179,7 @@ private:
     u64 WMConnectionCounter = 0;
     std::array<u64, 16> WMConnections{};
     bool WMServiceReceiveFailed = false;
+    u64 WMServiceEventSeq = 0;
     std::queue<WMServicePacket> WMServiceReceiveQueue;
 
     int MPRecvTimeout;
