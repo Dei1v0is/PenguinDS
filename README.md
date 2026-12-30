@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/Dei1v0is/PenguinDS/releases/latest">
-    <img src="https://img.shields.io/github/v/release/Dei1v0is/PenguinDS?style=flat-square&color=0057D9&label=versión" alt="Última versión" />
+    <img src="https://img.shields.io/github/v/release/Dei1v0is/PenguinDS?style=flat-square&color=0057D9&label=versi%C3%B3n" alt="Última versión" />
   </a>
   <a href="https://github.com/Dei1v0is/PenguinDS/issues">
     <img src="https://img.shields.io/github/issues/Dei1v0is/PenguinDS?style=flat-square&color=0E7490&label=reportes" alt="Reportes abiertos" />
@@ -43,20 +43,30 @@ Las compilaciones oficiales se publican únicamente en [Releases](https://github
 
 ## Capturas
 
-Capturas reales de la interfaz de PenguinDS en Android (sin material ni gráficos con derechos de terceros):
+Interfaz de PenguinDS en Android (menú principal y ajustes):
 
 <p align="center">
-  <img src="docs/screenshots/settings-main.png" alt="Configuración principal de PenguinDS" width="230" />
+  <img src="docs/screenshots/main-menu.png" alt="Menú principal y biblioteca de ROMs" width="205" />
   &nbsp;
-  <img src="docs/screenshots/settings-video.png" alt="Ajustes de video y rendimiento 3D" width="230" />
+  <img src="docs/screenshots/settings-main.png" alt="Configuración principal de PenguinDS" width="205" />
   &nbsp;
-  <img src="docs/screenshots/settings-audio.png" alt="Ajustes de audio y micrófono" width="230" />
+  <img src="docs/screenshots/settings-video.png" alt="Ajustes de video y rendimiento 3D" width="205" />
+  &nbsp;
+  <img src="docs/screenshots/settings-audio.png" alt="Ajustes de audio y micrófono" width="205" />
 </p>
 
 ## Cambios y correcciones recientes
 
+Ejemplo real del fallo de paletas 2D en compilación `Release` antes y después de la corrección (`memcpy` y `-fno-strict-aliasing`):
+
 <p align="center">
-  <img src="docs/screenshots/before-after.png" alt="Comparativa antes y después de las correcciones de PenguinDS" width="100%" />
+  <img src="docs/screenshots/sonic-before.png" alt="Antes: fallo de paletas con fondo negro y logotipos huecos" width="260" />
+  &nbsp;&nbsp;
+  <img src="docs/screenshots/sonic-after.png" alt="Después: paletas y fondo restaurados correctamente" width="260" />
+</p>
+
+<p align="center">
+  <sub>Izquierda: antes de corregir la lectura de paletas · Derecha: después de la corrección en compilación Release</sub>
 </p>
 
 | Área | Antes | Después |
@@ -67,7 +77,7 @@ Capturas reales de la interfaz de PenguinDS en Android (sin material ni gráfico
 | **Multijugador local (P2P)** | Velocidad acelerada (~2×) al despertar antes de tiempo en la espera de red y botones que desaparecían en ciertos layouts. | Ritmo bloqueado a `59.8261 Hz` (`16.715 ms`) mientras atiende paquetes en tramos cortos, mejor capacidad/señal y soporte de `.zip` / Descarga DS. |
 | **Micrófono** | Procesado de voz y filtro pasa-altos agresivo que apagaba soplidos suaves en varios dispositivos MediaTek/Qualcomm. | Prioridad `Camcorder`, bloqueo únicamente de DC (`~18 Hz`), estimador de piso de ruido con expansor suave, AGC adaptativo y limitador C1. |
 | **Pantalla táctil y orientación** | Toques breves perdidos entre frames y giro automático no deseado al jugar en vertical. | `requestUnbufferedDispatch` + latch mínimo de 1 frame; orientación fija en vertical u horizontal según la disposición elegida. |
-| **Biblioteca de ROMs y portadas** | Lista infinita rozando la barra de navegación, subtítulos cortados del banner y portadas bloqueadas 24 h si fallaba internet. | Paginación de **7 ROMs por página** con barra inferior segura, empresa/distribuidora desde el `Maker Code` (`0x10`), guardado persistente en `filesDir` y reintento automático al recuperar conexión. |
+| **Biblioteca de ROMs y portadas** | Lista infinita rozando la barra de navegación, portadas pequeñas, subtítulos cortados del banner y portadas bloqueadas 24 h si fallaba internet. | Paginación de **7 ROMs por página** con barra inferior separada de la navegación (`24 dp`), portadas más grandes (`66×60 dp`), empresa/distribuidora desde el `Maker Code` (`0x10`), guardado persistente en `filesDir` y reintento automático al recuperar conexión. |
 
 ## Características principales
 
@@ -115,7 +125,7 @@ PenguinDS/
 │   ├── src/                   # Hilo de emulación, pacing, audio, plataforma y red
 │   └── tests/                 # Runner headless para pruebas en PC
 ├── docs/
-│   ├── screenshots/           # Capturas limpias de la interfaz
+│   ├── screenshots/           # Capturas de la app y comparativa gráfica
 │   ├── DIAGNOSTICS.md         # Formato de registros y privacidad
 │   └── PROTOCOL_V3.md         # Notas del protocolo local
 ├── LICENSE

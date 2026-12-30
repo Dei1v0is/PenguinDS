@@ -97,7 +97,7 @@ endif()
 add_subdirectory("${MELONDS_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/engine" EXCLUDE_FROM_ALL)
 
 # Version y commit del nucleo para invalidar calibraciones cuando cambia el motor/codigo.
-set(PENGUINDS_CORE_VERSION "0.1.7" CACHE STRING "PenguinDS core version")
+set(PENGUINDS_CORE_VERSION "0.1.8" CACHE STRING "PenguinDS core version")
 set(PENGUINDS_CORE_COMMIT "unknown")
 find_package(Git QUIET)
 if(GIT_FOUND)

@@ -582,7 +582,7 @@ fun RomListScreenContent(
                                                 .padding(
                                                     start = innerPadding.calculateStartPadding(layoutDirection) + PenguinDSSpacing.lg,
                                                     end = innerPadding.calculateEndPadding(layoutDirection) + PenguinDSSpacing.lg,
-                                                    top = PenguinDSSpacing.sm,
+                                                    top = PenguinDSSpacing.xs,
                                                     bottom = PenguinDSSpacing.xs,
                                                 ),
                                         )
@@ -663,8 +663,8 @@ fun RomListScreenContent(
                                                     .padding(
                                                         start = innerPadding.calculateStartPadding(layoutDirection) + PenguinDSSpacing.lg,
                                                         end = innerPadding.calculateEndPadding(layoutDirection) + PenguinDSSpacing.lg,
-                                                        top = PenguinDSSpacing.xs,
-                                                        bottom = innerPadding.calculateBottomPadding() + PenguinDSSpacing.sm,
+                                                        top = PenguinDSSpacing.sm,
+                                                        bottom = innerPadding.calculateBottomPadding() + 24.dp,
                                                     ),
                                             )
                                         }
@@ -952,65 +952,79 @@ private fun RomListItem(
         onClick = onClick,
         modifier = modifier,
     ) {
-        PenguinDSListRow(
-            title = title,
-            subtitle = secondaryLine,
-            leadingContentSize = 52.dp,
-            iconSpacing = 12.dp,
-            rowVerticalPadding = 6.dp,
-            rowHorizontalPadding = 12.dp,
-            leadingContent = {
-                RomIcon(
-                    iconCacheKey = rom.iconCacheKey,
-                    contentDescription = null,
-                    getMemoryIcon = getMemoryIcon,
-                    loadIcon = loadIcon,
-                    rom = rom,
-                    getMemoryCover = getMemoryCover,
-                    loadCover = loadCover,
-                    retryEpoch = coverRetryEpoch,
-                    width = 52.dp,
-                    height = 48.dp,
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 68.dp)
+                .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RomIcon(
+                iconCacheKey = rom.iconCacheKey,
+                contentDescription = null,
+                getMemoryIcon = getMemoryIcon,
+                loadIcon = loadIcon,
+                rom = rom,
+                getMemoryCover = getMemoryCover,
+                loadCover = loadCover,
+                retryEpoch = coverRetryEpoch,
+                width = 66.dp,
+                height = 60.dp,
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-            },
-            titleMaxLines = 1,
-            subtitleMaxLines = 1,
-            rowMinHeight = 62.dp,
-            showDivider = false,
-            trailing = {
-                Box {
-                    IconButton(
-                        onClick = { menuExpanded = true },
-                        modifier = Modifier.size(PenguinDSDimens.MinTouchTarget),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreVert,
-                            contentDescription = stringResource(R.string.rom_list_item_options),
-                            modifier = Modifier.size(PenguinDSDimens.RowIconSize),
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false },
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.rom_list_properties)) },
-                            leadingIcon = {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_info),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(PenguinDSDimens.RowIconSize),
-                                )
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onShowProperties()
-                            },
-                        )
-                    }
+                if (secondaryLine.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = secondaryLine,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-            },
-        )
+            }
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = stringResource(R.string.rom_list_item_options),
+                        modifier = Modifier.size(PenguinDSDimens.RowIconSize),
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.rom_list_properties)) },
+                        leadingIcon = {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_info),
+                                contentDescription = null,
+                                modifier = Modifier.size(PenguinDSDimens.RowIconSize),
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onShowProperties()
+                        },
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -1046,7 +1060,7 @@ private fun RomListPaginationBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = PenguinDSSpacing.sm, vertical = 4.dp),
+                    .padding(horizontal = PenguinDSSpacing.sm, vertical = 2.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
