@@ -36,7 +36,7 @@ PenguinDS es un proyecto independiente sin afiliación con Nintendo ni con melon
 
 ## Descarga
 
-Las compilaciones oficiales se publican únicamente en [Releases](https://github.com/Dei1v0is/PenguinDS/releases/latest). Para mantener el historial limpio, solo se conserva el APK universal en la versión más reciente (`arm64-v8a` y `armeabi-v7a`).
+Las compilaciones oficiales se publican únicamente en [Releases](https://github.com/Dei1v0is/PenguinDS/releases/latest). Para mantener el historial de descargas limpio, solo se conserva el APK universal en la versión más reciente (`arm64-v8a` y `armeabi-v7a`), aunque el código fuente de cada versión sigue accesible mediante su *tag* o *commit* en Git.
 
 - **`arm64-v8a` (64 bits):** recompilador ARM64 JIT con `FastMemory` y rutas ARM NEON.
 - **`armeabi-v7a` (32 bits):** intérprete ARM/Thumb optimizado con ARM NEON.
@@ -48,31 +48,31 @@ Interfaz actual de PenguinDS en Android (`v0.1.9` — biblioteca equilibrada, aj
 <table align="center">
   <tr>
     <td align="center">
-      <img src="docs/screenshots/main-menu.png" alt="Menú principal y biblioteca de ROMs equilibrada" width="260" /><br>
+      <img src="docs/screenshots/main-menu.png" alt="Menú principal y biblioteca de ROMs equilibrada" width="240" /><br>
       <sub><b>Menú principal</b> · Espaciado simétrico y portadas</sub>
     </td>
     <td align="center">
-      <img src="docs/screenshots/settings-main.png" alt="Configuración principal de PenguinDS" width="260" /><br>
+      <img src="docs/screenshots/settings-main.png" alt="Configuración principal de PenguinDS" width="240" /><br>
       <sub><b>Configuración</b> · Secciones organizadas</sub>
     </td>
   </tr>
   <tr>
     <td align="center">
-      <img src="docs/screenshots/settings-multiplayer.png" alt="Sala multijugador P2P con botones responsivos" width="260" /><br>
+      <img src="docs/screenshots/settings-multiplayer.png" alt="Sala multijugador P2P con botones responsivos" width="240" /><br>
       <sub><b>Sala P2P</b> · Botones apilados en pantallas compactas</sub>
     </td>
     <td align="center">
-      <img src="docs/screenshots/settings-multiplayer-picker.png" alt="Selector de ROMs P2P con validación Multi-tarjeta y Descarga DS" width="260" /><br>
+      <img src="docs/screenshots/settings-multiplayer-picker.png" alt="Selector de ROMs P2P con validación Multi-tarjeta y Descarga DS" width="240" /><br>
       <sub><b>Selector P2P</b> · Validación Multi-tarjeta / Descarga DS</sub>
     </td>
   </tr>
   <tr>
     <td align="center">
-      <img src="docs/screenshots/settings-video.png" alt="Ajustes de video y rendimiento 3D" width="260" /><br>
+      <img src="docs/screenshots/settings-video.png" alt="Ajustes de video y rendimiento 3D" width="240" /><br>
       <sub><b>Video y 3D</b> · GLES 3.0 y control adaptativo</sub>
     </td>
     <td align="center">
-      <img src="docs/screenshots/settings-audio.png" alt="Ajustes de audio y micrófono" width="260" /><br>
+      <img src="docs/screenshots/settings-audio.png" alt="Ajustes de audio y micrófono" width="240" /><br>
       <sub><b>Audio y micrófono</b> · Oboe y captura adaptativa</sub>
     </td>
   </tr>
@@ -80,6 +80,8 @@ Interfaz actual de PenguinDS en Android (`v0.1.9` — biblioteca equilibrada, aj
 
 > [!TIP]
 > **Recomendación para multijugador:** usa un **anclaje / punto de acceso Wi-Fi directo** (punto a punto entre los teléfonos, **sin depender de un router ni de internet**) para obtener la menor latencia posible (~3–8 ms). Jugar a través de un router suele generar inestabilidad, picos de latencia y desconexiones a menos que tengas una red e internet muy estables.
+>
+> *Nota:* Algunos fabricantes de Android restringen el tráfico local entre dispositivos conectados al mismo punto de acceso; si los teléfonos no se detectan, prueba a invertir el rol de host/cliente o desactivar el aislamiento de clientes/ahorro de energía Wi-Fi.
 
 ## Cambios y correcciones recientes
 
@@ -89,11 +91,11 @@ Anteriormente, *Sonic Rush* detectaba la sala tanto en Descarga DS como en conex
 <table align="center">
   <tr>
     <td align="center">
-      <img src="docs/screenshots/sonic-rush-mp-before.png" alt="Antes: Sonic Rush mostraba Esta sala ya no existe al iniciar" width="260" /><br>
+      <img src="docs/screenshots/sonic-rush-mp-before.png" alt="Antes: Sonic Rush mostraba Esta sala ya no existe al iniciar" width="240" /><br>
       <sub><b>Antes</b> · «ESTA SALA YA NO EXISTE.» al iniciar</sub>
     </td>
     <td align="center">
-      <img src="docs/screenshots/sonic-rush-mp-after.png" alt="Después: Sonic Rush corriendo carrera 2P sincronizada" width="260" /><br>
+      <img src="docs/screenshots/sonic-rush-mp-after.png" alt="Después: Sonic Rush corriendo carrera 2P sincronizada" width="240" /><br>
       <sub><b>Después</b> · Carrera 2P sincronizada (<i>Leaf Storm</i>)</sub>
     </td>
   </tr>
@@ -105,11 +107,11 @@ Anteriormente, ninguno de los dos juegos detectaba la sala en inalámbrico ni en
 <table align="center">
   <tr>
     <td align="center">
-      <img src="docs/screenshots/mario-sonic-mp-before.png" alt="Antes: Mario & Sonic estancado en 1/4 Esperando oponentes" width="260" /><br>
+      <img src="docs/screenshots/mario-sonic-mp-before.png" alt="Antes: Mario & Sonic estancado en 1/4 Esperando oponentes" width="240" /><br>
       <sub><b>Antes</b> · Estancado en 1/4 sin detectar la sala</sub>
     </td>
     <td align="center">
-      <img src="docs/screenshots/mario-sonic-mp-after.png" alt="Después: Mario & Sonic conectado 2/4 con Confirmar activo" width="260" /><br>
+      <img src="docs/screenshots/mario-sonic-mp-after.png" alt="Después: Mario & Sonic conectado 2/4 con Confirmar activo" width="240" /><br>
       <sub><b>Después</b> · 2/4 conectados y botón <b>Confirmar</b> activo</sub>
     </td>
   </tr>
@@ -121,11 +123,11 @@ Anteriormente, al crear o unirse a una sala en algunos dispositivos Android 12, 
 <table align="center">
   <tr>
     <td align="center">
-      <img src="docs/screenshots/p2p-button-before.png" alt="Antes: botón Abrir juego en P2P invisible en blanco" width="260" /><br>
+      <img src="docs/screenshots/p2p-button-before.png" alt="Antes: botón Abrir juego en P2P invisible en blanco" width="240" /><br>
       <sub><b>Antes</b> · Botón «Abrir juego en P2P» en blanco</sub>
     </td>
     <td align="center">
-      <img src="docs/screenshots/settings-multiplayer.png" alt="Después: botón Abrir juego en P2P visible y responsivo" width="260" /><br>
+      <img src="docs/screenshots/settings-multiplayer.png" alt="Después: botón Abrir juego en P2P visible y responsivo" width="240" /><br>
       <sub><b>Después</b> · Botón visible, sólido y responsivo</sub>
     </td>
   </tr>
@@ -137,11 +139,11 @@ Ejemplo real del fallo de paletas 2D bajo `-O3 -flto` antes y después de aplica
 <table align="center">
   <tr>
     <td align="center">
-      <img src="docs/screenshots/sonic-before.png" alt="Antes: fallo de paletas con fondo negro y logotipos huecos" width="260" /><br>
+      <img src="docs/screenshots/sonic-before.png" alt="Antes: fallo de paletas con fondo negro y logotipos huecos" width="240" /><br>
       <sub><b>Antes</b> · Paletas corruptas en compilación Release</sub>
     </td>
     <td align="center">
-      <img src="docs/screenshots/sonic-after.png" alt="Después: paletas y fondo restaurados correctamente" width="260" /><br>
+      <img src="docs/screenshots/sonic-after.png" alt="Después: paletas y fondo restaurados correctamente" width="240" /><br>
       <sub><b>Después</b> · Paletas y fondo restaurados</sub>
     </td>
   </tr>
@@ -214,14 +216,23 @@ PenguinDS/
 
 ## Código fuente y compilación
 
-Por cumplimiento de la licencia **GNU GPL v3**, el código fuente correspondiente a cada versión publicada en Releases está disponible aquí. No se distribuyen claves de firma de producción ni binarios compilados dentro del árbol Git. Para compilar en local o probar el núcleo headless se requieren Git, JDK 17, Android SDK 35, NDK r28+ y CMake 3.22.1.
+Por cumplimiento de la licencia **GNU GPL v3**, el código fuente correspondiente a cada versión publicada en Releases está disponible aquí mediante su *tag* o *commit* correspondiente. No se distribuyen claves de firma de producción ni binarios compilados dentro del árbol Git.
+
+Para compilar en local o probar el núcleo headless se requieren:
+- **Git**, **JDK 17**, **Android SDK 35**, **NDK r28+** y **CMake 3.22.1**.
+
+```bash
+git clone https://github.com/Dei1v0is/PenguinDS.git
+cd PenguinDS
+# Abre android/ en Android Studio o compila con Gradle desde la carpeta android/
+```
 
 ## Apoyar el proyecto
 
 PenguinDS es gratuito y de código abierto. Si quieres apoyar su mantenimiento:
 
 <p>
-  <a href="https://ko-fi.com/dei1v0is">
+  <a href="https://ko-fi.com/Dei1v0is">
     <img src="https://img.shields.io/badge/Ko--fi-Apoyar%20a%20Dei1v0is-C93434?style=for-the-badge&logo=ko-fi&logoColor=white" alt="Ko-fi" />
   </a>
 </p>
